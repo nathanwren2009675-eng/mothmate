@@ -236,6 +236,7 @@ async function authFetch(url, opts = {}) {
 let allRecords = [];
 let recordsLoading = false;
 let recordsLoadFailed = false;   // true after a failed first load, so the table keeps showing the error and Try again button   // true while the first load runs, so the table shows placeholders instead of "no records"
+let editingRecordId = null;
 function skeletonRows() {
   return Array.from({ length: 8 }, () => '<tr class="skel-row" aria-hidden="true"><td colspan="99"><div class="skel-line"></div></td></tr>').join('') +
     '<tr><td colspan="99" class="sr-only" role="status">Loading your records...</td></tr>';
@@ -443,6 +444,17 @@ async function deleteRecord(id) {
   });
   if (!res.ok) throw new Error('Delete failed');
   return await res.json();
+}
+
+async function updateRecord(id, record) {
+  const res = await authFetch('/api/records/' + encodeURIComponent(id), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(record)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success === false) throw new Error(data.error || ('Server error: ' + res.status));
+  return data;
 }
 
 async function deleteRecords(ids) {
@@ -871,7 +883,7 @@ function renderRecordCard(r) {
         <h3>${escapeHtml(title)}</h3>
         ${taxon ? `<div class="record-card-taxon">${escapeHtml(taxon)}</div>` : ''}
       </div>
-      <button class="row-del" data-id="${id}" title="Delete this record">Delete</button>
+      <span class="record-card-actions"><button class="row-edit" data-id="${id}">Edit</button><button class="row-del" data-id="${id}" title="Delete this record">Delete</button></span>
     </header>
     <div class="record-card-meta">
       ${r.location ? `<span><strong>Site:</strong> ${escapeHtml(r.location)}</span>` : ''}
@@ -978,6 +990,7 @@ function renderAllRecords() {
       <td>${escapeHtml(r.record_group || 'Moths')}</td>
       <td class="c-comment">${escapeHtml(r.comment)}</td>
       <td class="c-actions">
+        <button class="row-edit" data-id="${id}">Edit</button>
         <button class="row-del" data-id="${id}">Delete</button>
       </td>
     </tr>`;
@@ -1013,6 +1026,10 @@ function updateSelectionUI() {
 }
 
 function attachRowListeners() {
+  document.querySelectorAll('.row-edit').forEach(btn => {
+    btn.onclick = () => startEditRecord(btn.dataset.id);
+  });
+
   document.querySelectorAll('.row-checkbox').forEach(cb => {
     cb.onchange = (e) => {
       const id = e.target.dataset.id;
@@ -1056,6 +1073,45 @@ let locked = {};                             // { fieldName: lockedValue }. Kept
 try { localStorage.removeItem(LOCK_KEY); } catch {}   // locks from an older version never survive a refresh / new tab
 let siteAutoLocked = false;                  // true while site/grid/VC are locked because a saved site is chosen
 const formControl = name => addForm.elements.namedItem(name);
+
+function setRecordEditMode(editing) {
+  document.getElementById('addHeading').textContent = editing ? 'Edit biological record' : 'New biological record';
+  addForm.querySelector('button[type="submit"]').textContent = editing ? 'Save changes' : 'Save record';
+  document.getElementById('btnClearForm').hidden = editing;
+  document.getElementById('btnCancelEdit').hidden = !editing;
+}
+
+function startEditRecord(id) {
+  const record = allRecords.find(r => String(r.id) === String(id));
+  if (!record) {
+    toast('That record is no longer available. Reload your records and try again.', { type: 'error' });
+    return;
+  }
+  addForm.reset();
+  editingRecordId = String(record.id);
+  locked = {};
+  siteAutoLocked = false;
+  setGroup(record.record_group || 'Moths');
+  for (const field of addForm.elements) {
+    if (!field.name || field.name === 'record_group' || record[field.name] === undefined || record[field.name] === null) continue;
+    field.value = String(record[field.name]);
+  }
+  document.getElementById('datePicker').value = '';
+  resetAutofillState();
+  applyLockUI();
+  refreshSpeciesLinks();
+  setRecordEditMode(true);
+  document.getElementById('addStatus').textContent = '';
+  document.getElementById('btnAdd').click();
+  formControl('taxon').focus();
+}
+
+document.getElementById('btnCancelEdit').onclick = () => {
+  editingRecordId = null;
+  addForm.reset();
+  setRecordEditMode(false);
+  document.getElementById('btnAll').click();
+};
 
 const lockIcon = on => on
   ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>'
@@ -1164,6 +1220,8 @@ addForm.addEventListener('input', (e) => {
 
 // Clear form: unlock every box and put every box back to its starting value
 addForm.addEventListener('reset', () => {
+  editingRecordId = null;
+  setRecordEditMode(false);
   Object.keys(locked).forEach(n => delete locked[n]);
   siteAutoLocked = false;
   presetSite = null;
@@ -2050,17 +2108,45 @@ addForm.onsubmit = async (e) => {
   };
 
   // a manually entered record that matches one you already have is held back until you confirm
-  if (allRecords.some(r => recordKey(r) === recordKey(record))) {
+  if (allRecords.some(r => String(r.id) !== String(editingRecordId) && recordKey(r) === recordKey(record))) {
     pendingRecord = record;
     document.getElementById('dupWarn').hidden = false;
     document.getElementById('dupDontSave').focus();
     return;
   }
-  await persistRecord(record);
+  await saveSubmittedRecord(record);
 };
 
 let pendingRecord = null;
 function hideDupWarn() { pendingRecord = null; document.getElementById('dupWarn').hidden = true; }
+async function saveSubmittedRecord(record) {
+  if (editingRecordId === null) return persistRecord(record);
+  const id = editingRecordId;
+  const status = document.getElementById('addStatus');
+  const submit = addForm.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  status.textContent = 'Saving changes...';
+  status.className = 'status';
+  try {
+    await updateRecord(id, record);
+    const updated = { ...allRecords.find(r => String(r.id) === id), ...record, id };
+    allRecords = allRecords.map(r => String(r.id) === id ? updated : r);
+    selectedRecords.delete(id);
+    editingRecordId = null;
+    addForm.reset();
+    setRecordEditMode(false);
+    updateDashboard();
+    renderAllRecords();
+    document.getElementById('btnAll').click();
+    toast('Record updated.');
+    loadAllRecords().catch(err => toast('Record updated, but the list could not refresh: ' + err.message, { type: 'error' }));
+  } catch (err) {
+    status.textContent = 'Could not update: ' + err.message;
+    status.className = 'status error';
+  } finally {
+    submit.disabled = false;
+  }
+}
 async function persistRecord(record) {
   const status = document.getElementById('addStatus');
   // Clear the form straight away so the next record can be typed while this one saves. If the save fails,
@@ -2087,7 +2173,7 @@ async function persistRecord(record) {
 document.getElementById('dupSave').onclick = async () => {
   const rec = pendingRecord;
   hideDupWarn();
-  if (rec) await persistRecord(rec);
+  if (rec) await saveSubmittedRecord(rec);
 };
 document.getElementById('dupDontSave').onclick = () => {
   hideDupWarn();

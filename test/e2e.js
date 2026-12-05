@@ -13,6 +13,13 @@ const server = http.createServer(async (req, res) => {
   const json = (o, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o)); };
   if (u.pathname.startsWith('/api/')) {
     if (u.pathname === '/api/load') { if (failLoads > 0) { failLoads--; return json({ error: 'boom' }, 500); } return setTimeout(() => json(db), loadDelay); }
+    if (req.method === 'PATCH' && u.pathname.startsWith('/api/records/')) {
+      const id = decodeURIComponent(u.pathname.slice('/api/records/'.length));
+      const row = db.find(r => String(r.id) === id);
+      if (!row) return json({ success: false, error: 'Record not found' }, 404);
+      Object.assign(row, await body(req));
+      return json({ success: true });
+    }
     if (u.pathname === '/api/records/delete-many') { const b = await body(req); db = db.filter(r => !b.ids.map(String).includes(String(r.id))); return json({ success: true }); }
     if (u.pathname === '/api/delete') { const b = await body(req); db = db.filter(r => String(r.id) !== String(b.id)); return json({ success: true }); }
     if (u.pathname === '/api/records/batch') { const b = await body(req); batchCalls++; b.records.forEach(r => db.push({ ...r, id: nextId++ })); return json({ success: true, saved: b.records.length, skipped: 0 }); }
@@ -72,6 +79,23 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.locator('.skel-row').count() === 0, 'skeleton: gone once records have loaded');
   check(await page.locator('.row-checkbox').count() === 3, 'records: 3 rows shown');
   check(errs.length === 0, 'signed in: no script or CSP errors ' + JSON.stringify(errs));
+  await page.locator('.row-edit[data-id="1"]').click();
+  check(await page.locator('#pageAdd').evaluate(el => el.classList.contains('active')) &&
+    await page.locator('#addHeading').innerText() === 'Edit biological record' &&
+    await page.locator('#f-taxon').inputValue() === 'Taxon 1' &&
+    await page.locator('#f-qty').inputValue() === '1', 'edit record: opens the shared form with the selected record populated');
+  await page.locator('#f-comment').fill('Edited from the records list');
+  await page.locator('#addForm button[type="submit"]').click();
+  await page.waitForFunction(() => window.location.pathname === '/' && document.getElementById('pageAll').classList.contains('active') && document.querySelector('#allList tr'));
+  await page.waitForFunction(() => [...document.querySelectorAll('#allList tr')].some(row =>
+    row.querySelector('.row-checkbox[data-id="1"]') && row.innerText.includes('Edited from the records list')));
+  check(db.length === 3 && db.find(r => String(r.id) === '1').comment === 'Edited from the records list',
+    'edit record: saves changes to the existing record without adding a new row');
+  check(await page.locator('#pageAll').evaluate(el => el.classList.contains('active')), 'edit record: returns to the records list after saving');
+  await page.locator('.row-edit[data-id="2"]').click();
+  await page.click('#btnCancelEdit');
+  check(await page.locator('#pageAll').evaluate(el => el.classList.contains('active')) &&
+    db.find(r => String(r.id) === '2').comment === '', 'edit record: cancel leaves the record unchanged and returns to the list');
   const dropdownsMatch = () => page.evaluate(() => {
     const controls = [...document.querySelectorAll('select')];
     const styles = controls.map(el => getComputedStyle(el));
@@ -223,8 +247,8 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   page.on('dialog', d => d.accept());
   await page.locator('.row-checkbox').nth(0).check(); await page.locator('.row-checkbox').nth(1).check();
   await page.click('#deleteSelected');
-  await page.waitForSelector('.toast');
-  check(/2 records deleted/.test(await page.locator('.toast').first().innerText()), 'delete: toast says 2 records deleted');
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some(el => /2 records deleted/.test(el.innerText)));
+  check((await page.locator('.toast').allInnerTexts()).some(text => /2 records deleted/.test(text)), 'delete: toast says 2 records deleted');
   check(db.length === 1, 'delete: server now holds 1 record');
   await page.waitForFunction(() => document.querySelectorAll('.row-checkbox').length === 1);
   await page.click('.toast button:has-text("Undo")');
@@ -369,6 +393,11 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.locator('.record-card .row-checkbox').uncheck();
   await page.locator('#s-date').fill('');
   await page.locator('#s-code').fill('');
+  await page.locator('.record-card .row-edit').first().click();
+  check(await page.locator('#pageAdd').evaluate(el => el.classList.contains('active')) &&
+    await page.locator('#addHeading').innerText() === 'Edit biological record', 'edit record: mobile card opens the edit form');
+  await page.click('#btnCancelEdit');
+  check(await page.locator('#pageAll').evaluate(el => el.classList.contains('active')), 'edit record: mobile cancel returns to the records list');
   await page.click('#btnSettings');
   check(await page.locator('.settings-fields').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 1), 'settings: preference controls stack on mobile');
   const small = await page.evaluate(() => [...document.querySelectorAll('nav button, .toast button')].filter(b => b.offsetParent && b.getBoundingClientRect().height < 32).length);

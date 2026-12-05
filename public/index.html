@@ -233,6 +233,12 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
 .records-table th.c-check, .records-table td.c-check { width: 44px; text-align: center; padding-right: 4px; }
 .records-table .head-row input[type="checkbox"] { accent-color: #9cf2bc; }
 .records-table td.c-actions { white-space: nowrap; text-align: right; }
+.row-edit {
+  background: transparent; color: var(--header-bg); border: 1px solid #70d4a0;
+  padding: 4px 14px; border-radius: 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
+.row-edit:hover { background: #d4f8e4; }
+.record-card-actions { display: flex; gap: 5px; }
 .records-table tbody tr.row-selected { background: #d4f8e4; }
 .record-cards { display: none; }
 .record-card { min-width: 0; padding: 12px; border: 1px solid #70d4a0; border-radius: 14px; background: rgba(255,255,255,0.75); }
@@ -614,7 +620,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </div>
 
 <div id="pageAdd" class="page">
-  <h2>New biological record</h2>
+  <h2 id="addHeading">New biological record</h2>
   <p class="subtle">Type a taxon, vernacular name or code and the other boxes fill in (use &uarr; &darr; and Enter to pick a suggestion). Click a padlock to keep that value for the next record, or use <strong>Lock all</strong> / <strong>Unlock all</strong>; <strong>Clear form</strong> unlocks everything.</p>
   <p class="subtle"><button type="button" class="chip" id="btnManageSites">Manage sites</button> <button type="button" class="chip" id="btnManageMethods">Manage methods</button> <button type="button" class="chip" id="btnManageReferences">Manage references</button> <button type="button" class="chip" id="btnManagePresets">Manage presets</button> <button type="button" class="chip" id="btnLockAll" title="Lock every box that has a valid value, so it is kept for the next record">Lock all</button> <button type="button" class="chip" id="btnUnlockAll" title="Unlock every box (values are kept)">Unlock all</button></p>
   <div class="preset-bar" id="presetBar" aria-label="Presets"></div>
@@ -715,7 +721,8 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     </div>
     <div class="form-actions">
       <button type="submit" class="btn-primary">Save record</button>
-      <button type="reset" class="btn-ghost">Clear form</button>
+      <button type="reset" class="btn-ghost" id="btnClearForm">Clear form</button>
+      <button type="button" class="btn-ghost" id="btnCancelEdit" hidden>Cancel editing</button>
       <span id="addStatus" class="status" style="margin:0"></span>
     </div>
     <div id="dupWarn" class="dup-warn" role="alert" hidden>

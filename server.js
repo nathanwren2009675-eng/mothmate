@@ -516,6 +516,34 @@ app.post('/api/delete', requireAuth, async (req, res) => {
   }
 });
 
+app.patch('/api/records/:id', requireAuth, async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!id || id.length > 64 || id.trim() !== id) return res.status(400).json({ success: false, error: 'Invalid id' });
+    const input = req.body;
+    if (!input || typeof input !== 'object' || Array.isArray(input) ||
+        !Object.keys(input).some(field => TEXT_FIELDS.includes(field) || field === 'quantity')) {
+      return res.status(400).json({ success: false, error: 'Record fields are required' });
+    }
+
+    const updates = cleanRecord(input, req.user.id);
+    delete updates.user_id;
+    const { data, error } = await dataDb.from('records')
+      .update(updates)
+      .eq('id', id)
+      .eq('user_id', req.user.id)
+      .select('id')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ success: false, error: 'Record not found' });
+    dropLoadCache(req.user.id);
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Update record error:', err);
+    res.status(500).json({ success: false, error: 'Could not update record.' });
+  }
+});
+
 // Batch import — adds records, never deletes anything
 const importing = new Set();   // user ids with an import running (one at a time, so a few big uploads can't fill the server's memory)
 function oneImportAtATime(req, res, next) {
