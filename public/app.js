@@ -422,9 +422,11 @@ async function loadAllRecords() {
   const liveIds = new Set(allRecords.map(r => String(r.id)));
   [...selectedRecords].forEach(id => { if (!liveIds.has(id)) selectedRecords.delete(id); });
   buildSuggestions();
+  buildSearchNameOptions();
   if (typeof renderSiteOptions === 'function') renderSiteOptions();
   if (typeof renderMethodOptions === 'function') renderMethodOptions();
   if (typeof renderReferenceOptions === 'function') renderReferenceOptions();
+  renderMultiFilterOptions();
   updateDashboard();
   renderAllRecords();
 }
@@ -457,6 +459,31 @@ async function updateRecord(id, record) {
   return data;
 }
 
+async function updateRecords(ids, changes) {
+  let updated = 0;
+  for (let i = 0; i < ids.length; i += 100) {
+    let response, data;
+    try {
+      response = await authFetch('/api/records/bulk-update', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: ids.slice(i, i + 100), changes })
+      });
+      data = await response.json().catch(() => ({}));
+    } catch (err) {
+      err.updated = updated;
+      throw err;
+    }
+    if (!response.ok || data.success === false) {
+      const err = new Error(data.error || ('Server error: ' + response.status));
+      err.updated = updated;
+      throw err;
+    }
+    updated += Number.isFinite(data.updated) ? data.updated : ids.slice(i, i + 100).length;
+  }
+  return updated;
+}
+
 async function deleteRecords(ids) {
   const list = [...ids];
   const chunk = 100;
@@ -473,7 +500,10 @@ async function deleteRecords(ids) {
 // ========== DASHBOARD ==========
 let dashYear = null;
 let dashSite = '';   // '' = all sites, otherwise the (lower-case) name of one site
-let dashMetric = loadJSON(NS + 'dashMetric', 'records') === 'moths' ? 'moths' : 'records';   // chart shows number of records, or total moths
+const savedDashMetric = loadJSON(NS + 'dashMetric', 'records');
+let dashMetric = ['records', 'moths', 'species'].includes(savedDashMetric) ? savedDashMetric : 'records';
+const savedSpeciesMetric = loadJSON(NS + 'dashSpeciesMetric', 'moths');
+let speciesMetric = savedSpeciesMetric === 'records' ? 'records' : 'moths';
 function monthLabelLong(i) { return MONTHS[i].charAt(0).toUpperCase() + MONTHS[i].slice(1); }
 let dashSet = allRecords;
 function updateDashboard() {
@@ -520,31 +550,46 @@ function updateDashboard() {
 
 const siteMatches = r => !dashSite || String(r.location || '').trim().toLowerCase() === dashSite;
 const siteLabel = () => dashSite ? ' at ' + (document.getElementById('dashSite').selectedOptions[0]?.textContent || '') : '';
-function renderMonthChart() {
-  const moths = dashMetric === 'moths';
+function dashQuantityLabels() {
   const group = document.getElementById('dashGroup').value;
-  const quantityLabel = group === 'Moths' ? 'Moths' : group === 'Plants' ? 'Plants' :
-    group === 'Other wildlife' ? 'Individuals' : 'Total quantity';
-  const quantityUnit = group === 'Moths' ? 'moth' : group === 'Plants' ? 'plant' :
-    group === 'Other wildlife' ? 'individual' : null;
+  return group === 'Moths' ? { label: 'Moths', unit: 'moth' }
+    : group === 'Plants' ? { label: 'Plants', unit: 'plant' }
+    : group === 'Other wildlife' ? { label: 'Individuals', unit: 'individual' }
+    : { label: 'Total quantity', unit: null };
+}
+function renderMonthChart() {
+  const { label: quantityLabel, unit: quantityUnit } = dashQuantityLabels();
   const counts = new Array(12).fill(0);
+  const speciesByMonth = dashMetric === 'species' ? Array.from({ length: 12 }, () => new Set()) : null;
   dashSet.forEach(r => {
     const p = parseDateParts(r.date);
-    if (p && p.m && (dashYear === 'all' || p.y === dashYear) && siteMatches(r)) counts[p.m - 1] += moths ? qtyOf(r) : 1;
+    if (!p || !p.m || (dashYear !== 'all' && p.y !== dashYear) || !siteMatches(r)) return;
+    if (speciesByMonth) {
+      const species = normName(r.taxon || r.common);
+      if (species) speciesByMonth[p.m - 1].add(species);
+    } else {
+      counts[p.m - 1] += dashMetric === 'moths' ? qtyOf(r) : 1;
+    }
   });
+  if (speciesByMonth) speciesByMonth.forEach((species, i) => { counts[i] = species.size; });
   const max = Math.max(...counts, 1);
   const now = new Date();
-  document.getElementById('monthTitle').textContent = moths ? `${quantityLabel} by month` : 'Records by month';
+  document.getElementById('monthTitle').textContent = dashMetric === 'species'
+    ? 'Species by month'
+    : dashMetric === 'moths' ? `${quantityLabel} by month` : 'Records by month';
   document.querySelector('#dashMetric option[value="moths"]').textContent = quantityLabel;
+  document.querySelector('#dashMetric option[value="species"]').textContent = 'Species';
   document.getElementById('dashMetric').value = dashMetric;
   const short = n => n >= 10000 ? (Math.round(n / 100) / 10) + 'k' : String(n);   // 12345 shows as 12.3k so it fits above its bar
   document.getElementById('monthChart').innerHTML = counts.map((n, i) => {
     const isNow = dashYear !== 'all' && dashYear === now.getFullYear() && i === now.getMonth();
     const h = n ? Math.max(4, Math.round(n / max * 100)) : 0;
-    const unit = moths
+    const unit = dashMetric === 'species'
+      ? `species${n === 1 ? '' : 's'}`
+      : dashMetric === 'moths'
       ? quantityUnit ? `${quantityUnit}${n === 1 ? '' : 's'}` : 'total quantity'
       : `record${n === 1 ? '' : 's'}`;
-    const value = moths && !quantityUnit ? `total quantity: ${n.toLocaleString()}` : `${n.toLocaleString()} ${unit}`;
+    const value = dashMetric === 'moths' && !quantityUnit ? `total quantity: ${n.toLocaleString()}` : `${n.toLocaleString()} ${unit}`;
     const title = `${monthLabelLong(i)} ${dashYear === 'all' ? '(all years)' : dashYear}${siteLabel()}: ${value}`;
     return `<div class="mc-col${isNow ? ' now' : ''}" title="${title}"><span class="mc-val">${n ? short(n) : ''}</span>` +
       `<div class="mc-bar${n ? '' : ' empty'}" style="height:${n ? h * 0.78 : 0}%"></div><span class="mc-lab">${monthLabelLong(i).charAt(0)}</span></div>`;
@@ -564,7 +609,12 @@ function renderRecent() {
 }
 
 function renderTopSpecies() {
-  document.getElementById('topTitle').textContent = (dashYear === 'all' ? 'Most recorded of all time' : `Most recorded in ${dashYear}`) + siteLabel();
+  const { label: quantityLabel, unit: quantityUnit } = dashQuantityLabels();
+  const metricLabel = speciesMetric === 'records' ? 'Records' : quantityLabel;
+  const period = dashYear === 'all' ? ' (all time)' : ` (${dashYear})`;
+  document.getElementById('topTitle').textContent = `${metricLabel} by species${period}${siteLabel()}`;
+  document.querySelector('#speciesMetric option[value="moths"]').textContent = quantityLabel;
+  document.getElementById('speciesMetric').value = speciesMetric;
   const totals = new Map();
   dashSet.forEach(r => {
     const p = parseDateParts(r.date);
@@ -573,18 +623,27 @@ function renderTopSpecies() {
     const key = r.taxon || r.common;
     if (!key) return;
     const t = totals.get(key) || { name: r.common || r.taxon, n: 0 };
-    t.n += qtyOf(r);
+    t.n += speciesMetric === 'records' ? 1 : qtyOf(r);
     totals.set(key, t);
   });
   const top = [...totals.values()].filter(t => t.n > 0).sort((a, b) => b.n - a.n).slice(0, 5);
   const ul = document.getElementById('topList');
   if (!top.length) { ul.innerHTML = `<li class="dash-empty">${dashYear === 'all' ? 'No records yet.' : `No records for ${dashYear} yet.`}</li>`; return; }
   ul.innerHTML = top.map(t =>
-    `<li><div class="row"><span class="nm">${escapeHtml(t.name)}</span><span class="n">${t.n} individual${t.n === 1 ? '' : 's'}</span></div>` +
+    `<li><div class="row"><span class="nm">${escapeHtml(t.name)}</span><span class="n">${t.n} ${speciesMetric === 'records' ? `record${t.n === 1 ? '' : 's'}` : quantityUnit ? `${quantityUnit}${t.n === 1 ? '' : 's'}` : 'total quantity'}</span></div>` +
     `<div class="bar"><i style="width:${Math.round(t.n / top[0].n * 100)}%"></i></div></li>`).join('');
 }
 document.getElementById('dashYear').onchange = (e) => { dashYear = e.target.value === 'all' ? 'all' : parseInt(e.target.value, 10); renderMonthChart(); renderTopSpecies(); };
-document.getElementById('dashMetric').onchange = (e) => { dashMetric = e.target.value === 'moths' ? 'moths' : 'records'; saveJSON(NS + 'dashMetric', dashMetric); renderMonthChart(); };
+document.getElementById('dashMetric').onchange = (e) => {
+  dashMetric = ['records', 'moths', 'species'].includes(e.target.value) ? e.target.value : 'records';
+  saveJSON(NS + 'dashMetric', dashMetric);
+  renderMonthChart();
+};
+document.getElementById('speciesMetric').onchange = (e) => {
+  speciesMetric = e.target.value === 'records' ? 'records' : 'moths';
+  saveJSON(NS + 'dashSpeciesMetric', speciesMetric);
+  renderTopSpecies();
+};
 document.getElementById('dashSite').onchange = (e) => { dashSite = e.target.value; renderMonthChart(); renderTopSpecies(); };
 document.getElementById('dashAdd').onclick = () => document.getElementById('btnAdd').click();
 
@@ -603,23 +662,86 @@ function buildSuggestions() {
 }
 
 // ========== SEARCH & FILTER ==========
+const MULTI_FILTERS = [
+  { input: 'filter-site', field: 'location', label: 'site', plural: 'sites', empty: 'Any site', search: 'site-filter-search', options: 'site-filter-options', choices: () => Object.keys(sites) },
+  { input: 'filter-gridref', field: 'grid_reference', label: 'grid reference', plural: 'grid references', empty: 'Any grid reference', search: 'gridref-filter-search', options: 'gridref-filter-options' },
+  { input: 'filter-vice', field: 'vice_county', label: 'vice county', plural: 'vice counties', empty: 'Any vice county', search: 'vice-filter-search', options: 'vice-filter-options' },
+  { input: 'filter-stage', field: 'stage', label: 'life stage', plural: 'life stages', empty: 'Any life stage', search: 'stage-filter-search', options: 'stage-filter-options' },
+  { input: 'filter-status', field: 'status', label: 'status', plural: 'statuses', empty: 'Any status', search: 'status-filter-search', options: 'status-filter-options' },
+  { input: 'filter-sex', field: 'sex', label: 'sex', plural: 'sexes', empty: 'Any sex', search: 'sex-filter-search', options: 'sex-filter-options' },
+  { input: 'filter-recorder', field: 'recorder', label: 'recorder', plural: 'recorders', empty: 'Any recorder', search: 'recorder-filter-search', options: 'recorder-filter-options' },
+  { input: 'filter-determiner', field: 'determiner', label: 'determiner', plural: 'determiners', empty: 'Any determiner', search: 'determiner-filter-search', options: 'determiner-filter-options' },
+  { input: 'filter-method', field: 'method', label: 'method', plural: 'methods', empty: 'Any method', search: 'method-filter-search', options: 'method-filter-options', choices: () => methods },
+  { input: 'filter-reference', field: 'reference', label: 'reference', plural: 'references', empty: 'Any reference', search: 'reference-filter-search', options: 'reference-filter-options', choices: () => referenceNames() },
+  { input: 'filter-group', field: 'record_group', label: 'group', plural: 'groups', empty: 'Any group', search: 'group-filter-search', options: 'group-filter-options', choices: () => ['Moths', 'Plants', 'Other wildlife'] }
+];
+const selectedMultiFilters = new Map(MULTI_FILTERS.map(f => [f.field, new Set()]));
+function multiFilterValues(filter) {
+  const values = new Set(filter.choices ? filter.choices() : []);
+  allRecords.forEach(record => {
+    const value = String(record[filter.field] ?? '').trim();
+    if (value) values.add(value);
+  });
+  selectedMultiFilters.get(filter.field).forEach(value => values.add(value));
+  return [...values].sort((a, b) => a.localeCompare(b));
+}
+function renderMultiFilterSummary(filter) {
+  const selected = selectedMultiFilters.get(filter.field);
+  const summary = document.querySelector(`#${filter.input} > summary`);
+  summary.textContent = selected.size
+    ? `${selected.size} ${selected.size === 1 ? filter.label : filter.plural} selected`
+    : filter.empty;
+  summary.title = selected.size ? [...selected].join(', ') : filter.empty;
+}
+function renderMultiFilterOptions(filter) {
+  (filter ? [filter] : MULTI_FILTERS).forEach(item => {
+    const selected = selectedMultiFilters.get(item.field);
+    const query = document.getElementById(item.search).value.trim().toLowerCase();
+    const matches = multiFilterValues(item).filter(value => !query || value.toLowerCase().includes(query));
+    const shown = matches.slice(0, 200);
+    const list = document.getElementById(item.options);
+    list.innerHTML = shown.map(value =>
+      `<label class="multi-filter-option"><input type="checkbox" value="${escapeHtml(value)}"${selected.has(value) ? ' checked' : ''}><span>${escapeHtml(value)}</span></label>`
+    ).join('');
+    if (!shown.length) list.innerHTML = '<p class="multi-filter-empty">No matching values.</p>';
+    else if (matches.length > shown.length) list.insertAdjacentHTML('beforeend', `<p class="multi-filter-empty">Showing 200 of ${matches.length}; refine your search.</p>`);
+    renderMultiFilterSummary(item);
+  });
+}
+MULTI_FILTERS.forEach(filter => {
+  const details = document.getElementById(filter.input);
+  document.getElementById(filter.search).addEventListener('input', () => renderMultiFilterOptions(filter));
+  document.getElementById(filter.options).addEventListener('change', event => {
+    const checkbox = event.target.closest('input[type="checkbox"]');
+    if (!checkbox) return;
+    const selected = selectedMultiFilters.get(filter.field);
+    if (checkbox.checked) selected.add(checkbox.value);
+    else selected.delete(checkbox.value);
+    renderMultiFilterSummary(filter);
+    renderAllRecords();
+  });
+  details.addEventListener('toggle', () => {
+    if (!details.open) return;
+    document.querySelectorAll('.multi-filter[open]').forEach(other => { if (other !== details) other.open = false; });
+    const menu = details.querySelector('.multi-filter-menu');
+    const menuWidth = parseFloat(getComputedStyle(menu).width);
+    menu.classList.toggle('align-right', details.getBoundingClientRect().left + menuWidth > window.innerWidth - 12);
+  });
+});
+document.addEventListener('click', event => {
+  if (!event.target.closest('.multi-filter')) document.querySelectorAll('.multi-filter[open]').forEach(filter => { filter.open = false; });
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') document.querySelectorAll('.multi-filter[open]').forEach(filter => { filter.open = false; });
+});
+
 const SEARCH_FIELDS = [
   { input: 's-date', field: 'date', type: 'date' },
   { input: 's-code', field: 'code' },
   { input: 's-vernacular', field: 'common', type: 'name' },
   { input: 's-taxon', field: 'taxon', type: 'name' },
-  { input: 's-site', field: 'location' },
-  { input: 's-gridref', field: 'grid_reference' },
-  { input: 's-vice', field: 'vice_county' },
+  ...MULTI_FILTERS.map(filter => ({ input: filter.input, field: filter.field, type: 'multi' })),
   { input: 's-qty', field: 'quantity' },
-  { input: 's-stage', field: 'stage' },
-  { input: 's-status', field: 'status' },
-  { input: 's-sex', field: 'sex' },
-  { input: 's-recorder', field: 'recorder' },
-  { input: 's-determiner', field: 'determiner' },
-  { input: 's-method', field: 'method' },
-  { input: 's-reference', field: 'reference', type: 'exact' },
-  { input: 's-group', field: 'record_group', type: 'exact' },
   { input: 's-comment', field: 'comment' }
 ];
 
@@ -667,6 +789,65 @@ function nameMatches(r, q) {
   if (lq.includes('*')) { const re = wildcardRe(lq); return re.test(t) || re.test(c) || viaChecklist; }
   return t === lq || c === lq || viaChecklist;
 }
+
+const SEARCH_NAME_FIELDS = [
+  { input: 's-taxon', field: 'taxon', list: 'dl-search-taxon' },
+  { input: 's-vernacular', field: 'common', list: 'dl-search-vernacular' }
+];
+const searchNameOptions = new Map(SEARCH_NAME_FIELDS.map(config => [config.field, []]));
+const searchNameLookupStates = new Map(SEARCH_NAME_FIELDS.map(config => [config.input, { timer: null, sequence: 0 }]));
+function buildSearchNameOptions() {
+  const options = new Map(SEARCH_NAME_FIELDS.map(config => [config.field, new Map()]));
+  allRecords.forEach(record => {
+    const taxon = String(record.taxon ?? '').trim();
+    const common = String(record.common ?? '').trim();
+    if (taxon) options.get('taxon').set(normName(taxon), { value: taxon, label: common ? `${taxon} — ${common}` : taxon });
+    if (common) options.get('common').set(normName(common), { value: common, label: taxon ? `${common} — ${taxon}` : common });
+  });
+  SEARCH_NAME_FIELDS.forEach(config => {
+    searchNameOptions.set(config.field, [...options.get(config.field).values()].sort((a, b) => a.value.localeCompare(b.value)));
+    renderSearchNameOptions(config, document.getElementById(config.input).value);
+  });
+}
+function renderSearchNameOptions(config, query, remoteResults = []) {
+  const lq = normName(query);
+  const matches = option => !lq || normName(option.value).includes(lq) || normName(option.label).includes(lq);
+  const remote = remoteResults.map(result => {
+    const taxon = String(result.taxon ?? '').trim();
+    const common = String(result.vernacular ?? '').trim();
+    const value = config.field === 'taxon' ? taxon || common : common || taxon;
+    const label = config.field === 'taxon'
+      ? (taxon && common ? `${taxon} — ${common}` : value)
+      : (common && taxon ? `${common} — ${taxon}` : value);
+    return { value, label };
+  }).filter(option => option.value && matches(option));
+  const seen = new Set(remote.map(option => normName(option.value)));
+  const local = searchNameOptions.get(config.field).filter(option => matches(option) && !seen.has(normName(option.value)));
+  const options = [...remote, ...local].slice(0, 300);
+  document.getElementById(config.list).innerHTML = options.map(option =>
+    `<option value="${escapeHtml(option.value)}" label="${escapeHtml(option.label)}">`
+  ).join('');
+}
+SEARCH_NAME_FIELDS.forEach(config => {
+  const input = document.getElementById(config.input);
+  const state = searchNameLookupStates.get(config.input);
+  input.addEventListener('input', () => {
+    clearTimeout(state.timer);
+    const sequence = ++state.sequence;
+    const query = input.value.trim();
+    renderSearchNameOptions(config, query);
+    if (query.length < 2) return;
+    state.timer = setTimeout(async () => {
+      const selectedGroups = [...selectedMultiFilters.get('record_group')];
+      const group = selectedGroups.length === 1 ? selectedGroups[0] : 'Moths';
+      const results = await nbnSearch(query, group);
+      if (sequence !== state.sequence) return;
+      renderSearchNameOptions(config, query, results);
+      input.dispatchEvent(new Event('combo:refresh'));
+    }, 250);
+  });
+});
+
 // Sex: the whole word must match (so "male" never finds "female"); m / f work as shortcuts
 function sexMatches(value, q) {
   const v = normName(value);
@@ -817,10 +998,12 @@ let _filterCache = null;
 function getFilteredRecords() {
   const filters = SEARCH_FIELDS.map(f => ({
     ...f,
-    value: document.getElementById(f.input).value.trim()
-  })).filter(f => f.value);
+    value: f.type === 'multi'
+      ? [...selectedMultiFilters.get(f.field)].sort((a, b) => a.localeCompare(b))
+      : document.getElementById(f.input).value.trim()
+  })).filter(f => f.type === 'multi' ? f.value.length : f.value);
   filters.forEach(f => { if (f.type === 'name') ensureNameResolved(normName(f.value)); });
-  const cacheKey = filters.map(f => f.input + '=' + f.value).join('\u0001') + '|' + sortState.field + '|' + sortState.dir + '|n' + nameResolveVersion + (exactNames ? 'x' : 'c');
+  const cacheKey = filters.map(f => f.input + '=' + JSON.stringify(f.value)).join('\u0001') + '|' + sortState.field + '|' + sortState.dir + '|n' + nameResolveVersion + (exactNames ? 'x' : 'c');
   if (_filterCache && _filterCache.recs === allRecords && _filterCache.len === allRecords.length && _filterCache.key === cacheKey) {
     return _filterCache.out;
   }
@@ -830,14 +1013,18 @@ function getFilteredRecords() {
     return filters.every(f => {
       if (f.type === 'date') return dateMatches(r[f.field], f.value);
       if (f.type === 'name') return nameMatches(r, f.value);
+      if (f.type === 'multi') {
+        const value = f.field === 'record_group' ? (r.record_group || 'Moths') : r[f.field];
+        return f.value.some(selected => normName(value) === normName(selected));
+      }
       if (f.field === 'quantity') return quantityMatches(qtyOf(r), f.value);
-      if (f.type === 'exact') return normName(f.field === 'record_group' ? (r.record_group || 'Moths') : r[f.field]) === normName(f.value);   // the Reference dropdown
       if (f.field === 'sex') return sexMatches(r.sex, f.value);
       return textMatch(r[f.field], f.value);
     });
   });
   const out = sortRecords(matching);
-  _filterCache = { recs: allRecords, len: allRecords.length, key: cacheKey, out };
+  const species = new Set(matching.map(r => normName(r.taxon || r.common)).filter(Boolean));
+  _filterCache = { recs: allRecords, len: allRecords.length, key: cacheKey, out, speciesCount: species.size };
   return out;
 }
 
@@ -862,7 +1049,12 @@ function getStageClass(stage) {
 // the sort). Searching always shows every match, so a search can never hide results.
 const RECENT_LIMIT = 10;
 let showAllRecords = false;
-function hasActiveFilters() { return SEARCH_FIELDS.some(f => document.getElementById(f.input).value.trim() !== ''); }
+function isFilterActive(filter) {
+  return filter.type === 'multi'
+    ? selectedMultiFilters.get(filter.field).size > 0
+    : document.getElementById(filter.input).value.trim() !== '';
+}
+function hasActiveFilters() { return SEARCH_FIELDS.some(isFilterActive); }
 function getVisibleRecords() {
   const filtered = getFilteredRecords();
   return (showAllRecords || hasActiveFilters()) ? filtered.slice(0, renderLimit) : filtered.slice(0, RECENT_LIMIT);
@@ -932,7 +1124,8 @@ function renderAllRecords() {
   const visible = expanded ? filtered.slice(0, renderLimit) : filtered.slice(0, RECENT_LIMIT);
   document.getElementById('fullCount').textContent = allRecords.length;
   document.getElementById('matchCount').textContent = filtered.length;
-  const activeFilterCount = SEARCH_FIELDS.filter(f => document.getElementById(f.input).value.trim()).length;
+  document.getElementById('speciesMatchCount').textContent = _filterCache.speciesCount;
+  const activeFilterCount = SEARCH_FIELDS.filter(isFilterActive).length;
   document.getElementById('searchRecordsHeading').textContent = `Search records${activeFilterCount ? ` (${activeFilterCount} filter${activeFilterCount === 1 ? '' : 's'} active)` : ''}`;
   updateQtyTotal(filtered);
   const dlBtn = document.getElementById('downloadFiltered');
@@ -1016,6 +1209,7 @@ function updateSelectionUI() {
   const hiddenPicked = [...selectedRecords].filter(id => !shownIds.has(id)).length;
   document.getElementById('selectedCount').textContent = `${count} selected` + (hiddenPicked ? ` (${hiddenPicked} not shown on this page)` : '');
   document.getElementById('selectedCount').hidden = count === 0;
+  document.getElementById('editSelected').hidden = count === 0;
   document.getElementById('deleteSelected').hidden = count === 0;
   
   // "all checked" is judged against every record matching the filters, not just the rows on screen
@@ -1024,6 +1218,83 @@ function updateSelectionUI() {
   document.getElementById('selectAll').checked = allChecked;
   document.getElementById('selectAllHead').checked = allChecked;
 }
+
+const bulkEditModal = document.getElementById('bulkEditModal');
+const bulkEditForm = document.getElementById('bulkEditForm');
+const bulkEditFields = [...bulkEditForm.querySelectorAll('[name]')];
+document.getElementById('editSelected').onclick = () => {
+  if (!selectedRecords.size) return;
+  bulkEditForm.reset();
+  document.getElementById('bulkEditStatus').textContent = '';
+  document.getElementById('bulkEditStatus').className = 'status';
+  document.getElementById('bulkEditCount').textContent =
+    `${selectedRecords.size.toLocaleString()} record${selectedRecords.size === 1 ? '' : 's'} selected. Changes will apply to all of them.`;
+  bulkEditModal.hidden = false;
+  bulkEditFields[0].focus();
+};
+function closeBulkEdit() {
+  bulkEditModal.hidden = true;
+  document.getElementById('editSelected').focus();
+}
+document.getElementById('bulkEditCancel').onclick = closeBulkEdit;
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !bulkEditModal.hidden && !document.getElementById('bulkEditSave').disabled) closeBulkEdit();
+});
+bulkEditForm.onsubmit = async e => {
+  e.preventDefault();
+  const changes = {};
+  const changedLabels = [];
+  for (const field of bulkEditFields) {
+    const value = String(field.value ?? '').trim();
+    if (!value) continue;
+    changes[field.name] = field.name === 'quantity' ? parseQty(value) : value;
+    changedLabels.push(field.labels[0].textContent.trim());
+  }
+  const status = document.getElementById('bulkEditStatus');
+  if (!changedLabels.length) {
+    status.textContent = 'Enter a value for at least one field. Blank fields are left unchanged.';
+    status.className = 'status error';
+    return;
+  }
+
+  const ids = [...selectedRecords];
+  if (!confirm(`Apply ${changedLabels.join(', ')} to ${ids.length.toLocaleString()} selected record${ids.length === 1 ? '' : 's'}? Blank fields will be left unchanged.`)) return;
+  const saveButton = document.getElementById('bulkEditSave');
+  const cancelButton = document.getElementById('bulkEditCancel');
+  saveButton.disabled = true;
+  cancelButton.disabled = true;
+  bulkEditFields.forEach(field => { field.disabled = true; });
+  status.textContent = 'Updating selected records...';
+  status.className = 'status';
+  try {
+    const updated = await updateRecords(ids, changes);
+    selectedRecords.clear();
+    bulkEditModal.hidden = true;
+    bulkEditForm.reset();
+    try {
+      await loadAllRecords();
+      toast(updated === ids.length ? `Updated ${updated.toLocaleString()} record${updated === 1 ? '' : 's'}.`
+        : `Updated ${updated.toLocaleString()} of ${ids.length.toLocaleString()} selected records. Some were no longer available.`,
+      updated === ids.length ? {} : { type: 'error' });
+    } catch (err) {
+      toast(`Updated ${updated.toLocaleString()} record${updated === 1 ? '' : 's'}, but the list could not refresh: ${err.message}`, { type: 'error' });
+    }
+  } catch (err) {
+    const completed = Number(err.updated) || 0;
+    status.textContent = completed
+      ? `Updated ${completed.toLocaleString()} record${completed === 1 ? '' : 's'} before the error: ${err.message}`
+      : 'Could not update selected records: ' + err.message;
+    status.className = 'status error';
+    if (completed) {
+      try { await loadAllRecords(); }
+      catch (reloadErr) { status.textContent += ` The list could not refresh: ${reloadErr.message}`; }
+    }
+  } finally {
+    saveButton.disabled = false;
+    cancelButton.disabled = false;
+    bulkEditFields.forEach(field => { field.disabled = false; });
+  }
+};
 
 function attachRowListeners() {
   document.querySelectorAll('.row-edit').forEach(btn => {
@@ -1260,6 +1531,7 @@ function renderSiteOptions() {
   const names = new Set(Object.keys(sites));
   allRecords.forEach(r => { if (r.location) names.add(r.location); });
   dl.innerHTML = [...names].sort().map(v => `<option value="${escapeHtml(v)}">`).join('');
+  renderMultiFilterOptions(MULTI_FILTERS.find(filter => filter.field === 'location'));
 }
 function renderSiteList() {
   const ul = document.getElementById('siteList');
@@ -1757,6 +2029,7 @@ function renderMethodOptions() {
   const names = new Set(methods);
   allRecords.forEach(r => { if (r.method) names.add(r.method); });
   dl.innerHTML = [...names].sort().map(v => `<option value="${escapeHtml(v)}">`).join('');
+  renderMultiFilterOptions(MULTI_FILTERS.find(filter => filter.field === 'method'));
 }
 function renderMethodList() {
   const ul = document.getElementById('methodList');
@@ -1793,12 +2066,7 @@ function referenceNames() {
 function renderReferenceOptions() {
   const names = referenceNames();
   document.getElementById('dl-reference').innerHTML = names.map(v => `<option value="${escapeHtml(v)}">`).join('');
-  // the All Records filter: keep the current choice if it still exists; empty means every record is shown
-  const sel = document.getElementById('s-reference');
-  const current = sel.value;
-  sel.innerHTML = '<option value="">All references</option>' + names.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
-  sel.value = names.includes(current) ? current : '';
-  if (sel.value !== current && document.getElementById('pageAll').classList.contains('active')) renderAllRecords();
+  renderMultiFilterOptions(MULTI_FILTERS.find(filter => filter.field === 'reference'));
 }
 function renderReferenceList() {
   const ul = document.getElementById('referenceList');
@@ -1832,10 +2100,10 @@ const autoFilled = {};     // what we last put in each box ourselves
 const isFree = n => !Object.prototype.hasOwnProperty.call(locked, n);
 const matchValue = (m, f) => (f === 'taxon' ? m.taxon : f === 'common' ? m.vernacular : m.code) || '';
 
-async function nbnSearch(q) {
+async function nbnSearch(q, group = formControl('record_group').value || 'Moths') {
   if (!q || q.length < 2) return [];
   try {
-    const res = await authFetch('/api/species-search?q=' + encodeURIComponent(q) + '&group=' + encodeURIComponent(formControl('record_group').value || 'Moths'));
+    const res = await authFetch('/api/species-search?q=' + encodeURIComponent(q) + '&group=' + encodeURIComponent(group));
     if (!res.ok) return [];
     return await res.json();
   } catch { return []; }
@@ -1971,19 +2239,19 @@ LOOKUP_FIELDS.forEach(f => {
 const enc = encodeURIComponent;
 const siteSearch = (domains, term) => 'https://www.google.com/search?q=' +
   enc('(' + domains.map(d => 'site:' + d).join(' OR ') + ') "' + term + '"');
-// Each link goes straight to the page for the moth in the form, with no Google redirect page.
+// Prefer direct species pages; use a site-scoped search when a page cannot be resolved.
 //  - UKMoths and the NBN Atlas have predictable species addresses.
 //  - Suffolk Moths and Norfolk Moths address a species as /?bf=<B&F number x 10>; the number is looked up by the
 //    server (/api/bf-number) the first time you click.
 //  - iNaturalist needs a taxon id, which is looked up from its public API on click.
-// If a lookup fails, the link opens that site's own search/home page instead.
+// If a lookup fails, Suffolk Moths and Norfolk Moths fall back to a search for that species.
 const isBinomial = latin => /^[A-Za-z-]+ [a-z-]+$/.test(latin);
 const BF_SITES = { suffolk: 'https://www.suffolkmoths.co.uk/', norfolk: 'https://www.norfolkmoths.co.uk/' };
 const LINK_SITES = [
   { name: 'UKMoths', note: 'Photos, identification and flight times',
     url: (latin, term) => isBinomial(latin) ? `https://www.ukmoths.org.uk/species/${latin.toLowerCase().replace(/ /g, '-')}/` : siteSearch(['ukmoths.org.uk'], term) },
-  { name: 'Suffolk Moths', note: 'Suffolk status and distribution', resolve: 'suffolk', url: () => BF_SITES.suffolk },
-  { name: 'Norfolk Moths', note: 'Norfolk status and distribution', resolve: 'norfolk', url: () => BF_SITES.norfolk },
+  { name: 'Suffolk Moths', note: 'Suffolk status and distribution', resolve: 'suffolk', url: (latin, term) => siteSearch(['suffolkmoths.co.uk'], latin || term) },
+  { name: 'Norfolk Moths', note: 'Norfolk status and distribution', resolve: 'norfolk', url: (latin, term) => siteSearch(['norfolkmoths.co.uk'], latin || term) },
   { name: 'NBN Atlas', note: 'UK distribution map and records',
     url: (latin, term) => isBinomial(latin) ? 'https://species.nbnatlas.org/species/' + enc(latin) : 'https://species.nbnatlas.org/search?q=' + enc(term) },
   { name: 'iNaturalist', note: 'Photos and observations', resolve: 'inat', url: (l, term) => 'https://www.inaturalist.org/taxa/search?q=' + enc(term) },
@@ -2257,10 +2525,12 @@ function askFileName(defaultBase, ext) {
 }
 function saveBlobAs(blob, filename) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(blob);
+  a.href = url;
   a.download = filename;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 2000);
 }
 
 // Where the browser supports it (Chrome, Edge, Opera) the standard "Save as" window opens so you can pick the folder
@@ -2319,7 +2589,7 @@ document.getElementById('downloadFiltered').onclick = () => downloadRows(getFilt
 // ========== SEARCH & CLEAR ==========
 let _renderTimer = null;
 function debouncedRender() { clearTimeout(_renderTimer); _renderTimer = setTimeout(renderAllRecords, 200); }
-SEARCH_FIELDS.forEach(f => {
+SEARCH_FIELDS.filter(f => f.type !== 'multi').forEach(f => {
   document.getElementById(f.input).oninput = debouncedRender;
 });
 
@@ -2342,7 +2612,18 @@ document.getElementById('exactNames').onchange = (e) => {
 };
 document.getElementById('clearSearch').onclick = () => {
   SEARCH_FIELDS.forEach(f => {
-    document.getElementById(f.input).value = '';
+    if (f.type === 'multi') {
+      selectedMultiFilters.get(f.field).clear();
+      const filter = MULTI_FILTERS.find(item => item.field === f.field);
+      document.getElementById(filter.search).value = '';
+      renderMultiFilterOptions(filter);
+    } else {
+      document.getElementById(f.input).value = '';
+      if (f.type === 'name') {
+        const config = SEARCH_NAME_FIELDS.find(item => item.input === f.input);
+        renderSearchNameOptions(config, '');
+      }
+    }
   });
   renderAllRecords();
 };
@@ -2791,7 +3072,10 @@ if (auth) initialLoad();
   menu.id = 'combo-menu'; menu.className = 'combo-menu'; menu.hidden = true; menu.setAttribute('role', 'listbox');
   document.body.appendChild(menu);
   let owner = null, shown = [], active = -1;
-  const optionsOf = input => { const dl = document.getElementById(input.dataset.list); return dl ? [...dl.options].map(o => o.value).filter(Boolean) : []; };
+  const optionsOf = input => {
+    const dl = document.getElementById(input.dataset.list);
+    return dl ? [...dl.options].map(o => ({ value: o.value, label: o.label || o.value })).filter(o => o.value) : [];
+  };
   function close() {
     if (owner) { owner.setAttribute('aria-expanded', 'false'); owner.removeAttribute('aria-activedescendant'); }
     menu.hidden = true; owner = null; shown = []; active = -1;
@@ -2821,9 +3105,9 @@ if (auth) initialLoad();
     if (input.readOnly || input.disabled) return close();
     const q = all ? '' : input.value.trim().toLowerCase();
     const opts = optionsOf(input);
-    const matches = (q ? opts.filter(v => v.toLowerCase().includes(q)) : opts).slice(0, 300);
-    if (!matches.length || (q && matches.length === 1 && matches[0].toLowerCase() === q)) return close();
-    show(input, matches.map(value => ({ value, label: value, disabled: false })));
+    const matches = (q ? opts.filter(item => `${item.value} ${item.label}`.toLowerCase().includes(q)) : opts).slice(0, 300);
+    if (!matches.length || (q && matches.length === 1 && matches[0].value.toLowerCase() === q)) return close();
+    show(input, matches.map(item => ({ ...item, disabled: false })));
   }
   function openSelect(select, highlightCurrent = false) {
     if (select.disabled) return close();
@@ -2891,6 +3175,7 @@ if (auth) initialLoad();
   document.querySelectorAll('input[data-list]').forEach(input => {
     input.addEventListener('input', () => openInput(input, false));
     input.addEventListener('click', () => { if (owner === input && !menu.hidden) close(); else openInput(input, true); });
+    input.addEventListener('combo:refresh', () => { if (document.activeElement === input) openInput(input, false); });
     input.addEventListener('blur', close);
     input.addEventListener('keydown', e => onKeydown(input, e, false));
   });

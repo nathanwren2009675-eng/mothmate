@@ -3,9 +3,9 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 const { chromium } = require('playwright');
 const PUB = path.join(__dirname, '..', 'public');
-const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'", "img-src 'self' data:", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
+const CSP = ["default-src 'self'", "script-src 'self' https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'", "img-src 'self' data:", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-let nextId = 100, loadDelay = 0, batchCalls = 0, failLoads = 0, passwordChangeCalls = 0;
+let nextId = 100, loadDelay = 0, batchCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0;
 let db = [1, 2, 3].map(i => ({ id: i, code: '73.00' + i, taxon: 'Taxon ' + i, common: 'Moth ' + i, location: 'Garden', grid_reference: 'TM 5 9', vice_county: 'East Suffolk', quantity: i, stage: 'Adult', status: 'Not recorded', sex: 'Not Recorded', date: '2025-07-0' + i, recorder: 'A', determiner: 'A', method: 'MV', reference: '', comment: '', source: '', record_group: 'Moths' }));
 const body = req => new Promise(r => { let b = ''; req.on('data', c => b += c); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r({}); } }); });
 const server = http.createServer(async (req, res) => {
@@ -13,12 +13,26 @@ const server = http.createServer(async (req, res) => {
   const json = (o, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o)); };
   if (u.pathname.startsWith('/api/')) {
     if (u.pathname === '/api/load') { if (failLoads > 0) { failLoads--; return json({ error: 'boom' }, 500); } return setTimeout(() => json(db), loadDelay); }
+    if (req.method === 'PATCH' && u.pathname === '/api/records/bulk-update') {
+      const b = await body(req), ids = new Set(b.ids.map(String));
+      const rows = db.filter(r => ids.has(String(r.id)));
+      rows.forEach(r => Object.assign(r, b.changes));
+      bulkUpdateCalls++;
+      return json({ success: true, updated: rows.length });
+    }
     if (req.method === 'PATCH' && u.pathname.startsWith('/api/records/')) {
       const id = decodeURIComponent(u.pathname.slice('/api/records/'.length));
       const row = db.find(r => String(r.id) === id);
       if (!row) return json({ success: false, error: 'Record not found' }, 404);
       Object.assign(row, await body(req));
       return json({ success: true });
+    }
+    if (u.pathname === '/api/species-search') {
+      speciesSearchCalls++;
+      const q = String(u.searchParams.get('q') || '').toLowerCase();
+      const matches = db.filter(r => `${r.taxon} ${r.common}`.toLowerCase().includes(q)).slice(0, 20)
+        .map(r => ({ taxon: r.taxon, vernacular: r.common, code: r.code }));
+      return json(matches);
     }
     if (u.pathname === '/api/records/delete-many') { const b = await body(req); db = db.filter(r => !b.ids.map(String).includes(String(r.id))); return json({ success: true }); }
     if (u.pathname === '/api/delete') { const b = await body(req); db = db.filter(r => String(r.id) !== String(b.id)); return json({ success: true }); }
@@ -70,6 +84,11 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await ctx.addInitScript(a => { try { if (!localStorage.getItem('mothmate.auth')) localStorage.setItem('mothmate.auth', JSON.stringify(a)); } catch {} }, auth);
   const page = await ctx.newPage(); const errs = [];
+  await page.route('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js', route => route.fulfill({
+    status: 200,
+    contentType: 'application/javascript',
+    body: 'window.XLSX = { read: function () { return { SheetNames: ["Records"], Sheets: { Records: {} } }; }, utils: { sheet_to_json: function () { return [["Taxon", "Vernacular", "Site", "Quantity", "Date"], ["Noctua pronuba", "Large Yellow Underwing", "Garden", 2, "12/07/2025"]]; } } };'
+  }));
   page.on('pageerror', e => errs.push(String(e))); page.on('console', m => { if (m.type() === 'error' && !/404|Failed to load resource/.test(m.text())) errs.push(m.text()); });
   loadDelay = 900;
   await page.goto(base + '/'); await page.waitForSelector('#btnAll');
@@ -96,6 +115,29 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.click('#btnCancelEdit');
   check(await page.locator('#pageAll').evaluate(el => el.classList.contains('active')) &&
     db.find(r => String(r.id) === '2').comment === '', 'edit record: cancel leaves the record unchanged and returns to the list');
+  await page.locator('.row-checkbox[data-id="1"]').check();
+  await page.locator('.row-checkbox[data-id="2"]').check();
+  check(await page.locator('#editSelected').isVisible(), 'bulk edit: action appears when records are selected');
+  await page.click('#editSelected');
+  check(await page.locator('#bulkEditCount').innerText() === '2 records selected. Changes will apply to all of them.',
+    'bulk edit: confirms the selected record count');
+  await page.click('#bulkEditSave');
+  check(await page.locator('#bulkEditStatus').innerText() === 'Enter a value for at least one field. Blank fields are left unchanged.' &&
+    bulkUpdateCalls === 0, 'bulk edit: empty form changes nothing');
+  await page.fill('#bulk-location', 'Woodland');
+  await page.fill('#bulk-reference', 'Survey 2025');
+  page.once('dialog', d => d.accept());
+  await page.click('#bulkEditSave');
+  await page.waitForFunction(() => {
+    const rows = [...document.querySelectorAll('#allList tr')];
+    return ['1', '2'].every(id => rows.some(row =>
+      row.querySelector(`.row-checkbox[data-id="${id}"]`) && row.innerText.includes('Woodland') && row.innerText.includes('Survey 2025')));
+  });
+  check(db.length === 3 && db.filter(r => ['1', '2'].includes(String(r.id))).every(r =>
+    r.location === 'Woodland' && r.reference === 'Survey 2025' && r.recorder === 'A') &&
+    db.find(r => String(r.id) === '3').location === 'Garden' && bulkUpdateCalls === 1,
+  'bulk edit: applies entered fields to all selected records and leaves blank fields and unselected records unchanged');
+  await page.waitForFunction(() => !document.getElementById('bulkEditModal') || document.getElementById('bulkEditModal').hidden);
   const dropdownsMatch = () => page.evaluate(() => {
     const controls = [...document.querySelectorAll('select')];
     const styles = controls.map(el => getComputedStyle(el));
@@ -112,7 +154,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     const shapeMatches = styles.every(s =>
       s.borderTopWidth === '2px' && s.borderTopStyle === 'solid' &&
       s.borderTopLeftRadius === '10px');
-    return { matches: controls.length >= 17 && shapeMatches && differences.length === 0, count: controls.length, differences };
+    return { matches: controls.length >= 14 && shapeMatches && differences.length === 0, count: controls.length, differences };
   });
   const fieldOutlinesMatch = () => page.evaluate(() => {
     const controls = [...document.querySelectorAll(
@@ -214,7 +256,28 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.locator('#cpStatus').innerText() === 'Simulated test rejection; no password changed.', 'settings: Enter submits password change through the handled form');
   await page.fill('#cp-current', '');
   await page.fill('#cp-new', '');
+  await page.evaluate(() => localStorage.setItem('mothmate.u.u1.sites', JSON.stringify({ 'Backup test site': { grid: 'TL123456', vc: 'VC20' } })));
+  const [listBackupDownload] = await Promise.all([page.waitForEvent('download'), page.click('#listsBackup')]);
+  const listBackupPath = await listBackupDownload.path();
+  const listBackupText = listBackupPath ? fs.readFileSync(listBackupPath, 'utf8') : '';
+  let listBackupData = null;
+  try { listBackupData = JSON.parse(listBackupText); } catch {}
+  check(listBackupText.trim().length > 0 && listBackupData && listBackupData.app === 'MothMate' &&
+    listBackupData.sites['Backup test site'].grid === 'TL123456',
+  'settings: list backup downloads a non-empty, valid JSON file with saved lists');
   await page.click('#btnAll');
+
+  await page.click('#btnImport');
+  await page.locator('#fileInput').setInputFiles({
+    name: 'excel-import-test.xlsx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04])
+  });
+  await page.waitForFunction(() => !document.getElementById('importPreview').hidden);
+  check(await page.locator('#previewSummary').innerText() === 'excel-import-test.xlsx: 1 record(s) found (0 already in your library will be skipped)' &&
+    await page.locator('#previewBody').innerText().then(text => text.includes('Noctua pronuba')),
+  'import: Excel reader is permitted by CSP and builds a spreadsheet preview');
+  await page.click('#cancelImport');
 
   // The dashboard quantity metric uses labels appropriate to the selected record group.
   await page.click('#btnDashboard');
@@ -224,6 +287,21 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   const julyMothTitle = await page.locator('.mc-col').nth(6).getAttribute('title');
   check(mothChartTitle === 'Moths by month', `dashboard: moth quantities are labelled as moths (title: ${mothChartTitle})`);
   check(julyMothTitle.includes('6 moths'), `dashboard: moth chart tooltip reports summed quantity (tooltip: ${julyMothTitle})`);
+  await page.selectOption('#dashMetric', 'species');
+  check(await page.locator('#monthTitle').innerText() === 'Species by month' &&
+    (await page.locator('.mc-col').nth(6).getAttribute('title')).includes('3 species'),
+  'dashboard: monthly species metric counts distinct species');
+  await page.selectOption('#speciesMetric', 'records');
+  const recordSpecies = await page.locator('#topList li').first().innerText();
+  check((await page.locator('#topTitle').innerText()).startsWith('Records by species') &&
+    recordSpecies.includes('Moth 1') && recordSpecies.includes('1 record'),
+  'dashboard: per-species view can rank by record count');
+  await page.selectOption('#speciesMetric', 'moths');
+  const mothSpecies = await page.locator('#topList li').first().innerText();
+  check((await page.locator('#topTitle').innerText()).startsWith('Moths by species') &&
+    mothSpecies.includes('Moth 3') && mothSpecies.includes('3 moths'),
+  'dashboard: per-species view can rank by moth quantity');
+  await page.selectOption('#dashMetric', 'moths');
   await page.selectOption('#dashGroup', 'Plants');
   check(await page.locator('#monthTitle').innerText() === 'Plants by month' &&
     await page.locator('#dashMetric option[value="moths"]').innerText() === 'Plants', 'dashboard: plant quantities use plant labels');
@@ -231,6 +309,36 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.locator('#monthTitle').innerText() === 'Total quantity by month' &&
     (await page.locator('.mc-col').nth(6).getAttribute('title')).includes('total quantity: 6'), 'dashboard: all-group quantities use a neutral label');
   await page.selectOption('#dashMetric', 'records');
+
+  await page.click('#btnAdd');
+  await page.locator('#f-taxon').fill('Noctua pronuba');
+  const speciesFallbackSearches = await page.evaluate(() => ['suffolk', 'norfolk'].map(site => {
+    const link = document.querySelector(`#linksList a[data-resolve="${site}"]`);
+    return link ? new URL(link.href).searchParams.get('q') : '';
+  }));
+  await page.evaluate(() => {
+    window.__speciesLinkTarget = '';
+    window.__originalWindowOpen = window.open;
+    window.open = () => {
+      const location = {};
+      Object.defineProperty(location, 'href', { set: value => { window.__speciesLinkTarget = value; } });
+      return { location, opener: null };
+    };
+    document.querySelector('#linksList a[data-resolve="suffolk"]').click();
+  });
+  await page.waitForFunction(() => window.__speciesLinkTarget);
+  const resolvedFallback = await page.evaluate(() => {
+    window.open = window.__originalWindowOpen;
+    return window.__speciesLinkTarget;
+  });
+  const fallbackQuery = new URL(resolvedFallback).searchParams.get('q') || '';
+  check(speciesFallbackSearches.length === 2 &&
+    speciesFallbackSearches[0].includes('site:suffolkmoths.co.uk') &&
+    speciesFallbackSearches[1].includes('site:norfolkmoths.co.uk') &&
+    speciesFallbackSearches.every(query => query.includes('Noctua pronuba')) &&
+    fallbackQuery.includes('site:suffolkmoths.co.uk') && fallbackQuery.includes('Noctua pronuba'),
+  'species links: Suffolk and Norfolk fallbacks search for the specific moth instead of opening the homepage');
+  await page.click('#btnDashboard');
 
   // CSP really blocks injected scripts
   const injected = await page.evaluate(() => new Promise(res => { window.__x = 0; document.addEventListener('securitypolicyviolation', () => res('blocked'), { once: true }); const s = document.createElement('script'); s.textContent = 'window.__x = 1'; document.body.appendChild(s); setTimeout(() => res(window.__x ? 'ran' : 'blocked?'), 500); }));
@@ -302,6 +410,59 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.locator('#matchCount').innerText() === '2', 'search: month ranges accept a spaced en dash');
   await page.locator('#s-date').fill(''); await page.waitForTimeout(300);
 
+  const multiFilterFixtures = [
+    { code: 'multi-north-a', taxon: 'Multi filter test north', common: 'Northern Test Moth', location: 'North Test Site', grid_reference: 'TG01', vice_county: 'VC Test', quantity: 1, stage: 'Adult', status: 'Confirmed', sex: 'Male', date: '2025-08-01', recorder: 'Recorder Alpha', determiner: 'Determiner Alpha', method: 'MV Test', reference: 'Reference A', comment: '', source: '', record_group: 'Moths' },
+    { code: 'multi-north-a-duplicate', taxon: 'Multi filter test north', common: 'Northern Test Moth', location: 'North Test Site', grid_reference: 'TG01', vice_county: 'VC Test', quantity: 2, stage: 'Adult', status: 'Confirmed', sex: 'Male', date: '2025-08-04', recorder: 'Recorder Alpha', determiner: 'Determiner Alpha', method: 'MV Test', reference: 'Reference A', comment: '', source: '', record_group: 'Moths' },
+    { code: 'multi-south-b', taxon: 'Multi filter test south', common: 'Multi filter test south', location: 'South Test Site', grid_reference: 'TG02', vice_county: 'VC Test', quantity: 1, stage: 'Adult', status: 'Confirmed', sex: 'Female', date: '2025-08-02', recorder: 'Recorder Beta', determiner: 'Determiner Beta', method: 'MV Test', reference: 'Reference B', comment: '', source: '', record_group: 'Moths' },
+    { code: 'multi-west-c', taxon: 'Multi filter test west', common: 'Multi filter test west', location: 'West Test Site', grid_reference: 'TG03', vice_county: 'VC Elsewhere', quantity: 1, stage: 'Adult', status: 'Confirmed', sex: 'Male', date: '2025-08-03', recorder: 'Recorder Alpha', determiner: 'Determiner Alpha', method: 'MV Test', reference: 'Reference C', comment: '', source: '', record_group: 'Moths' }
+  ];
+  await page.request.post(base + '/api/records/batch', { data: { records: multiFilterFixtures } });
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForSelector('#btnAll'); await page.click('#btnAll');
+  const searchLookupsBefore = speciesSearchCalls;
+  await page.locator('#s-taxon').fill('Northern Test Moth');
+  await page.waitForTimeout(350);
+  await page.locator('#combo-menu [role="option"]').filter({ hasText: 'Multi filter test north' }).first().click();
+  await page.waitForTimeout(300);
+  check(speciesSearchCalls > searchLookupsBefore &&
+    await page.locator('#s-taxon').inputValue() === 'Multi filter test north' &&
+    await page.locator('#matchCount').innerText() === '2',
+  'search: taxon suggestions find and apply the matching scientific name');
+  await page.locator('#s-taxon').fill('');
+  const vernacularLookupsBefore = speciesSearchCalls;
+  await page.locator('#s-vernacular').fill('Multi filter test north');
+  await page.waitForTimeout(350);
+  await page.locator('#combo-menu [role="option"]').filter({ hasText: 'Northern Test Moth' }).first().click();
+  await page.waitForTimeout(300);
+  check(speciesSearchCalls > vernacularLookupsBefore &&
+    await page.locator('#s-vernacular').inputValue() === 'Northern Test Moth' &&
+    await page.locator('#matchCount').innerText() === '2',
+  'search: vernacular suggestions find and apply the matching common name');
+  await page.locator('#s-vernacular').fill('');
+  const selectFilterValue = async (filterId, searchId, optionsId, value) => {
+    const filter = page.locator('#' + filterId);
+    if (!(await filter.evaluate(element => element.open))) await filter.locator('summary').click();
+    await page.locator('#' + searchId).fill(value);
+    await page.locator('#' + optionsId + ' input[type="checkbox"]').check();
+  };
+  await selectFilterValue('filter-site', 'site-filter-search', 'site-filter-options', 'North Test Site');
+  await selectFilterValue('filter-site', 'site-filter-search', 'site-filter-options', 'South Test Site');
+  await page.waitForTimeout(300);
+  check(await page.locator('#matchCount').innerText() === '3' &&
+    await page.locator('#speciesMatchCount').innerText() === '2',
+  'search: multiple sites match either site and species count is distinct from record count');
+  await selectFilterValue('filter-reference', 'reference-filter-search', 'reference-filter-options', 'Reference A');
+  await selectFilterValue('filter-reference', 'reference-filter-search', 'reference-filter-options', 'Reference B');
+  await page.waitForTimeout(300);
+  check(await page.locator('#matchCount').innerText() === '3', 'search: multiple references combine with site filters using AND');
+  await selectFilterValue('filter-recorder', 'recorder-filter-search', 'recorder-filter-options', 'Recorder Alpha');
+  await page.waitForTimeout(300);
+  check(await page.locator('#matchCount').innerText() === '2', 'search: different filters narrow matching records');
+  await selectFilterValue('filter-recorder', 'recorder-filter-search', 'recorder-filter-options', 'Recorder Beta');
+  await page.waitForTimeout(300);
+  check(await page.locator('#matchCount').innerText() === '3', 'search: multiple recorders match with OR');
+  await page.click('#clearSearch');
+  check(await page.locator('#searchRecordsHeading').innerText() === 'Search records', 'search: Clear All Filters removes multi-value selections');
+
   // colour theme: Match my device / Light / Dark
   await page.keyboard.press('Alt+5');
   const dark = () => page.evaluate(() => { const c = getComputedStyle(document.body).backgroundColor.match(/\d+/g).map(Number); return c.reduce((a, b) => a + b, 0) / 3 < 80; });
@@ -363,7 +524,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   // service worker + offline reload
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForTimeout(800); await page.reload(); await page.waitForSelector('#btnAll');
-  const cached = await page.evaluate(async () => { const c = await caches.open('mothmate-shell-v11'); return (await c.keys()).map(r => new URL(r.url).pathname); });
+  const cached = await page.evaluate(async () => { const c = await caches.open('mothmate-shell-v13'); return (await c.keys()).map(r => new URL(r.url).pathname); });
   check(cached.includes('/') && cached.includes('/app.js') && cached.includes('/theme.js') && cached.includes('/dark.css'), 'service worker: page and script stored ' + JSON.stringify(cached));
   check(!cached.some(p => p.startsWith('/api/')), 'service worker: no /api/ answer is stored');
   await ctx.setOffline(true); await page.reload({ waitUntil: 'domcontentloaded' });
@@ -380,6 +541,10 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.setViewportSize({ width: 375, height: 700 }); await page.reload(); await page.waitForSelector('#btnAll');
   for (const b of ['#btnDashboard', '#btnAdd', '#btnImport', '#btnSettings', '#btnAll']) { await page.click(b); check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone width, ' + b + ': no sideways scrolling'); }
   check(await page.locator('.record-card').count() > 0 && await page.locator('.table-wrap').isHidden(), 'records: phone view uses readable cards instead of the wide table');
+  await page.locator('#filter-gridref summary').click();
+  const multiFilterMenuBox = await page.locator('#filter-gridref .multi-filter-menu').boundingBox();
+  check(multiFilterMenuBox && multiFilterMenuBox.x >= 0 && multiFilterMenuBox.x + multiFilterMenuBox.width <= 376, 'search: multi-value menu stays within the phone viewport');
+  await page.locator('#filter-gridref summary').click();
   await page.locator('.record-card details summary').first().click();
   check(await page.locator('.record-card details').first().evaluate(el => el.open), 'records: phone cards expand to show full record details');
   await page.locator('#s-date').fill('2018-2019'); await page.waitForTimeout(300);
@@ -393,6 +558,15 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.locator('.record-card .row-checkbox').uncheck();
   await page.locator('#s-date').fill('');
   await page.locator('#s-code').fill('');
+  await page.locator('.record-card .row-checkbox').nth(0).check();
+  await page.locator('.record-card .row-checkbox').nth(1).check();
+  await page.click('#editSelected');
+  check(await page.locator('#bulkEditModal').isVisible() &&
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+  'bulk edit: modal fits on a phone screen');
+  await page.click('#bulkEditCancel');
+  await page.locator('.record-card .row-checkbox').nth(0).uncheck();
+  await page.locator('.record-card .row-checkbox').nth(1).uncheck();
   await page.locator('.record-card .row-edit').first().click();
   check(await page.locator('#pageAdd').evaluate(el => el.classList.contains('active')) &&
     await page.locator('#addHeading').innerText() === 'Edit biological record', 'edit record: mobile card opens the edit form');

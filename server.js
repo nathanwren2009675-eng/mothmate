@@ -54,10 +54,10 @@ app.use((req, res, next) => {
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('X-DNS-Prefetch-Control', 'off');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
-  // The page only talks to this server. Its script is the file /app.js, so scripts need no 'unsafe-inline' (an injected
-  // <script> or onclick would be blocked). Styles are still partly inline, so style-src keeps 'unsafe-inline'.
+  // App scripts are self-hosted except for the versioned SheetJS file used by spreadsheet import. Inline scripts
+  // (including injected <script> tags and onclick handlers) remain blocked.
   res.setHeader('Content-Security-Policy', [
-    "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'",
+    "default-src 'self'", "script-src 'self' https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'",
     "img-src 'self' data:", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org", "object-src 'none'",
     "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"
   ].concat(IS_PROD ? ['upgrade-insecure-requests'] : []).join('; '));
@@ -513,6 +513,47 @@ app.post('/api/delete', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('Delete error:', err);
     res.status(500).json({ error: 'Could not delete record.' });
+  }
+});
+
+app.patch('/api/records/bulk-update', requireAuth, async (req, res) => {
+  try {
+    const { ids, changes: input } = req.body || {};
+    if (!validIds(ids) || ids.some(id => !id.trim())) {
+      return res.status(400).json({ success: false, error: 'No valid record IDs provided' });
+    }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return res.status(400).json({ success: false, error: 'Record changes are required' });
+    }
+    if (input.record_group !== undefined && input.record_group !== null &&
+        input.record_group !== '' && !GROUPS.includes(input.record_group)) {
+      return res.status(400).json({ success: false, error: 'Invalid record group' });
+    }
+
+    const provided = {};
+    for (const field of [...TEXT_FIELDS, 'quantity']) {
+      const value = input[field];
+      if (value === undefined || value === null || String(value).trim() === '') continue;
+      provided[field] = value;
+    }
+    if (!Object.keys(provided).length) {
+      return res.status(400).json({ success: false, error: 'Enter at least one non-empty field to apply' });
+    }
+
+    const updates = cleanRecord(provided, req.user.id);
+    delete updates.user_id;
+    if (!Object.prototype.hasOwnProperty.call(provided, 'quantity')) delete updates.quantity;
+    const { data, error } = await dataDb.from('records')
+      .update(updates)
+      .eq('user_id', req.user.id)
+      .in('id', ids)
+      .select('id');
+    if (error) throw error;
+    dropLoadCache(req.user.id);
+    res.json({ success: true, updated: (data || []).length });
+  } catch (err) {
+    console.error('Bulk update records error:', err);
+    res.status(500).json({ success: false, error: 'Could not update the selected records.' });
   }
 });
 
