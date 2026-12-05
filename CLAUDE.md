@@ -1,0 +1,30 @@
+# MothMate: notes for the next session
+
+Private biological recording app (moths, plants, other wildlife). Node/Express server + one-page app, Supabase for sign-in and data.
+
+## Run and test
+- `npm install`, then `npm start` (http://localhost:3000). Needs `.env` (copy `.env.example`) and `data/abh_moth_list.csv`.
+- `npm test` runs the unit tests (wildcard matcher, reset-token check, per-email counter).
+- `test/e2e.js` drives the page in headless Chromium against a mock API (needs `npm i -D playwright` and `npx playwright install chromium`; set `CHROME_PATH` to use a browser you already have). It covers auth, records, styling, Settings, themes, and offline behavior.
+- `test/shots.js` screenshots every screen in light and dark and lists any text with too little contrast (target: none).
+
+## Layout
+- `server.js`: all routes. Records live in Supabase table `records` (RLS on, no policies; the server uses the service-role key and always filters by `req.user.id`). Usernames in `profiles`.
+- `public/index.html` (markup + CSS) and `public/app.js` (all page code). The page has NO inline script: the CSP allows only `script-src 'self'`. New code goes in `app.js`; never add inline `<script>` or `onclick=`.
+- Dark theme: `public/theme.js` (tiny file in `<head>` that sets `data-theme` before the page draws; remembers Match my device / Light / Dark) and `public/dark.css` / `dark-legal.css`. **The dark CSS is generated**: after changing any colour in the page's `<style>`, run `python3 tools/make-dark.py public/index.html public/dark.css` (and `... public/privacy.html public/dark-legal.css` for the legal pages). Never edit the dark files by hand; special cases go in `EXTRA` inside `tools/make-dark.py`. Then run `test/shots.js` and look at the screens.
+- `public/sw.js`: offline shell only. It must never cache `/api/` (records are private). Bump `CACHE` in it if the shell file list changes.
+- `public/privacy.html`, `terms.html`: drafts with [BRACKETED] placeholders the owner must fill in.
+- `supabase-setup.sql`: safe to re-run; enables RLS on `records` and `profiles`.
+
+## Rules that matter
+- Never trust ids or user ids from the browser; derive the user from the verified token.
+- `/api/auth/reset` only accepts tokens that came from a reset email (checks the token's `amr` sign-in methods). If genuine reset links are refused, read the server log line "Reset refused" and adjust `RESET_METHODS`.
+- Rate limits are in memory per process; with more than one server instance they need a shared store.
+- Imports: one at a time per user; up to 500,000 rows / 100 MB.
+- Keep privacy.html in step with every outside service the app talks to.
+
+## Deferred (decided not to do yet)
+Cookie-based sessions (tokens are in localStorage, CSP mitigates), inactive-account deletion (owner policy decision), account MFA (optional Supabase feature), moving remaining inline `style=` to classes so `style-src` can drop `'unsafe-inline'`.
+
+## Before ending a session
+List what was changed and tested, what failed, what is unfinished, and the next task. Remove nothing without asking.

@@ -1,0 +1,3101 @@
+// ========== ACCOUNT / SESSION ==========
+const AUTH_KEY = 'mothmate.auth';
+function readAuth() {
+  try {
+    const a = JSON.parse(localStorage.getItem(AUTH_KEY));
+    return a && a.access_token && a.refresh_token && a.user && a.user.id ? a : null;
+  } catch { return null; }
+}
+function storeAuth(a) {
+  try { localStorage.setItem(AUTH_KEY, JSON.stringify({ access_token: a.access_token, refresh_token: a.refresh_token, expires_at: a.expires_at, user: a.user })); } catch {}
+}
+function clearAuth() { try { localStorage.removeItem(AUTH_KEY); } catch {} }
+
+// the link in a password-reset email comes back as  .../#access_token=...&type=recovery
+let recoveryToken = null, recoveryProblem = false;
+try {
+  const hp = new URLSearchParams(location.hash.replace(/^#/, ''));
+  if (hp.get('type') === 'recovery' && hp.get('access_token')) {
+    recoveryToken = hp.get('access_token');
+    clearAuth();                                   // whoever was signed in here is signed out
+  } else if (hp.get('error') && /otp|expired|access_denied/i.test(hp.get('error_code') + ' ' + hp.get('error'))) {
+    recoveryProblem = true;
+  }
+  if (recoveryToken || recoveryProblem) history.replaceState(null, '', location.pathname + location.search);   // keep the token out of the address bar
+} catch (e) {}
+
+let auth = readAuth();
+// Everything this page remembers locally (sites, methods, padlocks, sort) is kept per account,
+// so two people sharing a browser never see each other's data.
+const NS = auth ? 'mothmate.u.' + auth.user.id + '.' : 'mothmate.signedout.';
+
+// one-time: bring pre-accounts settings across to the first account that signs in
+if (auth) {
+  try {
+    if (!localStorage.getItem('mothmate.legacyMigrated')) {
+      ['sites', 'methods', 'locks', 'sort'].forEach(k => {
+        const old = localStorage.getItem('mothmate.' + k);
+        if (old !== null && localStorage.getItem(NS + k) === null) localStorage.setItem(NS + k, old);
+      });
+      localStorage.setItem('mothmate.legacyMigrated', '1');
+    }
+  } catch {}
+}
+
+let refreshPromise = null;
+function refreshSession() {
+  if (!auth) return Promise.resolve(false);
+  if (!refreshPromise) {
+    refreshPromise = fetch('/api/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: auth.refresh_token })
+    })
+      .then(async r => {
+        if (!r.ok) return false;
+        const d = await r.json();
+        if (!d.user || d.user.id !== auth.user.id) return false;
+        auth = d; storeAuth(d);
+        return true;
+      })
+      .catch(() => false)
+      .finally(() => { refreshPromise = null; });
+  }
+  return refreshPromise;
+}
+function forceSignOut() { clearAuth(); location.reload(); }
+
+// fetch() that sends the sign-in token, renews it once if it has expired, and signs out if that fails
+async function authFetch(url, opts = {}) {
+  const send = () => fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + (auth ? auth.access_token : '') } });
+  let res = await send();
+  if (res.status === 401 && auth) {
+    if (await refreshSession()) res = await send();
+    if (res.status === 401) forceSignOut();
+  }
+  return res;
+}
+
+// ----- sign-in / create-account / forgot-password page -----
+(function setupGate() {
+  if (auth) {
+    document.body.classList.remove('logged-out');
+    document.getElementById('userEmail').textContent = auth.user.username || auth.user.email || '';
+    document.getElementById('btnSignOut').onclick = async () => {
+      try { await authFetch('/api/auth/signout', { method: 'POST' }); } catch {}
+      clearAuth(); location.reload();
+    };
+    // delete account: asks for the password again, then removes the account and every record
+    const dm = document.getElementById('deleteAccountModal');
+    const dpw = document.getElementById('deleteAccountPassword');
+    const dstatus = document.getElementById('deleteAccountStatus');
+    const dok = document.getElementById('deleteAccountOk');
+    const closeDelete = () => { dm.hidden = true; dpw.value = ''; dstatus.textContent = ''; dok.disabled = false; };
+    document.getElementById('btnDeleteAccount').onclick = () => { dm.hidden = false; dpw.focus(); };
+    document.getElementById('deleteAccountCancel').onclick = closeDelete;
+    dm.onclick = (e) => { if (e.target === dm) closeDelete(); };
+    dm.onkeydown = (e) => { if (e.key === 'Escape') closeDelete(); };
+    const doDelete = async () => {
+      dstatus.className = 'status error';
+      if (!dpw.value) { dstatus.textContent = 'Please enter your password.'; return; }
+      dok.disabled = true; dstatus.className = 'status'; dstatus.textContent = 'Deleting...';
+      try {
+        const res = await authFetch('/api/auth/delete-account', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: dpw.value })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not delete the account.');
+        try { Object.keys(localStorage).filter(k => k.startsWith(NS)).forEach(k => localStorage.removeItem(k)); } catch {}
+        clearAuth(); location.reload();
+      } catch (err) {
+        dstatus.className = 'status error'; dstatus.textContent = err.message; dok.disabled = false;
+      }
+    };
+    dok.onclick = doDelete;
+    dpw.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); doDelete(); } };
+    return;
+  }
+  const form = document.getElementById('authForm');
+  const status = document.getElementById('authStatus');
+  const pw = document.getElementById('auth-password');
+  const confirmPw = document.getElementById('auth-confirm');
+  let mode = recoveryToken ? 'reset' : 'signin';
+  const show = (id, on) => { document.getElementById(id).hidden = !on; };
+  const HINTS = {
+    forgot: 'Enter the email you signed up with and we will send you a link to choose a new password.',
+    reset: 'Choose a new password for your account.'
+  };
+  function setMode(m) {
+    mode = m;
+    const signup = m === 'signup', signin = m === 'signin', forgot = m === 'forgot', reset = m === 'reset';
+    document.getElementById('tabSignin').classList.toggle('active', signin);
+    document.getElementById('tabSignup').classList.toggle('active', signup);
+    show('usernameWrap', signup);
+    show('emailWrap', !reset);
+    show('passwordWrap', !forgot);
+    show('confirmWrap', signup || reset);
+    show('consentWrap', signup);
+    show('forgotWrap', signin);
+    const hint = document.getElementById('authHint');
+    hint.hidden = !HINTS[m]; hint.textContent = HINTS[m] || '';
+    const idInput = document.getElementById('auth-email');
+    idInput.type = (signup || forgot) ? 'email' : 'text';
+    idInput.autocomplete = (signup || forgot) ? 'email' : 'username';
+    document.getElementById('emailLabel').textContent = (signup || forgot) ? 'Email' : 'Email or username';
+    document.getElementById('passwordLabel').textContent = reset ? 'New password' : 'Password';
+    document.getElementById('authSubmit').textContent = signup ? 'Create account' : forgot ? 'Send reset link' : reset ? 'Set new password' : 'Sign in';
+    pw.autocomplete = (signup || reset) ? 'new-password' : 'current-password';
+    status.textContent = ''; status.className = 'status';
+  }
+  document.getElementById('tabSignin').onclick = () => setMode('signin');
+  document.getElementById('tabSignup').onclick = () => setMode('signup');
+  document.getElementById('btnForgot').onclick = () => setMode('forgot');
+  document.querySelectorAll('.pw-toggle').forEach(b => b.onclick = () => {
+    const input = document.getElementById(b.dataset.for);
+    const reveal = input.type === 'password';
+    input.type = reveal ? 'text' : 'password';
+    b.textContent = reveal ? 'Hide' : 'Show';
+    b.setAttribute('aria-label', reveal ? 'Hide password' : 'Show password');
+    b.setAttribute('aria-pressed', String(reveal));
+  });
+  setMode(mode);
+  if (recoveryProblem) { status.className = 'status error'; status.textContent = 'That reset link has expired or was already used. Choose "Forgot your password?" to get a new one.'; }
+
+  async function postJSON(url, body) {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
+    return data;
+  }
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const email = document.getElementById('auth-email').value.trim();
+    const password = pw.value;
+    const btn = document.getElementById('authSubmit');
+    status.className = 'status error';
+
+    if (mode === 'forgot') {
+      if (!/^[^\s@]+@[^\s@]+$/.test(email)) { status.textContent = 'Please enter a valid email address.'; return; }
+      btn.disabled = true; status.className = 'status'; status.textContent = 'Sending...';
+      try {
+        await postJSON('/api/auth/forgot', { email });
+        status.className = 'status success';
+        status.textContent = 'If that email has an account, a reset link is on its way. Check your inbox and spam folder.';
+      } catch (err) { status.className = 'status error'; status.textContent = err.message; }
+      finally { btn.disabled = false; }
+      return;
+    }
+    if (mode === 'reset') {
+      if (password.length < 8) { status.textContent = 'Password must be at least 8 characters.'; return; }
+      if (password !== confirmPw.value) { status.textContent = 'The two passwords do not match.'; return; }
+      btn.disabled = true; status.className = 'status'; status.textContent = 'Saving...';
+      try {
+        await postJSON('/api/auth/reset', { access_token: recoveryToken, password });
+        recoveryToken = null;
+        setMode('signin');
+        pw.value = ''; confirmPw.value = '';
+        status.className = 'status success';
+        status.textContent = 'Your password has been changed. Please sign in with the new password.';
+      } catch (err) { status.className = 'status error'; status.textContent = err.message; }
+      finally { btn.disabled = false; }
+      return;
+    }
+
+    if (!email || !password) { status.textContent = mode === 'signup' ? 'Please enter your email and password.' : 'Please enter your email or username and your password.'; return; }
+    const username = document.getElementById('auth-username').value.trim();
+    if (mode === 'signup') {
+      if (!/^[A-Za-z0-9_.-]{3,20}$/.test(username)) { status.textContent = 'Username must be 3-20 characters: letters, numbers, dots, dashes or underscores.'; return; }
+      if (!document.getElementById('auth-consent').checked) { status.textContent = 'Please tick the box to agree to the Terms of Use and Privacy Policy.'; return; }
+      if (password.length < 8) { status.textContent = 'Password must be at least 8 characters.'; return; }
+      if (password !== confirmPw.value) { status.textContent = 'The two passwords do not match.'; return; }
+    }
+    btn.disabled = true;
+    status.className = 'status'; status.textContent = mode === 'signup' ? 'Creating account...' : 'Signing in...';
+    try {
+      const data = await postJSON(mode === 'signup' ? '/api/auth/signup' : '/api/auth/signin',
+        mode === 'signup' ? { email, username, password } : { identifier: email, password });
+      if (data.needsConfirmation) {
+        setMode('signin');
+        status.className = 'status success';
+        status.textContent = 'Account created. Check your email for a confirmation link, then sign in.';
+        pw.value = '';
+        return;
+      }
+      storeAuth(data);
+      location.reload();
+    } catch (err) {
+      status.className = 'status error';
+      status.textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+})();
+
+let allRecords = [];
+let recordsLoading = false;
+let recordsLoadFailed = false;   // true after a failed first load, so the table keeps showing the error and Try again button   // true while the first load runs, so the table shows placeholders instead of "no records"
+function skeletonRows() {
+  return Array.from({ length: 8 }, () => '<tr class="skel-row" aria-hidden="true"><td colspan="99"><div class="skel-line"></div></td></tr>').join('') +
+    '<tr><td colspan="99" class="sr-only" role="status">Loading your records...</td></tr>';
+}
+let selectedRecords = new Set();
+let pendingDeleteId = null;
+let previewRecords = [];
+
+// ========== DATE PARSING — day-first. Accepts 21/12/25, 21/12/2025, 21 Dec 2025, 2025-12-21, Dec 2025 ... ==========
+const MONTHS = ['january','february','march','april','may','june','july',
+                'august','september','october','november','december'];
+const IGNORED_DATE_WORDS = new Set([
+  'mon','monday','tue','tues','tuesday','wed','weds','wednesday',
+  'thu','thur','thurs','thursday','fri','friday','sat','saturday','sun','sunday',
+  'of','the','on','at','t','z','utc','gmt'
+]);
+
+const _normCache = new Map();
+function normalizeDateText(input) {
+  const key = String(input ?? '');
+  let v = _normCache.get(key);
+  if (v === undefined) { v = normalizeDateTextRaw(key); if (_normCache.size > 200000) _normCache.clear(); _normCache.set(key, v); }
+  return v;
+}
+function normalizeDateTextRaw(input) {
+  return String(input ?? '')
+    .toLowerCase()
+    .replace(/(\d)t(?=\d{1,2}:\d{2})/g, '$1 ')
+    .replace(/\d{1,2}:\d{2}(:\d{2})?(\.\d+)?\s*(am|pm)?/g, ' ')
+    .replace(/(\d)(st|nd|rd|th)\b/g, '$1')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function monthFromWord(w) {
+  if (w === 'sept') return 8;
+  if (w.length < 3) return null;
+  const i = MONTHS.findIndex(m => m.startsWith(w));
+  return i >= 0 ? i : null;
+}
+
+const pad2 = n => String(n).padStart(2, '0');
+
+// 2-digit years: 00-50 -> 2000s, 51-99 -> 1900s
+function fixYear(str) {
+  const n = parseInt(str, 10);
+  if (isNaN(n)) return undefined;
+  if (str.length <= 2) return n <= 50 ? 2000 + n : 1900 + n;
+  return n;
+}
+
+// Returns {d, m, y} (m is 1-12; any part that was not given is left out), or null if unreadable.
+// Results are cached by input text and must be treated as read-only.
+const _partsCache = new Map();
+function parseDateParts(input) {
+  const key = String(input ?? '');
+  let v = _partsCache.get(key);
+  if (v === undefined) { v = parseDatePartsRaw(key); if (_partsCache.size > 200000) _partsCache.clear(); _partsCache.set(key, v); }
+  return v;
+}
+function parseDatePartsRaw(input) {
+  const s = normalizeDateText(input);
+  if (!s) return null;
+  const tokens = s.split(' ').filter(t => t && !IGNORED_DATE_WORDS.has(t));
+  let month = null;
+  const nums = [];
+  for (const t of tokens) {
+    if (/^\d+$/.test(t)) nums.push(t);
+    else {
+      const mi = monthFromWord(t);
+      if (mi === null || month !== null) return null;
+      month = mi + 1;
+    }
+  }
+  let d, m, y;
+  if (month !== null) {
+    m = month;
+    if (nums.length === 1) {
+      if (nums[0].length >= 3 || parseInt(nums[0], 10) > 31) y = fixYear(nums[0]);
+      else d = parseInt(nums[0], 10);
+    } else if (nums.length === 2) {
+      if (nums[0].length >= 3) { y = fixYear(nums[0]); d = parseInt(nums[1], 10); }   // 2025 Dec 21
+      else { d = parseInt(nums[0], 10); y = fixYear(nums[1]); }                       // 21 Dec 2025
+    } else if (nums.length > 2) return null;
+  } else if (nums.length === 3) {
+    if (nums[0].length >= 3) { y = fixYear(nums[0]); m = parseInt(nums[1], 10); d = parseInt(nums[2], 10); } // 2025-12-21
+    else { d = parseInt(nums[0], 10); m = parseInt(nums[1], 10); y = fixYear(nums[2]); }                     // 21/12/25
+  } else if (nums.length === 2) {
+    if (nums[1].length >= 3) { m = parseInt(nums[0], 10); y = fixYear(nums[1]); }  // 12/2025
+    else { d = parseInt(nums[0], 10); m = parseInt(nums[1], 10); }                  // 21/12
+  } else if (nums.length === 1 && nums[0].length >= 3) {
+    y = fixYear(nums[0]);
+  } else return null;
+
+  if (d !== undefined && (d < 1 || d > 31)) return null;
+  if (m !== undefined && (m < 1 || m > 12)) return null;
+  const out = {};
+  if (d !== undefined) out.d = d;
+  if (m !== undefined) out.m = m;
+  if (y !== undefined) out.y = y;
+  return out;
+}
+
+// Full dates become dd/mm/yyyy; anything else is kept as typed.
+function parseDate(input) {
+  const p = parseDateParts(input);
+  if (p && p.d && p.m && p.y) return `${pad2(p.d)}/${pad2(p.m)}/${p.y}`;
+  return String(input ?? '').trim();
+}
+
+function parseDateRangeSearch(input) {
+  const text = String(input ?? '').trim();
+  const separator = '(?:-|–|—|to)';
+  const yearRange = text.match(new RegExp(`^(\\d{4})\\s*${separator}\\s*(\\d{4})$`, 'i'));
+  if (yearRange) {
+    const start = Number(yearRange[1]), end = Number(yearRange[2]);
+    return start <= end ? { type: 'year', start, end } : null;
+  }
+  const monthRange = text.match(new RegExp(`^([a-z]{3,9})\\s*${separator}\\s*([a-z]{3,9})$`, 'i'));
+  if (monthRange) {
+    const startIndex = monthFromWord(monthRange[1].toLowerCase());
+    const endIndex = monthFromWord(monthRange[2].toLowerCase());
+    const start = startIndex === null ? null : startIndex + 1;
+    const end = endIndex === null ? null : endIndex + 1;
+    if (start !== null && end !== null) return { type: 'month', start, end };
+  }
+  return null;
+}
+
+function dateMatches(recordDate, searchInput) {
+  if (!searchInput) return true;
+  if (!recordDate) return false;
+
+  const range = parseDateRangeSearch(searchInput);
+  if (range) {
+    const record = parseDateParts(recordDate);
+    if (!record) return false;
+    if (range.type === 'year') return record.y !== undefined && record.y >= range.start && record.y <= range.end;
+    if (record.m === undefined) return false;
+    return range.start <= range.end
+      ? record.m >= range.start && record.m <= range.end
+      : record.m >= range.start || record.m <= range.end;
+  }
+
+  const normRecord = normalizeDateText(recordDate);
+  const normSearch = normalizeDateText(searchInput);
+  if (normSearch && normRecord.includes(normSearch)) return true;
+
+  const sp = parseDateParts(searchInput);
+  const rp = parseDateParts(recordDate);
+  if (!sp || !rp) return false;
+  return ['d', 'm', 'y'].every(k => sp[k] === undefined || sp[k] === rp[k]);
+}
+
+// Small helpers for remembering settings (sort order, locked fields) in the browser
+function loadJSON(key, fallback) {
+  try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; }
+  catch { return fallback; }
+}
+function saveJSON(key, val) {
+  try { localStorage.setItem(key, JSON.stringify(val)); } catch {}
+}
+
+// ========== SAVE & LOAD FROM SERVER ==========
+// NOTE: records are ADDED through /api/records/batch. (The old /api/save endpoint wipes the whole
+// table before inserting, so it must not be used for adding records.)
+async function saveRecords(records) {
+  const res = await authFetch('/api/records/batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ records })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success === false) throw new Error(data.error || ('Server error: ' + res.status));
+  return data;
+}
+
+async function loadAllRecords() {
+  const res = await authFetch('/api/load');
+  if (!res.ok) throw new Error('Load failed');
+  allRecords = await res.json();
+  // forget selections for records that no longer exist
+  const liveIds = new Set(allRecords.map(r => String(r.id)));
+  [...selectedRecords].forEach(id => { if (!liveIds.has(id)) selectedRecords.delete(id); });
+  buildSuggestions();
+  if (typeof renderSiteOptions === 'function') renderSiteOptions();
+  if (typeof renderMethodOptions === 'function') renderMethodOptions();
+  if (typeof renderReferenceOptions === 'function') renderReferenceOptions();
+  updateDashboard();
+  renderAllRecords();
+}
+
+// Fetches the records without redrawing the dashboard and table (used just before an import, which only needs the list).
+async function fetchRecordsQuiet() {
+  const res = await authFetch('/api/load');
+  if (!res.ok) throw new Error('Load failed');
+  allRecords = await res.json();
+}
+
+async function deleteRecord(id) {
+  const res = await authFetch('/api/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id })
+  });
+  if (!res.ok) throw new Error('Delete failed');
+  return await res.json();
+}
+
+async function deleteRecords(ids) {
+  const list = [...ids];
+  const chunk = 100;
+  for (let i = 0; i < list.length; i += chunk) {
+    const res = await authFetch('/api/records/delete-many', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: list.slice(i, i + chunk) })
+    });
+    if (!res.ok) throw new Error('Delete failed');
+  }
+}
+
+// ========== DASHBOARD ==========
+let dashYear = null;
+let dashSite = '';   // '' = all sites, otherwise the (lower-case) name of one site
+let dashMetric = loadJSON(NS + 'dashMetric', 'records') === 'moths' ? 'moths' : 'records';   // chart shows number of records, or total moths
+function monthLabelLong(i) { return MONTHS[i].charAt(0).toUpperCase() + MONTHS[i].slice(1); }
+let dashSet = allRecords;
+function updateDashboard() {
+  const dg = document.getElementById('dashGroup').value;
+  dashSet = dg ? allRecords.filter(r => (r.record_group || 'Moths') === dg) : allRecords;
+  document.getElementById('totalRecords').textContent = dashSet.length;
+  const species = new Set(dashSet.map(r => r.taxon || r.common).filter(Boolean));
+  document.getElementById('totalSpecies').textContent = species.size;
+  const sitesSeen = new Set(dashSet.map(r => String(r.location || '').trim().toLowerCase()).filter(Boolean));
+  document.getElementById('totalSites').textContent = sitesSeen.size;
+
+  const now = new Date();
+  const currentMonth = now.getMonth() + 1;
+  const currentYear = now.getFullYear();
+  let monthCount = 0;
+  const years = new Set();
+  dashSet.forEach(r => {
+    const p = parseDateParts(r.date);
+    if (p && p.y) years.add(p.y);
+    if (p && p.m === currentMonth && p.y === currentYear) monthCount++;
+  });
+  document.getElementById('thisMonth').textContent = monthCount;
+
+  // site picker (same idea as the year picker): All sites, or one site
+  const siteNames = new Map();
+  dashSet.forEach(r => { const n = String(r.location || '').trim(); if (n && !siteNames.has(n.toLowerCase())) siteNames.set(n.toLowerCase(), n); });
+  if (dashSite && !siteNames.has(dashSite)) dashSite = '';
+  const siteSel = document.getElementById('dashSite');
+  siteSel.innerHTML = `<option value="">All sites</option>` +
+    [...siteNames.entries()].sort((a, b) => a[1].localeCompare(b[1], 'en-GB', { sensitivity: 'base' }))
+      .map(([k, n]) => `<option value="${escapeHtml(k)}"${k === dashSite ? ' selected' : ''}>${escapeHtml(n)}</option>`).join('');
+
+  // year picker for the chart and the top-species list
+  const list = [...years].sort((a, b) => b - a);
+  if (!list.length) list.push(currentYear);
+  if (dashYear === null || (dashYear !== 'all' && !list.includes(dashYear))) dashYear = list.includes(currentYear) ? currentYear : list[0];
+  const sel = document.getElementById('dashYear');
+  sel.innerHTML = `<option value="all"${dashYear === 'all' ? ' selected' : ''}>All Time</option>` +
+    list.map(y => `<option value="${y}"${y === dashYear ? ' selected' : ''}>${y}</option>`).join('');
+  renderMonthChart();
+  renderRecent();
+  renderTopSpecies();
+}
+
+const siteMatches = r => !dashSite || String(r.location || '').trim().toLowerCase() === dashSite;
+const siteLabel = () => dashSite ? ' at ' + (document.getElementById('dashSite').selectedOptions[0]?.textContent || '') : '';
+function renderMonthChart() {
+  const moths = dashMetric === 'moths';
+  const group = document.getElementById('dashGroup').value;
+  const quantityLabel = group === 'Moths' ? 'Moths' : group === 'Plants' ? 'Plants' :
+    group === 'Other wildlife' ? 'Individuals' : 'Total quantity';
+  const quantityUnit = group === 'Moths' ? 'moth' : group === 'Plants' ? 'plant' :
+    group === 'Other wildlife' ? 'individual' : null;
+  const counts = new Array(12).fill(0);
+  dashSet.forEach(r => {
+    const p = parseDateParts(r.date);
+    if (p && p.m && (dashYear === 'all' || p.y === dashYear) && siteMatches(r)) counts[p.m - 1] += moths ? qtyOf(r) : 1;
+  });
+  const max = Math.max(...counts, 1);
+  const now = new Date();
+  document.getElementById('monthTitle').textContent = moths ? `${quantityLabel} by month` : 'Records by month';
+  document.querySelector('#dashMetric option[value="moths"]').textContent = quantityLabel;
+  document.getElementById('dashMetric').value = dashMetric;
+  const short = n => n >= 10000 ? (Math.round(n / 100) / 10) + 'k' : String(n);   // 12345 shows as 12.3k so it fits above its bar
+  document.getElementById('monthChart').innerHTML = counts.map((n, i) => {
+    const isNow = dashYear !== 'all' && dashYear === now.getFullYear() && i === now.getMonth();
+    const h = n ? Math.max(4, Math.round(n / max * 100)) : 0;
+    const unit = moths
+      ? quantityUnit ? `${quantityUnit}${n === 1 ? '' : 's'}` : 'total quantity'
+      : `record${n === 1 ? '' : 's'}`;
+    const value = moths && !quantityUnit ? `total quantity: ${n.toLocaleString()}` : `${n.toLocaleString()} ${unit}`;
+    const title = `${monthLabelLong(i)} ${dashYear === 'all' ? '(all years)' : dashYear}${siteLabel()}: ${value}`;
+    return `<div class="mc-col${isNow ? ' now' : ''}" title="${title}"><span class="mc-val">${n ? short(n) : ''}</span>` +
+      `<div class="mc-bar${n ? '' : ' empty'}" style="height:${n ? h * 0.78 : 0}%"></div><span class="mc-lab">${monthLabelLong(i).charAt(0)}</span></div>`;
+  }).join('');
+}
+
+function renderRecent() {
+  const ul = document.getElementById('recentList');
+  if (!dashSet.length) { ul.innerHTML = '<li class="dash-empty" style="display:block">Add your first record and your latest sightings will show up here.</li>'; return; }
+  const latest = dashSet
+    .map(r => ({ r, k: sortValue(r, 'date', 'date') }))
+    .sort((a, b) => cmpValues(a.k, b.k, 'date', -1))
+    .slice(0, 6).map(x => x.r);
+  ul.innerHTML = latest.map(r =>
+    `<li><span class="dot"></span><span class="nm">${escapeHtml(r.common || r.taxon)}</span>` +
+    `<span class="qty">&times;${qtyOf(r)}</span><span class="dt">${escapeHtml(exportDate(r.date))}</span></li>`).join('');
+}
+
+function renderTopSpecies() {
+  document.getElementById('topTitle').textContent = (dashYear === 'all' ? 'Most recorded of all time' : `Most recorded in ${dashYear}`) + siteLabel();
+  const totals = new Map();
+  dashSet.forEach(r => {
+    const p = parseDateParts(r.date);
+    if (dashYear !== 'all' && (!p || p.y !== dashYear)) return;
+    if (!siteMatches(r)) return;
+    const key = r.taxon || r.common;
+    if (!key) return;
+    const t = totals.get(key) || { name: r.common || r.taxon, n: 0 };
+    t.n += qtyOf(r);
+    totals.set(key, t);
+  });
+  const top = [...totals.values()].filter(t => t.n > 0).sort((a, b) => b.n - a.n).slice(0, 5);
+  const ul = document.getElementById('topList');
+  if (!top.length) { ul.innerHTML = `<li class="dash-empty">${dashYear === 'all' ? 'No records yet.' : `No records for ${dashYear} yet.`}</li>`; return; }
+  ul.innerHTML = top.map(t =>
+    `<li><div class="row"><span class="nm">${escapeHtml(t.name)}</span><span class="n">${t.n} individual${t.n === 1 ? '' : 's'}</span></div>` +
+    `<div class="bar"><i style="width:${Math.round(t.n / top[0].n * 100)}%"></i></div></li>`).join('');
+}
+document.getElementById('dashYear').onchange = (e) => { dashYear = e.target.value === 'all' ? 'all' : parseInt(e.target.value, 10); renderMonthChart(); renderTopSpecies(); };
+document.getElementById('dashMetric').onchange = (e) => { dashMetric = e.target.value === 'moths' ? 'moths' : 'records'; saveJSON(NS + 'dashMetric', dashMetric); renderMonthChart(); };
+document.getElementById('dashSite').onchange = (e) => { dashSite = e.target.value; renderMonthChart(); renderTopSpecies(); };
+document.getElementById('dashAdd').onclick = () => document.getElementById('btnAdd').click();
+
+// ========== SUGGESTIONS ==========
+function buildSuggestions() {
+  const fields = {
+    'dl-vc': 'vice_county',
+    'dl-recorder': 'recorder',
+    'dl-determiner': 'determiner'
+  };
+  Object.entries(fields).forEach(([listId, field]) => {
+    const unique = [...new Set(allRecords.map(r => r[field]).filter(Boolean))].sort();
+    const dl = document.getElementById(listId);
+    dl.innerHTML = unique.map(v => `<option value="${escapeHtml(v)}">`).join('');
+  });
+}
+
+// ========== SEARCH & FILTER ==========
+const SEARCH_FIELDS = [
+  { input: 's-date', field: 'date', type: 'date' },
+  { input: 's-code', field: 'code' },
+  { input: 's-vernacular', field: 'common', type: 'name' },
+  { input: 's-taxon', field: 'taxon', type: 'name' },
+  { input: 's-site', field: 'location' },
+  { input: 's-gridref', field: 'grid_reference' },
+  { input: 's-vice', field: 'vice_county' },
+  { input: 's-qty', field: 'quantity' },
+  { input: 's-stage', field: 'stage' },
+  { input: 's-status', field: 'status' },
+  { input: 's-sex', field: 'sex' },
+  { input: 's-recorder', field: 'recorder' },
+  { input: 's-determiner', field: 'determiner' },
+  { input: 's-method', field: 'method' },
+  { input: 's-reference', field: 'reference', type: 'exact' },
+  { input: 's-group', field: 'record_group', type: 'exact' },
+  { input: 's-comment', field: 'comment' }
+];
+
+function textMatch(a, b) {
+  if (!b) return true;
+  return String(a ?? '').toLowerCase().includes(b.toLowerCase());
+}
+
+// ---- Name search: the Taxon and Vernacular boxes both accept either kind of name ----
+// The checklist (via the server) says which Latin and English names belong together, so typing "garden carpet"
+// also finds records saved only under Xanthorhoe fluctuata, and the other way round.
+const nameResolved = new Map();      // mode + lower-case search text -> Set of lower-case names from the checklist
+const nameResolving = new Set();
+let nameResolveVersion = 0;
+let exactNames = loadJSON(NS + 'exactNames', true) !== false;   // exact taxon / vernacular matching is the default
+const normName = v => String(v ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+const nameKey = lq => (exactNames ? '=' : '~') + lq;
+const wildcardRe = lq => new RegExp('^' + lq.split('*').map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
+async function ensureNameResolved(lq) {
+  const key = nameKey(lq);
+  if (lq.length < 2 || nameResolved.has(key) || nameResolving.has(key)) return;
+  nameResolving.add(key);
+  let names = new Set();
+  try {
+    const res = await authFetch('/api/taxa-match?q=' + encodeURIComponent(lq) + (exactNames ? '&exact=1' : ''));
+    if (res.ok) {
+      (await res.json()).forEach(([t, v]) => { if (t) names.add(String(t).toLowerCase()); if (v) names.add(String(v).toLowerCase()); });
+    }
+  } catch { /* no lookup available: plain text matching still works */ }
+  nameResolving.delete(key);
+  if (nameResolved.size > 60) nameResolved.clear();
+  nameResolved.set(key, names);
+  nameResolveVersion++;
+  if (document.getElementById('pageAll').classList.contains('active')) renderAllRecords();
+}
+// Exact mode (default): the whole name must match, so "shark" finds the Shark moth and not "Chamomile Shark".
+// The checklist links the Latin and English names, so either one finds a record saved under only the other, and
+// a genus on its own finds every species in it. * is a wildcard (shark* , *shark). With the toggle off, any name
+// containing the text matches.
+function nameMatches(r, q) {
+  const lq = normName(q), t = normName(r.taxon), c = normName(r.common);
+  const set = nameResolved.get(nameKey(lq));
+  const viaChecklist = !!set && ((t !== '' && set.has(t)) || (c !== '' && set.has(c)));
+  if (!exactNames) return t.includes(lq) || c.includes(lq) || viaChecklist;
+  if (lq.includes('*')) { const re = wildcardRe(lq); return re.test(t) || re.test(c) || viaChecklist; }
+  return t === lq || c === lq || viaChecklist;
+}
+// Sex: the whole word must match (so "male" never finds "female"); m / f work as shortcuts
+function sexMatches(value, q) {
+  const v = normName(value);
+  let t = normName(q);
+  if (t === 'm') t = 'male'; else if (t === 'f') t = 'female'; else if (t === 'u') t = 'unknown';
+  return v === t;
+}
+
+// ---- Sorting ----
+const SORT_FIELDS = {
+  date:           { label: 'Date',            type: 'date'   },
+  taxon:          { label: 'Species (taxon)', type: 'text'   },
+  common:         { label: 'Vernacular name', type: 'text'   },
+  quantity:       { label: 'Quantity',        type: 'number' },
+  location:       { label: 'Site',            type: 'text'   },
+  recorder:       { label: 'Recorder',        type: 'text'   },
+  method:         { label: 'Method',          type: 'text'   },
+  stage:          { label: 'Life stage',      type: 'text'   },
+  status:         { label: 'Status',          type: 'text'   },
+  reference:      { label: 'Reference',       type: 'text'   },
+  sex:            { label: 'Sex',             type: 'text'   },
+  vice_county:    { label: 'Vice county',     type: 'text'   },
+  grid_reference: { label: 'Grid reference',  type: 'text'   },
+  determiner:     { label: 'Determiner',      type: 'text'   },
+  code:           { label: 'Code',            type: 'text'   }
+};
+
+function defaultDir(type) { return type === 'text' ? 'asc' : 'desc'; }   // dates: newest first, numbers: highest first
+
+function dirLabel(type, dir) {
+  if (type === 'date')   return dir === 'desc' ? 'Newest first' : 'Oldest first';
+  if (type === 'number') return dir === 'desc' ? 'Highest first' : 'Lowest first';
+  return dir === 'asc' ? 'A → Z' : 'Z → A';
+}
+
+let sortState = loadJSON(NS + 'sort', null);
+if (!sortState || !SORT_FIELDS[sortState.field] || !['asc', 'desc'].includes(sortState.dir)) {
+  sortState = { field: 'date', dir: 'desc' };
+}
+
+const TEXT_COLLATOR = new Intl.Collator(undefined, { numeric: true });
+function sortValue(r, field, type) {
+  if (type === 'date') {
+    const p = parseDateParts(r.date);
+    return p && p.y ? p.y * 10000 + (p.m || 0) * 100 + (p.d || 0) : null;
+  }
+  if (type === 'number') {
+    return qtyOf(r);
+  }
+  const s = String(r[field] ?? '').trim().toLowerCase();
+  return s === '' ? null : s;
+}
+
+// blanks always go to the bottom, whichever way round you sort
+function cmpValues(a, b, type, sign) {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  const base = type === 'text' ? TEXT_COLLATOR.compare(a, b) : a - b;
+  return base * sign;
+}
+
+function sortRecords(list) {
+  const { field, dir } = sortState;
+  const type = SORT_FIELDS[field].type;
+  const sign = dir === 'asc' ? 1 : -1;
+  const byDate = field === 'date';
+  // work out each record's sort keys once, not on every comparison
+  const rows = list.map(r => ({
+    r,
+    k: sortValue(r, field, type),
+    t: byDate ? sortValue(r, 'taxon', 'text') : sortValue(r, 'date', 'date')
+  }));
+  rows.sort((a, b) => {
+    const c = cmpValues(a.k, b.k, type, sign);
+    if (c) return c;
+    // tie-break: by species when sorting by date, otherwise newest first
+    return byDate ? cmpValues(a.t, b.t, 'text', 1) : cmpValues(a.t, b.t, 'date', -1);
+  });
+  return rows.map(x => x.r);
+}
+
+const sortFieldEl = document.getElementById('sortField');
+const sortDirEl = document.getElementById('sortDir');
+sortFieldEl.innerHTML = Object.entries(SORT_FIELDS)
+  .map(([key, v]) => `<option value="${key}">${v.label}</option>`).join('');
+
+function syncSortUI() {
+  sortFieldEl.value = sortState.field;
+  sortDirEl.textContent = dirLabel(SORT_FIELDS[sortState.field].type, sortState.dir);
+}
+sortFieldEl.onchange = () => {
+  const field = sortFieldEl.value;
+  sortState = { field, dir: defaultDir(SORT_FIELDS[field].type) };
+  saveJSON(NS + 'sort', sortState);
+  syncSortUI();
+  renderAllRecords();
+};
+sortDirEl.onclick = () => {
+  sortState.dir = sortState.dir === 'asc' ? 'desc' : 'asc';
+  saveJSON(NS + 'sort', sortState);
+  syncSortUI();
+  renderAllRecords();
+};
+syncSortUI();
+
+// Quantity as shown in the table and counted everywhere else: a blank or 0 quantity stays 0.
+function qtyOf(r) { const n = parseInt(r.quantity, 10); return Number.isFinite(n) && n > 0 ? n : 0; }
+// Text -> quantity. Blank, zero or unreadable text is 0; it is never turned into 1. "1,234" reads as 1234.
+function parseQty(v) { const n = parseInt(String(v ?? '').replace(/,/g, '').trim(), 10); return Number.isFinite(n) && n > 0 ? n : 0; }
+
+// Quantity filter: a bare number (1) matches exactly that quantity; operators >, <, >=, <=, =, == and !=
+// (or <>) compare numerically. A lone operator while still typing doesn't filter; anything else matches nothing.
+const QTY_FILTER_RE = /^(>=|<=|!=|<>|==|=|>|<)?\s*(\d+(?:\.\d+)?)$/;
+function quantityMatches(qty, text) {
+  const t = String(text).trim();
+  if (/^(>=|<=|!=|<>|==|=|>|<)$/.test(t)) return true;
+  const m = t.match(QTY_FILTER_RE);
+  if (!m) return false;
+  const n = parseFloat(m[2]);
+  switch (m[1] || '=') {
+    case '>':  return qty > n;
+    case '<':  return qty < n;
+    case '>=': return qty >= n;
+    case '<=': return qty <= n;
+    case '!=':
+    case '<>': return qty !== n;
+    default:   return qty === n;   // '=', '=='
+  }
+}
+
+// Total moths across ALL records matching the filters (not just the rows on the current page)
+let showQtyTotal = false;
+function updateQtyTotal(filtered) {
+  const head = document.getElementById('qtyHead');
+  head.classList.toggle('on', showQtyTotal);
+  head.setAttribute('aria-pressed', String(showQtyTotal));
+  document.getElementById('qtyTotalWrap').hidden = !showQtyTotal;
+  if (showQtyTotal) document.getElementById('qtyTotal').textContent = filtered.reduce((s, r) => s + qtyOf(r), 0).toLocaleString();
+}
+document.getElementById('qtyHead').onclick = () => { showQtyTotal = !showQtyTotal; updateQtyTotal(getFilteredRecords()); };
+document.getElementById('qtyHead').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.target.click(); } };
+
+// Filtering + sorting 46k records is expensive, so the result is reused until the records, filters or sort change.
+const RENDER_STEP = 500;          // rows drawn at a time when many records match
+let renderLimit = RENDER_STEP;
+let _filterCache = null;
+function getFilteredRecords() {
+  const filters = SEARCH_FIELDS.map(f => ({
+    ...f,
+    value: document.getElementById(f.input).value.trim()
+  })).filter(f => f.value);
+  filters.forEach(f => { if (f.type === 'name') ensureNameResolved(normName(f.value)); });
+  const cacheKey = filters.map(f => f.input + '=' + f.value).join('\u0001') + '|' + sortState.field + '|' + sortState.dir + '|n' + nameResolveVersion + (exactNames ? 'x' : 'c');
+  if (_filterCache && _filterCache.recs === allRecords && _filterCache.len === allRecords.length && _filterCache.key === cacheKey) {
+    return _filterCache.out;
+  }
+  renderLimit = RENDER_STEP;
+
+  const matching = allRecords.filter(r => {
+    return filters.every(f => {
+      if (f.type === 'date') return dateMatches(r[f.field], f.value);
+      if (f.type === 'name') return nameMatches(r, f.value);
+      if (f.field === 'quantity') return quantityMatches(qtyOf(r), f.value);
+      if (f.type === 'exact') return normName(f.field === 'record_group' ? (r.record_group || 'Moths') : r[f.field]) === normName(f.value);   // the Reference dropdown
+      if (f.field === 'sex') return sexMatches(r.sex, f.value);
+      return textMatch(r[f.field], f.value);
+    });
+  });
+  const out = sortRecords(matching);
+  _filterCache = { recs: allRecords, len: allRecords.length, key: cacheKey, out };
+  return out;
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function getStageClass(stage) {
+  const s = String(stage || '').toLowerCase();
+  if (/adult|imago/.test(s)) return 'pill-adult';
+  if (/larva|caterpillar/.test(s)) return 'pill-larva';
+  if (/pupa|chrysalis/.test(s)) return 'pill-pupa';
+  if (/egg/.test(s)) return 'pill-egg';
+  return '';
+}
+
+// By default only the first 10 rows of the current sort order are shown (newest first unless you change
+// the sort). Searching always shows every match, so a search can never hide results.
+const RECENT_LIMIT = 10;
+let showAllRecords = false;
+function hasActiveFilters() { return SEARCH_FIELDS.some(f => document.getElementById(f.input).value.trim() !== ''); }
+function getVisibleRecords() {
+  const filtered = getFilteredRecords();
+  return (showAllRecords || hasActiveFilters()) ? filtered.slice(0, renderLimit) : filtered.slice(0, RECENT_LIMIT);
+}
+
+function renderRecordCard(r) {
+  const id = escapeHtml(String(r.id));
+  const title = String(r.common || r.taxon || 'Unnamed record');
+  const taxon = r.common && r.taxon && r.common !== r.taxon ? r.taxon : '';
+  const detail = (label, value, wide) =>
+    `<div${wide ? ' class="wide"' : ''}><dt>${label}</dt><dd>${value ? escapeHtml(value) : '&mdash;'}</dd></div>`;
+  const picked = selectedRecords.has(String(r.id));
+  return `<article class="record-card${picked ? ' row-selected' : ''}">
+    <header class="record-card-head">
+      <input type="checkbox" class="row-checkbox" data-id="${id}" aria-label="Select ${escapeHtml(title)} dated ${escapeHtml(r.date)}" ${picked ? 'checked' : ''}>
+      <div>
+        <div class="record-card-date">${escapeHtml(r.date)}</div>
+        <h3>${escapeHtml(title)}</h3>
+        ${taxon ? `<div class="record-card-taxon">${escapeHtml(taxon)}</div>` : ''}
+      </div>
+      <button class="row-del" data-id="${id}" title="Delete this record">Delete</button>
+    </header>
+    <div class="record-card-meta">
+      ${r.location ? `<span><strong>Site:</strong> ${escapeHtml(r.location)}</span>` : ''}
+      ${r.method ? `<span><strong>Method:</strong> ${escapeHtml(r.method)}</span>` : ''}
+      <span><strong>Quantity:</strong> ${qtyOf(r).toLocaleString()}</span>
+    </div>
+    <details>
+      <summary>More details</summary>
+      <dl class="record-card-details">
+        ${detail('Code', r.code)}
+        ${detail('Grid reference', r.grid_reference)}
+        ${detail('Vice county', r.vice_county)}
+        ${detail('Life stage', r.stage)}
+        ${detail('Status', r.status)}
+        ${detail('Sex', r.sex)}
+        ${detail('Recorder', r.recorder)}
+        ${detail('Determiner', r.determiner)}
+        ${detail('Method', r.method)}
+        ${detail('Reference', r.reference)}
+        ${detail('Group', r.record_group || 'Moths')}
+        ${detail('Taxon', r.taxon)}
+        ${detail('Comment', r.comment, true)}
+      </dl>
+    </details>
+  </article>`;
+}
+
+function renderAllRecords() {
+  const tbody = document.getElementById('allList');
+  const cards = document.getElementById('recordCards');
+  const useCards = window.matchMedia('(max-width: 700px)').matches;
+  if (recordsLoading) {
+    tbody.innerHTML = skeletonRows();
+    cards.innerHTML = Array.from({ length: 5 }, () => '<div class="record-card skel-row" aria-hidden="true"><div class="skel-line"></div></div>').join('');
+    return;
+  }
+  if (recordsLoadFailed) {
+    tbody.innerHTML = '<tr><td colspan="99" class="empty">Could not load your records. <button type="button" class="btn-secondary" id="retryLoad">Try again</button></td></tr>';
+    cards.innerHTML = '<div class="empty-state">Could not load your records. <button type="button" class="btn-secondary" id="retryLoadMobile">Try again</button></div>';
+    document.getElementById('retryLoad').onclick = initialLoad;
+    document.getElementById('retryLoadMobile').onclick = initialLoad;
+    return;
+  }
+  const filtered = getFilteredRecords();
+  const expanded = showAllRecords || hasActiveFilters();
+  const visible = expanded ? filtered.slice(0, renderLimit) : filtered.slice(0, RECENT_LIMIT);
+  document.getElementById('fullCount').textContent = allRecords.length;
+  document.getElementById('matchCount').textContent = filtered.length;
+  const activeFilterCount = SEARCH_FIELDS.filter(f => document.getElementById(f.input).value.trim()).length;
+  document.getElementById('searchRecordsHeading').textContent = `Search records${activeFilterCount ? ` (${activeFilterCount} filter${activeFilterCount === 1 ? '' : 's'} active)` : ''}`;
+  updateQtyTotal(filtered);
+  const dlBtn = document.getElementById('downloadFiltered');
+  dlBtn.disabled = filtered.length === 0;
+  dlBtn.textContent = filtered.length === 0 ? 'Download records'
+    : `Download ${filtered.length} ${hasActiveFilters() ? 'matching ' : ''}record${filtered.length === 1 ? '' : 's'}`;
+
+  const showBtn = document.getElementById('btnShowAll');
+  const latestBtn = document.getElementById('btnShowLatest');
+  const showNote = document.getElementById('showAllNote');
+  const canCap = !hasActiveFilters() && filtered.length > RECENT_LIMIT;
+  // "Show all" lives at the bottom and only while the list is capped; once pressed it is replaced by
+  // "Show only the latest 10" at the top of the page.
+  showBtn.hidden = !(canCap && !showAllRecords);
+  showBtn.textContent = `Show all ${filtered.length} records`;
+  latestBtn.hidden = !(canCap && showAllRecords);
+  latestBtn.textContent = `Show only the latest ${RECENT_LIMIT}`;
+  const moreLeft = expanded ? Math.max(0, filtered.length - renderLimit) : 0;
+  const moreBtn = document.getElementById('btnShowMore');
+  moreBtn.hidden = moreLeft === 0;
+  moreBtn.textContent = `Show ${Math.min(RENDER_STEP, moreLeft)} more`;
+  showNote.textContent = canCap && !showAllRecords ? `Showing the latest ${RECENT_LIMIT} of ${filtered.length} records`
+    : moreLeft ? `Showing ${renderLimit.toLocaleString()} of ${filtered.length.toLocaleString()} records (searching, selecting and downloading still use all of them)` : '';
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="19" class="empty-state">No records found</td></tr>`;
+    cards.innerHTML = '<div class="empty-state">No records found</div>';
+    updateSelectionUI();
+    return;
+  }
+
+  tbody.innerHTML = useCards ? '' : visible.map(r => {
+    const id = escapeHtml(String(r.id));
+    const picked = selectedRecords.has(String(r.id));
+    return `
+    <tr class="${picked ? 'row-selected' : ''}">
+      <td class="c-check">
+        <input type="checkbox" class="row-checkbox" data-id="${id}" ${picked ? 'checked' : ''}>
+      </td>
+      <td class="c-date">${escapeHtml(r.date)}</td>
+      <td class="c-code">${escapeHtml(r.code)}</td>
+      <td class="c-common">${escapeHtml(r.common)}</td>
+      <td class="c-taxon">${escapeHtml(r.taxon)}</td>
+      <td>${escapeHtml(r.location)}</td>
+      <td class="c-grid">${escapeHtml(r.grid_reference)}</td>
+      <td>${escapeHtml(r.vice_county)}</td>
+      <td class="c-qty">${qtyOf(r)}</td>
+      <td>${r.stage ? `<span class="pill ${getStageClass(r.stage)}">${escapeHtml(r.stage)}</span>` : ''}</td>
+      <td>${escapeHtml(r.status)}</td>
+      <td>${escapeHtml(r.sex)}</td>
+      <td>${escapeHtml(r.recorder)}</td>
+      <td>${escapeHtml(r.determiner)}</td>
+      <td>${escapeHtml(r.method)}</td>
+      <td>${escapeHtml(r.reference)}</td>
+      <td>${escapeHtml(r.record_group || 'Moths')}</td>
+      <td class="c-comment">${escapeHtml(r.comment)}</td>
+      <td class="c-actions">
+        <button class="row-del" data-id="${id}">Delete</button>
+      </td>
+    </tr>`;
+  }).join('');
+  cards.innerHTML = useCards ? visible.map(renderRecordCard).join('') : '';
+
+  attachRowListeners();
+  updateSelectionUI();
+}
+
+let _mobileRecordsView = window.matchMedia('(max-width: 700px)').matches;
+window.addEventListener('resize', () => {
+  const mobile = window.matchMedia('(max-width: 700px)').matches;
+  if (mobile !== _mobileRecordsView) {
+    _mobileRecordsView = mobile;
+    renderAllRecords();
+  }
+});
+
+function updateSelectionUI() {
+  const count = selectedRecords.size;
+  const shownIds = new Set(getVisibleRecords().map(r => String(r.id)));
+  const hiddenPicked = [...selectedRecords].filter(id => !shownIds.has(id)).length;
+  document.getElementById('selectedCount').textContent = `${count} selected` + (hiddenPicked ? ` (${hiddenPicked} not shown on this page)` : '');
+  document.getElementById('selectedCount').hidden = count === 0;
+  document.getElementById('deleteSelected').hidden = count === 0;
+  
+  // "all checked" is judged against every record matching the filters, not just the rows on screen
+  const filtered = getFilteredRecords();
+  const allChecked = filtered.length > 0 && filtered.every(r => selectedRecords.has(String(r.id)));
+  document.getElementById('selectAll').checked = allChecked;
+  document.getElementById('selectAllHead').checked = allChecked;
+}
+
+function attachRowListeners() {
+  document.querySelectorAll('.row-checkbox').forEach(cb => {
+    cb.onchange = (e) => {
+      const id = e.target.dataset.id;
+      if (e.target.checked) selectedRecords.add(id);
+      else selectedRecords.delete(id);
+      updateSelectionUI();
+    };
+  });
+  
+  document.querySelectorAll('.row-del').forEach(btn => {
+    btn.onclick = (e) => {
+      pendingDeleteId = e.target.dataset.id;
+      document.getElementById('confirmModal').hidden = false;
+      document.getElementById('confirmTitle').textContent = 'Delete this record?';
+      document.getElementById('confirmMessage').textContent = 'This cannot be undone.';
+    };
+  });
+}
+
+// ========== PAGE NAVIGATION ==========
+document.querySelectorAll('nav button').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    const pageId = btn.id.replace('btn', 'page');
+    document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+    document.getElementById(pageId).classList.add('active');
+    
+    if (pageId === 'pageAll') renderAllRecords();
+    if (pageId === 'pageAdd') setTimeout(() => {     // start typing straight away: vernacular name first
+      const c = formControl('common').readOnly ? formControl('taxon') : formControl('common');
+      if (!c.readOnly) c.focus();
+    }, 0);
+  };
+});
+
+// ========== ADD RECORD FORM ==========
+const addForm = document.getElementById('addForm');
+const LOCK_KEY = NS + 'locks';
+let locked = {};                             // { fieldName: lockedValue }. Kept only while this page stays open
+try { localStorage.removeItem(LOCK_KEY); } catch {}   // locks from an older version never survive a refresh / new tab
+let siteAutoLocked = false;                  // true while site/grid/VC are locked because a saved site is chosen
+const formControl = name => addForm.elements.namedItem(name);
+
+const lockIcon = on => on
+  ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>'
+  : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/></svg>';
+
+function applyLockUI() {
+  document.querySelectorAll('#addForm .lock-btn').forEach(btn => {
+    const name = btn.dataset.name;
+    const on = Object.prototype.hasOwnProperty.call(locked, name);
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
+    btn.title = on ? 'Locked: cannot be edited and kept after saving. Click to unlock' : 'Click to lock: keep this value after saving';
+    btn.innerHTML = lockIcon(on);
+    const ctl = formControl(name);
+    if (ctl) { ctl.classList.toggle('locked', on); ctl.readOnly = on; if (ctl.tagName === 'SELECT') ctl.disabled = on; }   // locked = cannot be edited
+    btn.disabled = siteAutoLocked && (name === 'grid_reference' || name === 'vice_county');
+  });
+  // the date shortcuts must not change a locked date either
+  const dateLocked = Object.prototype.hasOwnProperty.call(locked, 'date');
+  document.querySelectorAll('.chip[data-date]').forEach(c => { c.disabled = dateLocked; });
+  const cal = document.getElementById('calBtn');
+  if (cal) cal.disabled = dateLocked;
+}
+
+function toggleLock(name) {
+  if (Object.prototype.hasOwnProperty.call(locked, name)) delete locked[name];
+  else locked[name] = formControl(name).value;
+  // unlocking the site releases the grid reference and vice county too (values are kept)
+  if (name === 'location' && siteAutoLocked && !Object.prototype.hasOwnProperty.call(locked, 'location')) {
+    // the site is being changed, so the old site's grid reference and vice county no longer apply
+    delete locked.grid_reference; delete locked.vice_county;
+    formControl('grid_reference').value = ''; formControl('vice_county').value = '';
+    siteAutoLocked = false;
+  }
+  applyLockUI();
+  // locking a site that is in your saved list locks its grid reference and vice county too
+  if (name === 'location' && Object.prototype.hasOwnProperty.call(locked, 'location') && !siteAutoLocked) syncSiteLock();
+}
+
+// A box is "valid" for locking when it has a value that makes sense for that box
+function isValidForLock(name) {
+  const ctl = formControl(name);
+  if (!ctl) return false;
+  const v = String(ctl.value ?? '').trim();
+  if (!v) return false;
+  if (name === 'date') { const p = parseDateParts(v); return !!(p && p.d && p.m && p.y); }
+  if (name === 'grid_reference') return OS_GRID_RE.test(v.replace(/\s+/g, '').toUpperCase());
+  if (name === 'quantity') return /^\d+$/.test(v);
+  return true;
+}
+function lockAllValid() {
+  let n = 0;
+  document.querySelectorAll('#addForm .lock-btn').forEach(btn => {
+    const name = btn.dataset.name;
+    if (name === 'quantity') return;   // Lock all never locks the quantity
+    if (Object.prototype.hasOwnProperty.call(locked, name)) return;
+    // notes lock even when empty; every other box needs a valid value (the determiner is mandatory, so an empty one is not locked)
+    if (name !== 'comment' && !isValidForLock(name)) return;
+    locked[name] = formControl(name).value;
+    n++;
+  });
+  applyLockUI();
+  const status = document.getElementById('addStatus');
+  status.textContent = n ? `Locked ${n} box${n === 1 ? '' : 'es'}. Click a padlock to unlock one, or Unlock all.`
+                         : 'Nothing new to lock: fill in some boxes first (a date needs day, month and year).';
+  status.className = 'status';
+}
+function unlockAll() {
+  Object.keys(locked).forEach(n => delete locked[n]);
+  siteAutoLocked = false;
+  applyLockUI();
+  const status = document.getElementById('addStatus');
+  status.textContent = 'All boxes unlocked (their values are kept).';
+  status.className = 'status';
+}
+document.getElementById('btnLockAll').onclick = lockAllValid;
+document.getElementById('btnUnlockAll').onclick = unlockAll;
+
+// put a padlock button beside every field label
+document.querySelectorAll('#addForm .field').forEach(field => {
+  const ctl = field.querySelector('input[name], textarea[name], select[name]');
+  const label = field.querySelector('label');
+  if (!ctl || !label || field.dataset.nolock) return;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'lock-btn';
+  btn.dataset.name = ctl.name;
+  btn.onclick = () => toggleLock(ctl.name);
+  let row = label.parentElement.classList.contains('label-row') ? label.parentElement : null;
+  if (!row) {
+    row = document.createElement('div');
+    row.className = 'label-row';
+    label.before(row);
+    row.appendChild(label);
+  }
+  (row.querySelector('.chips') || row).appendChild(btn);
+});
+
+// keep the remembered value of a locked field up to date as you type
+addForm.addEventListener('input', (e) => {
+  const name = e.target.name;
+  if (name && Object.prototype.hasOwnProperty.call(locked, name)) {
+    locked[name] = e.target.value;
+  }
+});
+
+// Clear form: unlock every box and put every box back to its starting value
+addForm.addEventListener('reset', () => {
+  Object.keys(locked).forEach(n => delete locked[n]);
+  siteAutoLocked = false;
+  presetSite = null;
+  lastSite = '';
+  vcByHand = false; setMsg(vcMsg, '');
+  resetAutofillState();
+  closeSuggest();
+  document.getElementById('addStatus').textContent = '';
+  setTimeout(() => { applyLockUI(); refreshSpeciesLinks(); }, 0);   // after the browser has reset the values
+});
+// Save: empty every box that isn't locked, including ones that start with a default (stage, method, sex).
+// Locked boxes keep their value for the next record. (Clear form still puts the defaults back.)
+function clearUnlockedFields() {
+  presetSite = null;
+  vcByHand = false; setMsg(vcMsg, '');
+  [...addForm.elements].forEach(el => {
+    if (!el.name || el.name === 'record_group' || Object.prototype.hasOwnProperty.call(locked, el.name)) return;
+    if (el.tagName === 'SELECT') { el.selectedIndex = Math.max(0, [...el.options].findIndex(o => o.defaultSelected)); return; }   // dropdowns go back to Not recorded
+    el.value = '';
+  });
+  document.getElementById('datePicker').value = '';
+  resetAutofillState();
+  closeSuggest();
+  if (typeof applyDefaults === 'function') applyDefaults();
+  refreshSpeciesLinks();
+}
+
+applyLockUI();
+
+// ========== SITES ==========
+const SITES_KEY = NS + 'sites';
+let sites = loadJSON(SITES_KEY, {});   // { "Back garden, Ware": { grid: "TL345142", vc: "VC20 Hertfordshire" } }
+
+function renderSiteOptions() {
+  const dl = document.getElementById('dl-site');
+  const names = new Set(Object.keys(sites));
+  allRecords.forEach(r => { if (r.location) names.add(r.location); });
+  dl.innerHTML = [...names].sort().map(v => `<option value="${escapeHtml(v)}">`).join('');
+}
+function renderSiteList() {
+  const ul = document.getElementById('siteList');
+  ul.innerHTML = Object.entries(sites).sort(([a],[b]) => a.localeCompare(b)).map(([name, s]) =>
+    `<li><span><strong>${escapeHtml(name)}</strong>: ${escapeHtml(s.grid||'')} ${escapeHtml(s.vc||'')}</span><span class="row-actions"><button type="button" class="edit" data-edit="${escapeHtml(name)}">Edit</button><button type="button" data-site="${escapeHtml(name)}">Remove</button></span></li>`
+  ).join('') || '<li>No sites saved yet.</li>';
+  ul.querySelectorAll('button[data-edit]').forEach(btn => { btn.onclick = () => startEditSite(btn.dataset.edit); });
+  ul.querySelectorAll('button[data-site]').forEach(btn => {
+    btn.onclick = () => {
+      delete sites[btn.dataset.site]; saveJSON(SITES_KEY, sites);
+      if (editingSite === btn.dataset.site) resetSiteForm();
+      renderSiteList(); renderSiteOptions(); syncSiteLock();
+    };
+  });
+}
+// Editing: Edit loads a saved site into the boxes above; "Save changes" stores it (a new name renames the site).
+let editingSite = null, editingGrid = '';
+function resetSiteForm() {
+  editingSite = null; editingGrid = '';
+  document.getElementById('site-name').value = '';
+  siteGridInput.value = ''; siteVcInput.value = ''; siteVcAuto = true;
+  setMsg(siteGridMsg, ''); setMsg(siteVcMsg, '');
+  document.getElementById('btnAddSite').textContent = 'Add / update site';
+  document.getElementById('btnCancelSiteEdit').hidden = true;
+}
+function startEditSite(name) {
+  const s = sites[name]; if (!s) return;
+  editingSite = name; editingGrid = (s.grid || '').trim();
+  document.getElementById('site-name').value = name;
+  siteGridInput.value = s.grid || ''; siteVcInput.value = s.vc || '';
+  siteVcAuto = false;   // keep the saved vice county unless the grid reference is changed
+  setMsg(siteGridMsg, ''); setMsg(siteVcMsg, '');
+  document.getElementById('btnAddSite').textContent = 'Save changes';
+  document.getElementById('btnCancelSiteEdit').hidden = false;
+  document.getElementById('site-name').focus();
+}
+document.getElementById('btnCancelSiteEdit').onclick = resetSiteForm;
+document.getElementById('btnManageSites').onclick = () => { document.getElementById('panelSites').style.display = 'block'; renderSiteList(); };
+document.getElementById('btnCloseSites').onclick = () => { document.getElementById('panelSites').style.display = 'none'; };
+// ========== GRID REFERENCE CONVERTER ==========
+// Accepts an OS grid reference (left alone), a Google Maps link or "lat, long", and turns it into an
+// Ordnance Survey National Grid reference. It also finds the vice county for the location.
+const GRID_FIGURES = 6;   // total digits: 6 = 100 m square (TL345142), 8 = 10 m, 10 = 1 m
+const OS_GRID_RE = /^[A-Z]{2}(\d\d|\d{4}|\d{6}|\d{8}|\d{10})$/;
+
+function latLonToGridRef(latDeg, lonDeg, figures) {
+  // The OS grid only covers Great Britain. Reject Ireland, France etc. that would otherwise project to a bogus reference.
+  if (!(latDeg >= 49.8 && latDeg <= 61.0 && lonDeg >= -8.8 && lonDeg <= 1.8)) return null;
+  if (latDeg >= 51.3 && latDeg <= 55.25 && lonDeg <= -5.45) return null;   // island of Ireland
+  const rad = Math.PI / 180;
+  // 1. WGS84 latitude/longitude -> 3D coordinates
+  const a1 = 6378137, b1 = 6356752.314245, e2a = 1 - (b1 * b1) / (a1 * a1);
+  const phi1 = latDeg * rad, lam1 = lonDeg * rad;
+  const nu1 = a1 / Math.sqrt(1 - e2a * Math.sin(phi1) * Math.sin(phi1));
+  const x1 = nu1 * Math.cos(phi1) * Math.cos(lam1);
+  const y1 = nu1 * Math.cos(phi1) * Math.sin(lam1);
+  const z1 = (1 - e2a) * nu1 * Math.sin(phi1);
+  // 2. Helmert shift WGS84 -> OSGB36
+  const tx = -446.448, ty = 125.157, tz = -542.060, sc = 20.4894 / 1e6 + 1;
+  const rx = (-0.1502 / 3600) * rad, ry = (-0.2470 / 3600) * rad, rz = (-0.8421 / 3600) * rad;
+  const x2 = tx + x1 * sc - y1 * rz + z1 * ry;
+  const y2 = ty + x1 * rz + y1 * sc - z1 * rx;
+  const z2 = tz - x1 * ry + y1 * rx + z1 * sc;
+  // 3. 3D coordinates -> latitude/longitude on the Airy 1830 ellipsoid
+  const a = 6377563.396, b = 6356256.909, e2 = 1 - (b * b) / (a * a);
+  const p = Math.sqrt(x2 * x2 + y2 * y2);
+  let phi = Math.atan2(z2, p * (1 - e2));
+  for (let i = 0; i < 12; i++) {
+    const sn = Math.sin(phi), nu = a / Math.sqrt(1 - e2 * sn * sn);
+    const next = Math.atan2(z2 + e2 * nu * sn, p);
+    const done = Math.abs(next - phi) < 1e-12;
+    phi = next;
+    if (done) break;
+  }
+  const lam = Math.atan2(y2, x2);
+  // 4. Transverse Mercator projection -> eastings/northings
+  const F0 = 0.9996012717, phi0 = 49 * rad, lam0 = -2 * rad, N0 = -100000, E0 = 400000;
+  const n = (a - b) / (a + b), n2 = n * n, n3 = n * n * n;
+  const sin = Math.sin(phi), cos = Math.cos(phi), tan = Math.tan(phi);
+  const nu = a * F0 / Math.sqrt(1 - e2 * sin * sin);
+  const rho = a * F0 * (1 - e2) / Math.pow(1 - e2 * sin * sin, 1.5);
+  const eta2 = nu / rho - 1;
+  const Ma = (1 + n + (5 / 4) * n2 + (5 / 4) * n3) * (phi - phi0);
+  const Mb = (3 * n + 3 * n2 + (21 / 8) * n3) * Math.sin(phi - phi0) * Math.cos(phi + phi0);
+  const Mc = ((15 / 8) * n2 + (15 / 8) * n3) * Math.sin(2 * (phi - phi0)) * Math.cos(2 * (phi + phi0));
+  const Md = (35 / 24) * n3 * Math.sin(3 * (phi - phi0)) * Math.cos(3 * (phi + phi0));
+  const M = b * F0 * (Ma - Mb + Mc - Md);
+  const cos3 = cos * cos * cos, cos5 = cos3 * cos * cos, tan2 = tan * tan, tan4 = tan2 * tan2;
+  const I = M + N0, II = (nu / 2) * sin * cos, III = (nu / 24) * sin * cos3 * (5 - tan2 + 9 * eta2);
+  const IIIA = (nu / 720) * sin * cos5 * (61 - 58 * tan2 + tan4);
+  const IV = nu * cos, V = (nu / 6) * cos3 * (nu / rho - tan2);
+  const VI = (nu / 120) * cos5 * (5 - 18 * tan2 + tan4 + 14 * eta2 - 58 * tan2 * eta2);
+  const dl = lam - lam0, dl2 = dl * dl, dl3 = dl2 * dl, dl4 = dl3 * dl, dl5 = dl4 * dl, dl6 = dl5 * dl;
+  const N = I + II * dl2 + III * dl4 + IIIA * dl6;
+  const E = E0 + IV * dl + V * dl3 + VI * dl5;
+  if (!(E >= 0 && E < 700000 && N >= 0 && N < 1300000)) return null;   // off the grid
+  // 5. eastings/northings -> letters + digits
+  const e100k = Math.floor(E / 100000), n100k = Math.floor(N / 100000);
+  let l1 = (19 - n100k) - (19 - n100k) % 5 + Math.floor((e100k + 10) / 5);
+  let l2 = ((19 - n100k) * 5) % 25 + e100k % 5;
+  if (l1 > 7) l1++;
+  if (l2 > 7) l2++;
+  const letters = String.fromCharCode(l1 + 65, l2 + 65);
+  const d = Math.floor((figures || GRID_FIGURES) / 2);
+  const pad = v => String(Math.floor(v) % 100000).padStart(5, '0').slice(0, d);
+  return letters + pad(E) + pad(N);
+}
+
+// Centre of the grid square -> WGS84 latitude/longitude (needed to look the vice county up). Returns null if invalid.
+function gridRefToLatLon(ref) {
+  const m = String(ref || '').replace(/\s+/g, '').toUpperCase().match(/^([A-Z])([A-Z])(\d*)$/);
+  if (!m || m[3].length % 2) return null;
+  let l1 = m[1].charCodeAt(0) - 65, l2 = m[2].charCodeAt(0) - 65;
+  if (l1 > 7) l1--;
+  if (l2 > 7) l2--;
+  const e100 = ((l1 - 2) % 5) * 5 + (l2 % 5);
+  const n100 = (19 - Math.floor(l1 / 5) * 5) - Math.floor(l2 / 5);
+  if (e100 < 0 || e100 > 6 || n100 < 0 || n100 > 12) return null;
+  const d = m[3].length / 2, size = Math.pow(10, 5 - d);
+  const E = e100 * 100000 + (d ? parseInt(m[3].slice(0, d), 10) * size : 0) + size / 2;
+  const N = n100 * 100000 + (d ? parseInt(m[3].slice(d), 10) * size : 0) + size / 2;
+  const rad = Math.PI / 180;
+  // eastings/northings -> latitude/longitude on the Airy 1830 ellipsoid
+  const a = 6377563.396, b = 6356256.909, F0 = 0.9996012717, phi0 = 49 * rad, lam0 = -2 * rad, N0 = -100000, E0 = 400000;
+  const e2 = 1 - (b * b) / (a * a), n = (a - b) / (a + b), n2 = n * n, n3 = n2 * n;
+  let phi = phi0, M = 0, guard = 0;
+  do {
+    phi = (N - N0 - M) / (a * F0) + phi;
+    const Ma = (1 + n + (5 / 4) * n2 + (5 / 4) * n3) * (phi - phi0);
+    const Mb = (3 * n + 3 * n2 + (21 / 8) * n3) * Math.sin(phi - phi0) * Math.cos(phi + phi0);
+    const Mc = ((15 / 8) * n2 + (15 / 8) * n3) * Math.sin(2 * (phi - phi0)) * Math.cos(2 * (phi + phi0));
+    const Md = (35 / 24) * n3 * Math.sin(3 * (phi - phi0)) * Math.cos(3 * (phi + phi0));
+    M = b * F0 * (Ma - Mb + Mc - Md);
+  } while (Math.abs(N - N0 - M) >= 0.00001 && ++guard < 50);
+  const sin = Math.sin(phi), cos = Math.cos(phi), tan = Math.tan(phi), sec = 1 / cos;
+  const nu = a * F0 / Math.sqrt(1 - e2 * sin * sin);
+  const rho = a * F0 * (1 - e2) / Math.pow(1 - e2 * sin * sin, 1.5);
+  const eta2 = nu / rho - 1;
+  const tan2 = tan * tan, tan4 = tan2 * tan2, tan6 = tan4 * tan2;
+  const nu3 = nu * nu * nu, nu5 = nu3 * nu * nu, nu7 = nu5 * nu * nu;
+  const VII = tan / (2 * rho * nu);
+  const VIII = tan / (24 * rho * nu3) * (5 + 3 * tan2 + eta2 - 9 * tan2 * eta2);
+  const IX = tan / (720 * rho * nu5) * (61 + 90 * tan2 + 45 * tan4);
+  const X = sec / nu, XI = sec / (6 * nu3) * (nu / rho + 2 * tan2);
+  const XII = sec / (120 * nu5) * (5 + 28 * tan2 + 24 * tan4);
+  const XIIA = sec / (5040 * nu7) * (61 + 662 * tan2 + 1320 * tan4 + 720 * tan6);
+  const dE = E - E0, dE2 = dE * dE, dE3 = dE2 * dE, dE4 = dE2 * dE2, dE5 = dE3 * dE2, dE6 = dE4 * dE2, dE7 = dE5 * dE2;
+  const phiO = phi - VII * dE2 + VIII * dE4 - IX * dE6;
+  const lamO = lam0 + X * dE - XI * dE3 + XII * dE5 - XIIA * dE7;
+  // OSGB36 -> WGS84 (Helmert shift)
+  const nuA = a / Math.sqrt(1 - e2 * Math.sin(phiO) * Math.sin(phiO));
+  const x1 = nuA * Math.cos(phiO) * Math.cos(lamO), y1 = nuA * Math.cos(phiO) * Math.sin(lamO), z1 = (1 - e2) * nuA * Math.sin(phiO);
+  const tx = 446.448, ty = -125.157, tz = 542.060, sc = -20.4894 / 1e6 + 1;
+  const rx = (0.1502 / 3600) * rad, ry = (0.2470 / 3600) * rad, rz = (0.8421 / 3600) * rad;
+  const x2 = tx + x1 * sc - y1 * rz + z1 * ry, y2 = ty + x1 * rz + y1 * sc - z1 * rx, z2 = tz - x1 * ry + y1 * rx + z1 * sc;
+  const aW = 6378137, bW = 6356752.314245, e2W = 1 - (bW * bW) / (aW * aW);
+  const pW = Math.sqrt(x2 * x2 + y2 * y2);
+  let phiW = Math.atan2(z2, pW * (1 - e2W));
+  for (let i = 0; i < 12; i++) {
+    const sn = Math.sin(phiW), nW = aW / Math.sqrt(1 - e2W * sn * sn);
+    const next = Math.atan2(z2 + e2W * nW * sn, pW);
+    const done = Math.abs(next - phiW) < 1e-12;
+    phiW = next;
+    if (done) break;
+  }
+  return { lat: phiW / rad, lng: Math.atan2(y2, x2) / rad };
+}
+
+// Returns { grid, ll } on success or { error } on failure. Never throws.
+async function convertToGridRef(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { grid: '' };
+  const compact = s.replace(/\s+/g, '').toUpperCase();
+  if (OS_GRID_RE.test(compact)) {                                       // already a grid reference
+    const ll = gridRefToLatLon(compact);
+    return ll ? { grid: compact, ll } : { error: "That isn't a valid grid reference." };
+  }
+  let ll = null, mapLink = null;
+  const gUrl = s.match(/(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs|(?:www\.|maps\.)?google\.[a-z.]{2,10}\/maps|maps\.google\.[a-z.]{2,10})[^\s]*/i);
+  const llm = s.match(/^(-?\d{1,2}\.\d+)\s*[,\s]\s*(-?\d{1,3}\.\d+)$/);
+  if (gUrl) mapLink = gUrl[0];
+  else if (llm) ll = { lat: parseFloat(llm[1]), lng: parseFloat(llm[2]) };
+  else return { error: "Couldn't recognise that. Enter a grid reference (e.g. TL345142) or paste a Google Maps link." };
+  if (mapLink) {
+    try {
+      const r = await authFetch('/api/resolve-map?url=' + encodeURIComponent(mapLink));
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) return { error: j.error || 'Could not read that Google Maps link.' };
+      ll = { lat: j.lat, lng: j.lng };
+    } catch (e) {
+      return { error: 'Could not reach the server to read that link. Please try again.' };
+    }
+  }
+  const grid = latLonToGridRef(ll.lat, ll.lng, GRID_FIGURES);
+  if (!grid) return { error: 'That location is outside Great Britain (Northern Ireland and the Channel Islands use different grids), so it has no OS National Grid reference.' };
+  return { grid, ll };
+}
+
+async function fetchViceCounty(ll) {
+  try {
+    const r = await authFetch(`/api/vice-county?lat=${ll.lat.toFixed(5)}&lng=${ll.lng.toFixed(5)}`);
+    const j = await r.json().catch(() => ({}));
+    return r.ok ? j : { error: j.error || "Couldn't look up the vice county. Type it in by hand." };
+  } catch (e) {
+    return { error: "Couldn't look up the vice county. Type it in by hand." };
+  }
+}
+
+// Wires the conversion to the Grid reference and Vice county boxes in the Add site panel.
+const siteGridInput = document.getElementById('site-grid');
+const siteGridMsg = document.getElementById('site-grid-msg');
+const siteVcInput = document.getElementById('site-vc');
+const siteVcMsg = document.getElementById('site-vc-msg');
+let siteGridToken = 0;
+let siteVcAuto = true;   // true while the vice county box is empty or holds a value we filled in
+function setMsg(el, text, isErr) { el.textContent = text || ''; el.classList.toggle('err', !!isErr); }
+// Returns the grid reference to save ('' if empty) or null if the box holds something that could not be converted.
+async function convertSiteGrid() {
+  const typed = siteGridInput.value;
+  const token = ++siteGridToken;
+  const isGrid = OS_GRID_RE.test(typed.replace(/\s+/g, '').toUpperCase());
+  if (!isGrid && typed.trim()) setMsg(siteGridMsg, 'Converting\u2026');
+  const result = await convertToGridRef(typed);
+  if (token !== siteGridToken) return null;           // box was edited while we were converting
+  if (result.error) { setMsg(siteGridMsg, result.error, true); return null; }
+  if (result.grid !== typed.trim()) { siteGridInput.value = result.grid; setMsg(siteGridMsg, 'Converted to ' + result.grid); }
+  else setMsg(siteGridMsg, '');
+  if (!result.grid) {
+    if (siteVcAuto) { siteVcInput.value = ''; setMsg(siteVcMsg, ''); }
+    return '';
+  }
+  if (siteVcAuto && result.ll) {
+    setMsg(siteVcMsg, 'Looking up vice county\u2026');
+    const vc = await fetchViceCounty(result.ll);
+    if (token !== siteGridToken) return null;
+    if (vc.error) setMsg(siteVcMsg, vc.error, true);
+    else {
+      siteVcInput.value = vc.number ? String(vc.number) : vc.name;
+      setMsg(siteVcMsg, 'Vice county ' + (vc.number ? vc.number + ' \u2013 ' : '') + vc.name);
+    }
+  }
+  return result.grid;
+}
+siteGridInput.addEventListener('change', convertSiteGrid);
+siteGridInput.addEventListener('paste', () => setTimeout(convertSiteGrid, 0));
+siteGridInput.addEventListener('input', () => { siteGridToken++; setMsg(siteGridMsg, ''); });
+let siteVcByHandEdit = false;   // true once a vice county has been typed while editing a site
+siteGridInput.addEventListener('input', () => {
+  // changing the grid reference of a site being edited: its old vice county no longer applies, so look it up again
+  if (editingSite !== null && siteGridInput.value.trim() !== editingGrid && !siteVcByHandEdit) { siteVcInput.value = ''; siteVcAuto = true; }
+});
+siteVcInput.addEventListener('input', () => { siteVcByHandEdit = siteVcInput.value.trim() !== '' && editingSite !== null; });
+siteVcInput.addEventListener('input', () => { siteVcAuto = siteVcInput.value.trim() === ''; setMsg(siteVcMsg, ''); });
+
+document.getElementById('btnAddSite').onclick = async () => {
+  const name = document.getElementById('site-name').value.trim();
+  if (!name) return;
+  const gridRef = await convertSiteGrid();   // turns a Google Maps link into an OS grid reference and fills in the vice county
+  if (gridRef === null) return;               // couldn't convert: the message under the box says why
+  if (editingSite !== null && editingSite !== name) {
+    if (Object.prototype.hasOwnProperty.call(sites, name) && !confirm(`A site called "${name}" already exists. Replace it with these details?`)) return;
+    delete sites[editingSite];
+    // presets that used the old site name follow the rename
+    presets.forEach(p => { if (p.site && p.site.trim().toLowerCase() === editingSite.trim().toLowerCase()) p.site = name; });
+    saveJSON(PRESETS_KEY, presets);
+    if (typeof renderPresetList === 'function') { renderPresetList(); renderPresetBar(); }
+  }
+  sites[name] = { grid: gridRef, vc: siteVcInput.value.trim() };
+  saveJSON(SITES_KEY, sites);
+  resetSiteForm();
+  renderSiteList();
+  renderSiteOptions();
+  syncSiteLock();
+};
+// Choosing a saved site fills AND locks site name, grid reference and vice county.
+// Changing to another saved site swaps in that site's values; a site that isn't saved unlocks them.
+let lastSite = '';       // the last site name that grid reference / vice county were matched to
+let presetSite = null;   // lower-case site name while a preset's (still editable) site, grid reference and vice county are in the form
+function syncSiteLock() {
+  const siteCtl = formControl('location'), grid = formControl('grid_reference'), vc = formControl('vice_county');
+  const name = siteCtl.value.trim();
+  if (presetSite !== null) {
+    if (name.toLowerCase() === presetSite) { applyLockUI(); return; }   // keep whatever the preset filled in / the user edited
+    presetSite = null;                                                 // the site was changed by hand: normal saved-site behaviour
+  }
+  const saved = Object.prototype.hasOwnProperty.call(sites, name) ? sites[name] : null;
+  const siteChanged = !!name && lastSite !== '' && name.toLowerCase() !== lastSite.toLowerCase();
+  if (name) lastSite = name;
+  if (saved) {
+    grid.value = saved.grid || '';
+    vc.value = saved.vc || '';
+    locked.location = siteCtl.value; locked.grid_reference = grid.value; locked.vice_county = vc.value;
+    siteAutoLocked = true;
+  } else if (siteAutoLocked) {
+    delete locked.location; delete locked.grid_reference; delete locked.vice_county;
+    grid.value = ''; vc.value = '';
+    siteAutoLocked = false;
+  } else if (siteChanged) {
+    // a different, unsaved site: the old grid reference and vice county no longer apply, even if they were locked
+    delete locked.grid_reference; delete locked.vice_county;
+    grid.value = ''; vc.value = '';
+  }
+  applyLockUI();
+}
+// A site counts as chosen when you pick it from the list or leave the box, not on every keystroke
+// (typing "Ware" must not lock the box before you have finished typing "Ware Park").
+formControl('location').addEventListener('input', (e) => {
+  if (e.inputType === undefined || e.inputType === 'insertReplacementText') syncSiteLock();   // picked from the list
+});
+formControl('location').addEventListener('change', syncSiteLock);
+renderSiteOptions();
+syncSiteLock();
+
+// ---- Vice county from the grid reference: works with or without a saved site ----
+const gridCtl = formControl('grid_reference'), vcCtl = formControl('vice_county');
+const vcMsg = document.getElementById('f-vc-msg');
+let vcByHand = false;   // true once you have typed your own vice county (it is then left alone)
+let vcToken = 0;
+async function fillViceCountyFromGrid() {
+  const token = ++vcToken;
+  const has = n => Object.prototype.hasOwnProperty.call(locked, n);
+  if (has('vice_county')) return;                                        // a locked box is never changed here
+  const ref = gridCtl.value.replace(/\s+/g, '').toUpperCase();
+  if (!ref) { if (!vcByHand) vcCtl.value = ''; setMsg(vcMsg, ''); return; }
+  if (!OS_GRID_RE.test(ref)) { setMsg(vcMsg, ''); return; }
+  if (vcByHand && vcCtl.value.trim()) return;
+  const ll = gridRefToLatLon(ref);
+  if (!ll) { setMsg(vcMsg, 'That grid reference is not on the OS National Grid.', true); return; }
+  setMsg(vcMsg, 'Looking up vice county\u2026');
+  const vc = await fetchViceCounty(ll);
+  if (token !== vcToken || has('vice_county')) return;
+  if (vc.error) { setMsg(vcMsg, vc.error, true); return; }
+  vcCtl.value = vc.number ? String(vc.number) : vc.name;
+  vcByHand = false;
+  setMsg(vcMsg, 'Vice county ' + (vc.number ? vc.number + ' \u2013 ' : '') + vc.name);
+}
+let vcTimer = null;
+gridCtl.addEventListener('change', fillViceCountyFromGrid);
+gridCtl.addEventListener('input', () => {
+  clearTimeout(vcTimer);
+  setMsg(vcMsg, '');
+  if (OS_GRID_RE.test(gridCtl.value.replace(/\s+/g, '').toUpperCase())) vcTimer = setTimeout(fillViceCountyFromGrid, 600);
+});
+vcCtl.addEventListener('input', () => { vcByHand = vcCtl.value.trim() !== ''; setMsg(vcMsg, ''); });
+
+// ========== PRESETS ==========
+// A preset remembers method, site name, recorder and WHICH day to use (today or yesterday). It does not store a
+// date: the date is worked out from the clock each time the preset is applied. Grid reference and vice county
+// are read from the saved site (Manage sites) at that moment, so they always match the site's current details.
+const PRESETS_KEY = NS + 'presets';
+let presets = loadJSON(PRESETS_KEY, []);
+if (!Array.isArray(presets)) presets = [];
+let editingPresetId = null;
+
+function presetDateString(mode) {
+  const d = new Date();                                   // read the clock now, every time
+  d.setDate(d.getDate() - (mode === 'yesterday' ? 1 : 0));   // calendar arithmetic: safe across month ends, leap years and clock changes
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+}
+function findSavedSite(name) {
+  const key = String(name || '').trim().toLowerCase();
+  if (!key) return null;
+  const hit = Object.keys(sites).find(n => n.trim().toLowerCase() === key);
+  return hit ? { name: hit, ...sites[hit] } : null;
+}
+function renderPresetBar() {
+  const bar = document.getElementById('presetBar');
+  if (!presets.length) {
+    bar.innerHTML = '<span class="preset-empty">No presets yet. Use <strong>Manage presets</strong> to make one that fills in method, site, recorder and date in one click.</span>';
+    return;
+  }
+  bar.innerHTML = '<span class="preset-label">Presets:</span>' + presets.map(p =>
+    `<button type="button" class="chip preset-btn" data-preset="${escapeHtml(p.id)}" title="${escapeHtml(presetSummary(p))}">${escapeHtml(p.name)}</button>`).join('');
+  bar.querySelectorAll('button[data-preset]').forEach(b => {
+    b.onclick = () => { const p = presets.find(x => x.id === b.dataset.preset); if (p) applyPreset(p); };
+  });
+}
+function presetSummary(p) {
+  return [p.method, p.site, p.recorder, p.determiner, p.sex, p.stage, p.status, p.date === 'yesterday' ? 'yesterday' : 'today'].filter(Boolean).join(' \u00b7 ');
+}
+function renderPresetList() {
+  const ul = document.getElementById('presetList');
+  ul.innerHTML = presets.map(p =>
+    `<li><span><strong>${escapeHtml(p.name)}</strong>: ${escapeHtml(presetSummary(p))}</span><span class="row-actions"><button type="button" class="edit" data-edit="${escapeHtml(p.id)}">Edit</button><button type="button" data-del="${escapeHtml(p.id)}">Remove</button></span></li>`
+  ).join('') || '<li>No presets saved yet.</li>';
+  ul.querySelectorAll('button[data-del]').forEach(btn => {
+    btn.onclick = () => {
+      presets = presets.filter(p => p.id !== btn.dataset.del);
+      saveJSON(PRESETS_KEY, presets);
+      if (editingPresetId === btn.dataset.del) resetPresetForm();
+      renderPresetList(); renderPresetBar();
+    };
+  });
+  ul.querySelectorAll('button[data-edit]').forEach(btn => {
+    btn.onclick = () => {
+      const p = presets.find(x => x.id === btn.dataset.edit);
+      if (!p) return;
+      editingPresetId = p.id;
+      document.getElementById('preset-name').value = p.name;
+      document.getElementById('preset-method').value = p.method || '';
+      document.getElementById('preset-site').value = p.site || '';
+      document.getElementById('preset-recorder').value = p.recorder || '';
+      document.getElementById('preset-determiner').value = p.determiner || '';
+      document.getElementById('preset-sex').value = p.sex || '';
+      document.getElementById('preset-stage').value = p.stage || '';
+      document.getElementById('preset-status').value = p.status || '';
+      document.getElementById('preset-date').value = p.date === 'yesterday' ? 'yesterday' : 'today';
+      document.getElementById('btnSavePreset').textContent = 'Update preset';
+      document.getElementById('btnCancelPresetEdit').hidden = false;
+      setMsg(document.getElementById('preset-msg'), '');
+    };
+  });
+}
+function resetPresetForm() {
+  editingPresetId = null;
+  ['preset-name', 'preset-method', 'preset-site', 'preset-recorder', 'preset-determiner', 'preset-sex', 'preset-stage', 'preset-status'].forEach(id => { document.getElementById(id).value = ''; });
+  document.getElementById('preset-date').value = 'today';
+  document.getElementById('btnSavePreset').textContent = 'Save preset';
+  document.getElementById('btnCancelPresetEdit').hidden = true;
+}
+document.getElementById('btnManagePresets').onclick = () => { document.getElementById('panelPresets').style.display = 'block'; renderPresetList(); };
+document.getElementById('btnClosePresets').onclick = () => { document.getElementById('panelPresets').style.display = 'none'; resetPresetForm(); setMsg(document.getElementById('preset-msg'), ''); };
+document.getElementById('btnCancelPresetEdit').onclick = () => { resetPresetForm(); setMsg(document.getElementById('preset-msg'), ''); };
+document.getElementById('btnSavePreset').onclick = () => {
+  const msg = document.getElementById('preset-msg');
+  const name = document.getElementById('preset-name').value.trim();
+  if (!name) { setMsg(msg, 'Give the preset a name.', true); return; }
+  const p = {
+    id: editingPresetId || ('p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+    name,
+    method: document.getElementById('preset-method').value.trim(),
+    site: document.getElementById('preset-site').value.trim(),
+    recorder: document.getElementById('preset-recorder').value.trim(),
+    determiner: document.getElementById('preset-determiner').value.trim(),
+    sex: document.getElementById('preset-sex').value.trim(),
+    stage: document.getElementById('preset-stage').value,
+    status: document.getElementById('preset-status').value,
+    date: document.getElementById('preset-date').value === 'yesterday' ? 'yesterday' : 'today'
+  };
+  if (!p.method && !p.site && !p.recorder && !p.determiner && !p.sex && !p.stage && !p.status) { setMsg(msg, 'Fill in at least a method, site, recorder, determiner, sex, life stage or status.', true); return; }
+  const dupe = presets.find(x => x.id !== p.id && x.name.toLowerCase() === name.toLowerCase());
+  if (dupe) { setMsg(msg, 'You already have a preset with that name.', true); return; }
+  const i = presets.findIndex(x => x.id === p.id);
+  if (i >= 0) presets[i] = p; else presets.push(p);
+  saveJSON(PRESETS_KEY, presets);
+  const warn = p.site && !findSavedSite(p.site) ? ' Note: this site is not in Manage sites yet, so the grid reference and vice county will not fill in until you add it.' : '';
+  resetPresetForm();
+  setMsg(msg, 'Preset saved.' + warn);
+  renderPresetList(); renderPresetBar();
+};
+
+function applyPreset(p) {
+  // Presets overwrite these boxes, even ones that were padlocked, then lock whatever they filled in.
+  const PRESET_BOXES = ['method', 'location', 'grid_reference', 'vice_county', 'recorder', 'determiner', 'sex', 'date'];
+  PRESET_BOXES.forEach(n => { delete locked[n]; });
+  siteAutoLocked = false;
+  presetSite = null;
+  const set = (name, v) => { formControl(name).value = v; };
+  if (p.method) set('method', p.method);
+  if (p.recorder) set('recorder', p.recorder);
+  if (p.determiner) set('determiner', p.determiner);
+  if (p.sex) set('sex', p.sex);
+  // life stage and status are only touched when the preset sets them; they are then locked like the other boxes
+  ['stage', 'status'].forEach(n => { if (p[n]) { delete locked[n]; set(n, p[n]); locked[n] = formControl(n).value; } });
+  let note = '';
+  if (p.site) {
+    const saved = findSavedSite(p.site);
+    set('location', saved ? saved.name : p.site);
+    set('grid_reference', saved ? (saved.grid || '') : '');
+    set('vice_county', saved ? (saved.vc || '') : '');
+    presetSite = (saved ? saved.name : p.site).trim().toLowerCase();
+    lastSite = (saved ? saved.name : p.site).trim();
+    if (!saved) note = ` Site "${p.site}" is not in Manage sites, so grid reference and vice county were left blank.`;
+  }
+  set('date', presetDateString(p.date));   // calculated now, at the moment of use
+  document.getElementById('datePicker').value = '';
+  PRESET_BOXES.forEach(n => {
+    if (isValidForLock(n)) locked[n] = formControl(n).value;
+  });
+  applyLockUI();
+  const status = document.getElementById('addStatus');
+  status.textContent = `Preset "${p.name}" applied and its boxes are locked. Click a padlock to change one, or Unlock all.` + note;
+  status.className = 'status';
+  const taxon = formControl('taxon');
+  if (!taxon.readOnly) taxon.focus();
+}
+renderPresetBar();
+
+// ========== METHODS ==========
+const METHODS_KEY = NS + 'methods';
+let methods = loadJSON(METHODS_KEY, ['MV light trap', 'Actinic light trap', 'Sugar/wine rope', 'Pheromone lure', 'Daytime sighting']);
+
+function renderMethodOptions() {
+  const dl = document.getElementById('dl-method');
+  const names = new Set(methods);
+  allRecords.forEach(r => { if (r.method) names.add(r.method); });
+  dl.innerHTML = [...names].sort().map(v => `<option value="${escapeHtml(v)}">`).join('');
+}
+function renderMethodList() {
+  const ul = document.getElementById('methodList');
+  ul.innerHTML = methods.slice().sort().map(m =>
+    `<li><span>${escapeHtml(m)}</span><button type="button" data-method="${escapeHtml(m)}">Remove</button></li>`
+  ).join('') || '<li>No methods saved yet.</li>';
+  ul.querySelectorAll('button[data-method]').forEach(btn => {
+    btn.onclick = () => { methods = methods.filter(m => m !== btn.dataset.method); saveJSON(METHODS_KEY, methods); renderMethodList(); renderMethodOptions(); };
+  });
+}
+document.getElementById('btnManageMethods').onclick = () => { document.getElementById('panelMethods').style.display = 'block'; renderMethodList(); };
+document.getElementById('btnCloseMethods').onclick = () => { document.getElementById('panelMethods').style.display = 'none'; };
+document.getElementById('btnAddMethod').onclick = () => {
+  const m = document.getElementById('method-name').value.trim();
+  if (!m) return;
+  if (!methods.includes(m)) methods.push(m);
+  saveJSON(METHODS_KEY, methods);
+  document.getElementById('method-name').value = '';
+  renderMethodList();
+  renderMethodOptions();
+};
+renderMethodOptions();
+
+// ========== REFERENCES (managed the same way as methods) ==========
+const REFERENCES_KEY = NS + 'references';
+let references = loadJSON(REFERENCES_KEY, []);
+if (!Array.isArray(references)) references = [];
+
+function referenceNames() {
+  const names = new Set(references);
+  allRecords.forEach(r => { const v = String(r.reference ?? '').trim(); if (v) names.add(v); });
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
+function renderReferenceOptions() {
+  const names = referenceNames();
+  document.getElementById('dl-reference').innerHTML = names.map(v => `<option value="${escapeHtml(v)}">`).join('');
+  // the All Records filter: keep the current choice if it still exists; empty means every record is shown
+  const sel = document.getElementById('s-reference');
+  const current = sel.value;
+  sel.innerHTML = '<option value="">All references</option>' + names.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+  sel.value = names.includes(current) ? current : '';
+  if (sel.value !== current && document.getElementById('pageAll').classList.contains('active')) renderAllRecords();
+}
+function renderReferenceList() {
+  const ul = document.getElementById('referenceList');
+  ul.innerHTML = references.slice().sort((a, b) => a.localeCompare(b)).map(m =>
+    `<li><span>${escapeHtml(m)}</span><button type="button" data-reference="${escapeHtml(m)}">Remove</button></li>`
+  ).join('') || '<li>No references saved yet.</li>';
+  ul.querySelectorAll('button[data-reference]').forEach(btn => {
+    btn.onclick = () => { references = references.filter(m => m !== btn.dataset.reference); saveJSON(REFERENCES_KEY, references); renderReferenceList(); renderReferenceOptions(); };
+  });
+}
+document.getElementById('btnManageReferences').onclick = () => { document.getElementById('panelReferences').style.display = 'block'; renderReferenceList(); };
+document.getElementById('btnCloseReferences').onclick = () => { document.getElementById('panelReferences').style.display = 'none'; };
+function addReferenceFromBox() {
+  const box = document.getElementById('reference-name');
+  const m = box.value.trim();
+  if (!m) return;
+  if (!references.includes(m)) references.push(m);
+  saveJSON(REFERENCES_KEY, references);
+  box.value = '';
+  renderReferenceList();
+  renderReferenceOptions();
+}
+document.getElementById('btnAddReference').onclick = addReferenceFromBox;
+document.getElementById('reference-name').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); addReferenceFromBox(); } };
+renderReferenceOptions();
+
+// ========== TAXON LOOKUP + SUGGESTIONS (ABH checklist + licence-checked NBN Atlas, via the server) ==========
+const LOOKUP_FIELDS = ['taxon', 'common', 'code'];
+let lookupTimer = null, lookupSeq = 0, sourceSeq = 0, lastAutoSource = '', currentMatch = null;
+const autoFilled = {};     // what we last put in each box ourselves
+const isFree = n => !Object.prototype.hasOwnProperty.call(locked, n);
+const matchValue = (m, f) => (f === 'taxon' ? m.taxon : f === 'common' ? m.vernacular : m.code) || '';
+
+async function nbnSearch(q) {
+  if (!q || q.length < 2) return [];
+  try {
+    const res = await authFetch('/api/species-search?q=' + encodeURIComponent(q) + '&group=' + encodeURIComponent(formControl('record_group').value || 'Moths'));
+    if (!res.ok) return [];
+    return await res.json();
+  } catch { return []; }
+}
+
+// Source box: only overwritten while it is empty or still holds the text we filled in
+function setSource(text) {
+  const c = formControl('source');
+  if (!c.value || c.value === lastAutoSource) { c.value = text || ''; lastAutoSource = text || ''; }
+}
+async function fetchSourceFor(m) {
+  const mine = ++sourceSeq;
+  if (m.source) { setSource(m.source); return; }
+  setSource('');
+  if (!m.taxon) return;
+  try {
+    const r = await authFetch('/api/taxon-source?taxon=' + encodeURIComponent(m.taxon));
+    if (!r.ok) return;
+    const j = await r.json();
+    if (mine === sourceSeq && j.source) setSource(j.source);
+  } catch {}
+}
+
+// A box we fill in ourselves is replaced when the match changes. It is left alone if you typed your own text in it,
+// unless that text is still the value of the previous match.
+function setDerived(name, value) {
+  if (!isFree(name)) return;
+  const c = formControl(name);
+  const prevMatch = currentMatch ? matchValue(currentMatch, name) : null;
+  if (!c.value || c.value === autoFilled[name] || (prevMatch && c.value === prevMatch)) {
+    c.value = value || '';
+    autoFilled[name] = value || '';
+  }
+}
+function applyMatch(m, driver) {
+  LOOKUP_FIELDS.forEach(f => { if (f !== driver) setDerived(f, matchValue(m, f)); });
+  currentMatch = m;
+  fetchSourceFor(m);
+  refreshSpeciesLinks();
+}
+// The name you are typing no longer matches anything, so empty the boxes we filled in
+function clearDerived(driver) {
+  LOOKUP_FIELDS.forEach(f => {
+    if (f === driver || !isFree(f)) return;
+    const c = formControl(f);
+    if (c.value && c.value === autoFilled[f]) { c.value = ''; autoFilled[f] = ''; }
+  });
+  sourceSeq++;
+  setSource('');
+  refreshSpeciesLinks();
+}
+function resetAutofillState() {
+  clearTimeout(lookupTimer);
+  lookupSeq++; sourceSeq++;
+  Object.keys(autoFilled).forEach(k => delete autoFilled[k]);
+  lastAutoSource = '';
+  currentMatch = null;
+}
+
+// ----- suggestion dropdown (arrow keys + Enter) -----
+const sg = { items: [], active: 0, driver: null };
+const sgEl = document.getElementById('suggestList');
+function closeSuggest() { sgEl.hidden = true; sg.items = []; sg.driver = null; }
+function renderSuggest() {
+  sgEl.innerHTML = sg.items.map((r, i) =>
+    `<div class="sg-item${i === sg.active ? ' active' : ''}" role="option" data-i="${i}"><span class="sg-latin">${escapeHtml(r.taxon)}</span>` +
+    (r.vernacular ? `<span class="sg-common">${escapeHtml(r.vernacular)}</span>` : '') +
+    (r.code ? `<span class="sg-code">${escapeHtml(r.code)}</span>` : '') + '</div>').join('');
+  const act = sgEl.querySelector('.active');
+  if (act) act.scrollIntoView({ block: 'nearest' });
+}
+function showSuggest(results, which) {
+  sg.items = results.slice(0, 12); sg.active = 0; sg.driver = which;
+  if (!sg.items.length) { closeSuggest(); return; }
+  const f = addForm.getBoundingClientRect(), r = formControl(which).getBoundingClientRect();
+  const w = Math.min(Math.max(r.width, 380), f.width);
+  let left = r.left - f.left;
+  if (left + w > f.width) left = f.width - w;
+  sgEl.style.left = left + 'px'; sgEl.style.top = (r.bottom - f.top + 2) + 'px'; sgEl.style.width = w + 'px';
+  sgEl.hidden = false;
+  renderSuggest();
+}
+function chooseSuggest(i) {
+  const m = sg.items[i];
+  if (!m) return;
+  closeSuggest();
+  clearTimeout(lookupTimer); lookupSeq++;
+  LOOKUP_FIELDS.forEach(f => {
+    if (!isFree(f)) return;
+    const c = formControl(f);
+    c.value = matchValue(m, f);
+    autoFilled[f] = c.value;
+  });
+  currentMatch = m;
+  fetchSourceFor(m);
+  refreshSpeciesLinks();
+}
+sgEl.addEventListener('mousedown', (e) => {
+  e.preventDefault();                                   // keep focus in the box
+  const item = e.target.closest('.sg-item');
+  if (item) chooseSuggest(parseInt(item.dataset.i, 10));
+});
+
+// which = 'taxon' | 'common' | 'code' : the box the person is typing in
+function lookup(q, which) {
+  clearTimeout(lookupTimer);
+  const seq = ++lookupSeq;
+  if (q.length < 2) { closeSuggest(); clearDerived(which); return; }
+  lookupTimer = setTimeout(async () => {
+    const results = await nbnSearch(q);
+    if (seq !== lookupSeq) return;                       // a newer keystroke superseded this one
+    if (document.activeElement === formControl(which)) showSuggest(results, which); else closeSuggest();
+    const key = which === 'taxon' ? 'taxon' : which === 'common' ? 'vernacular' : 'code';
+    const lq = q.toLowerCase();
+    const exact = results.find(r => String(r[key] || '').toLowerCase() === lq);
+    if (exact) applyMatch(exact, which); else clearDerived(which);
+  }, 250);
+}
+LOOKUP_FIELDS.forEach(f => {
+  const ctl = formControl(f);
+  ctl.addEventListener('input', (e) => lookup(e.target.value.trim(), f));
+  ctl.addEventListener('keydown', (e) => {
+    if (sgEl.hidden || sg.driver !== f || !sg.items.length) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); sg.active = (sg.active + 1) % sg.items.length; renderSuggest(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sg.active = (sg.active - 1 + sg.items.length) % sg.items.length; renderSuggest(); }
+    else if (e.key === 'Enter') { e.preventDefault(); chooseSuggest(sg.active); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeSuggest(); }
+  });
+  ctl.addEventListener('blur', closeSuggest);
+});
+
+// ========== LINKS TO MORE INFORMATION (never saved with the record) ==========
+const enc = encodeURIComponent;
+const siteSearch = (domains, term) => 'https://www.google.com/search?q=' +
+  enc('(' + domains.map(d => 'site:' + d).join(' OR ') + ') "' + term + '"');
+// Each link goes straight to the page for the moth in the form, with no Google redirect page.
+//  - UKMoths and the NBN Atlas have predictable species addresses.
+//  - Suffolk Moths and Norfolk Moths address a species as /?bf=<B&F number x 10>; the number is looked up by the
+//    server (/api/bf-number) the first time you click.
+//  - iNaturalist needs a taxon id, which is looked up from its public API on click.
+// If a lookup fails, the link opens that site's own search/home page instead.
+const isBinomial = latin => /^[A-Za-z-]+ [a-z-]+$/.test(latin);
+const BF_SITES = { suffolk: 'https://www.suffolkmoths.co.uk/', norfolk: 'https://www.norfolkmoths.co.uk/' };
+const LINK_SITES = [
+  { name: 'UKMoths', note: 'Photos, identification and flight times',
+    url: (latin, term) => isBinomial(latin) ? `https://www.ukmoths.org.uk/species/${latin.toLowerCase().replace(/ /g, '-')}/` : siteSearch(['ukmoths.org.uk'], term) },
+  { name: 'Suffolk Moths', note: 'Suffolk status and distribution', resolve: 'suffolk', url: () => BF_SITES.suffolk },
+  { name: 'Norfolk Moths', note: 'Norfolk status and distribution', resolve: 'norfolk', url: () => BF_SITES.norfolk },
+  { name: 'NBN Atlas', note: 'UK distribution map and records',
+    url: (latin, term) => isBinomial(latin) ? 'https://species.nbnatlas.org/species/' + enc(latin) : 'https://species.nbnatlas.org/search?q=' + enc(term) },
+  { name: 'iNaturalist', note: 'Photos and observations', resolve: 'inat', url: (l, term) => 'https://www.inaturalist.org/taxa/search?q=' + enc(term) },
+  { name: 'Google Images', note: 'More photos', url: (l, term) => 'https://www.google.com/search?tbm=isch&q=' + enc(term + ' moth') }
+];
+const groupNoun = g => g === 'Plants' ? 'plant' : g === 'Other wildlife' ? 'species' : 'moth';
+function linkSitesFor(g) {
+  if (g !== 'Plants' && g !== 'Other wildlife') return LINK_SITES;
+  const keep = LINK_SITES.filter(l => l.name === 'NBN Atlas' || l.name === 'iNaturalist');
+  if (g === 'Plants') keep.push({ name: 'BSBI Plant Atlas', note: 'Distribution and identification help', url: (l, term) => siteSearch(['plantatlas.brc.ac.uk', 'bsbi.org'], term) });
+  keep.push({ name: 'Google Images', note: 'More photos', url: (l, term) => 'https://www.google.com/search?tbm=isch&q=' + enc(term + (g === 'Plants' ? ' plant' : '')) });
+  return keep;
+}
+const resolvedLinks = new Map();
+async function resolveSpeciesUrl(kind, latin) {
+  const key = kind + '|' + latin.toLowerCase();
+  if (resolvedLinks.has(key)) return resolvedLinks.get(key);
+  let url = null;
+  if (kind === 'inat') {
+    const r = await fetch('https://api.inaturalist.org/v1/taxa?rank=species&per_page=5&q=' + enc(latin));
+    if (r.ok) {
+      const j = await r.json();
+      const hit = (j.results || []).find(t => String(t.name || '').toLowerCase() === latin.toLowerCase());
+      if (hit) url = 'https://www.inaturalist.org/taxa/' + hit.id;
+    }
+  } else {
+    const r = await authFetch('/api/bf-number?taxon=' + enc(latin));
+    if (r.ok) { const j = await r.json(); if (j.bf) url = BF_SITES[kind] + '?bf=' + j.bf; }
+  }
+  if (url) resolvedLinks.set(key, url);
+  return url;
+}
+document.getElementById('linksList').addEventListener('click', async (e) => {
+  const a = e.target.closest('a[data-resolve]');
+  if (!a) return;
+  e.preventDefault();
+  const w = window.open('about:blank', '_blank');   // opened straight away so the browser doesn't block it
+  let url = null;
+  try { url = await resolveSpeciesUrl(a.dataset.resolve, a.dataset.latin); } catch { /* fall back below */ }
+  const target = url || a.href;
+  if (w) { try { w.opener = null; } catch {} w.location.href = target; }
+  else window.open(target, '_blank');
+});
+function refreshSpeciesLinks() {
+  const latin = formControl('taxon').value.trim(), common = formControl('common').value.trim();
+  const term = latin || common;
+  const list = document.getElementById('linksList'), sp = document.getElementById('linksSp'), note = document.getElementById('linksNote');
+  if (term.length < 3) {
+    sp.textContent = 'Type a ' + groupNoun(formControl('record_group').value) + ' name and links to learn more about it appear here.';
+    list.innerHTML = ''; note.textContent = '';
+    return;
+  }
+  sp.innerHTML = latin ? `<i>${escapeHtml(latin)}</i>${common ? ' \u00b7 ' + escapeHtml(common) : ''}` : escapeHtml(common);
+  list.innerHTML = linkSitesFor(formControl('record_group').value).map(l =>
+    `<li><a href="${escapeHtml(l.url(latin, term))}"${l.resolve && isBinomial(latin) ? ` data-resolve="${l.resolve}" data-latin="${escapeHtml(latin)}"` : ''} target="_blank" rel="noopener noreferrer"><span class="ln">${escapeHtml(l.name)}</span><span class="ld">${escapeHtml(l.note)}</span></a></li>`).join('');
+  note.textContent = 'Opens in a new tab, on this ' + groupNoun(formControl('record_group').value) + '\u2019s own page where the site has one. These links are not saved with the record.';
+}
+addForm.addEventListener('input', (e) => { if (e.target.name === 'taxon' || e.target.name === 'common') refreshSpeciesLinks(); });
+
+// ========== TAB THROUGH ADD RECORD, SKIPPING LOCKED FIELDS ==========
+function tabbableAddFields() {
+  return [...addForm.querySelectorAll('.form-grid input, .form-grid textarea, .form-grid select')]
+    .filter(el => !el.disabled && el.type !== 'hidden');
+}
+addForm.querySelectorAll('.form-grid input, .form-grid textarea, .form-grid select').forEach(el => {
+  el.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return;
+    const fields = tabbableAddFields();
+    const i = fields.indexOf(e.target);
+    if (i === -1) return;
+    let next = i;
+    do {
+      next += e.shiftKey ? -1 : 1;
+    } while (next >= 0 && next < fields.length && Object.prototype.hasOwnProperty.call(locked, fields[next].name));
+    if (next >= 0 && next < fields.length) {
+      e.preventDefault();
+      fields[next].focus();
+      if (fields[next].select) fields[next].select();
+    }
+    // otherwise let the browser do its default tab (e.g. off the form)
+  });
+});
+
+addForm.onsubmit = async (e) => {
+  e.preventDefault();
+  syncSiteLock();   // make sure a typed saved site has its own grid reference and vice county
+  const form = e.target;
+  const status = document.getElementById('addStatus');
+  status.textContent = '';
+  status.className = 'status';
+
+  const val = name => form.elements.namedItem(name).value.trim();
+  const missing = [['recorder', 'Recorder'], ['determiner', 'Determiner']].filter(([n]) => !val(n));
+  if (missing.length) {
+    status.textContent = missing.map(m => m[1]).join(' and ') + (missing.length > 1 ? ' are' : ' is') + ' required.' +
+      (missing.some(([n]) => Object.prototype.hasOwnProperty.call(locked, n)) ? ' A locked box cannot be edited: click its padlock to unlock it.' : '');
+    status.className = 'status error';
+    const first = formControl(missing[0][0]);
+    if (!first.readOnly) first.focus();
+    return;
+  }
+  await fillViceCountyFromGrid();   // a grid reference with no vice county gets one before saving
+  const record = {
+    code: val('code'),
+    taxon: val('taxon'),
+    common: val('common'),
+    location: val('location'),
+    grid_reference: val('grid_reference'),
+    vice_county: val('vice_county'),
+    quantity: parseQty(val('quantity')),
+    stage: val('stage') || 'Not recorded',
+    status: val('status') || 'Not recorded',
+    sex: val('sex') || 'Not Recorded',
+    date: parseDate(val('date')),
+    recorder: val('recorder'),
+    determiner: val('determiner'),
+    method: val('method'),
+    reference: val('reference'),
+    comment: val('comment'),
+    source: val('source'),
+    record_group: val('record_group') || 'Moths'
+  };
+
+  // a manually entered record that matches one you already have is held back until you confirm
+  if (allRecords.some(r => recordKey(r) === recordKey(record))) {
+    pendingRecord = record;
+    document.getElementById('dupWarn').hidden = false;
+    document.getElementById('dupDontSave').focus();
+    return;
+  }
+  await persistRecord(record);
+};
+
+let pendingRecord = null;
+function hideDupWarn() { pendingRecord = null; document.getElementById('dupWarn').hidden = true; }
+async function persistRecord(record) {
+  const status = document.getElementById('addStatus');
+  // Clear the form straight away so the next record can be typed while this one saves. If the save fails,
+  // every box you haven't touched since is put back.
+  const before = [...addForm.elements].filter(el => el.name).map(el => [el, el.value]);
+  clearUnlockedFields();   // locked boxes keep their value, everything else is cleared
+  const after = before.map(([el]) => [el, el.value]);
+  const firstFree = tabbableAddFields().find(el => isFree(el.name));
+  if (firstFree) firstFree.focus();
+  status.textContent = 'Saving...';
+  status.className = 'status';
+  try {
+    await saveRecords([record]);
+    status.textContent = 'Record saved.';
+    status.className = 'status success';
+    allRecords.push({ ...record });                 // so a duplicate is spotted straight away
+    loadAllRecords().catch(() => {});               // refresh the lists in the background
+  } catch (err) {
+    before.forEach(([el, v], k) => { if (el.value === after[k][1]) el.value = v; });
+    status.textContent = 'Could not save: ' + err.message;
+    status.className = 'status error';
+  }
+}
+document.getElementById('dupSave').onclick = async () => {
+  const rec = pendingRecord;
+  hideDupWarn();
+  if (rec) await persistRecord(rec);
+};
+document.getElementById('dupDontSave').onclick = () => {
+  hideDupWarn();
+  const status = document.getElementById('addStatus');
+  status.textContent = 'Record not saved.';
+  status.className = 'status';
+};
+// editing the form, or clearing it, withdraws the warning
+addForm.addEventListener('input', hideDupWarn);
+addForm.addEventListener('reset', hideDupWarn);
+
+// Quick date chips
+document.querySelectorAll('.chip[data-date]').forEach(chip => {
+  chip.onclick = () => {
+    const offset = parseInt(chip.dataset.date, 10);
+    const d = new Date();
+    d.setDate(d.getDate() + offset);
+    document.getElementById('f-date').value = `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`;
+  };
+});
+
+// Calendar picker link
+document.getElementById('calBtn').onclick = () => {
+  const picker = document.getElementById('datePicker');
+  try { picker.showPicker(); } catch { picker.click(); }
+};
+document.getElementById('datePicker').onchange = (e) => {
+  document.getElementById('f-date').value = e.target.value.split('-').reverse().join('/');
+};
+
+// ========== DOWNLOAD (same tab-separated layout as the file you import) ==========
+const EXPORT_COLUMNS = [
+  ['Code', 'code'], ['Taxon', 'taxon'], ['Vernacular', 'common'], ['Site', 'location'], ['Gridref', 'grid_reference'],
+  ['Vice County', 'vice_county'], ['Quantity', 'quantity'], ['Stage', 'stage'], ['Date', 'date'],
+  ['Recorder', 'recorder'], ['Determiner', 'determiner'], ['Method', 'method'], ['Comment', 'comment'], ['Sex', 'sex'],
+  ['Status', 'status'], ['Reference', 'reference'], ['Group', 'record_group']
+];
+const MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function exportDate(v) {
+  const p = parseDateParts(v);
+  return p && p.d && p.m && p.y ? `${pad2(p.d)} ${MON3[p.m - 1]} ${p.y}` : String(v ?? '').trim();   // 03 Mar 2025
+}
+function exportCell(key, r) {
+  if (key === 'date') return exportDate(r.date);
+  if (key === 'quantity') return String(qtyOf(r));
+  if (key === 'record_group') return r.record_group || 'Moths';
+  return String(r[key] ?? '').replace(/[\t\r\n]+/g, ' ').trim();
+}
+// Ask for a file name before any download. Resolves to the cleaned name (with extension) or null if cancelled.
+function askFileName(defaultBase, ext) {
+  return new Promise(resolve => {
+    const modal = document.getElementById('fileNameModal');
+    const input = document.getElementById('fileNameInput');
+    document.getElementById('fileNameExt').textContent = ext;
+    input.value = defaultBase;
+    modal.hidden = false;
+    input.focus(); input.select();
+    const finish = (val) => {
+      modal.hidden = true;
+      input.onkeydown = null;
+      document.getElementById('fileNameOk').onclick = null;
+      document.getElementById('fileNameCancel').onclick = null;
+      modal.onclick = null;
+      resolve(val);
+    };
+    const accept = () => {
+      let base = input.value.trim();
+      if (base.toLowerCase().endsWith(ext.toLowerCase())) base = base.slice(0, -ext.length);
+      base = base.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '').trim();
+      if (!base) base = defaultBase;
+      finish(base + ext);
+    };
+    document.getElementById('fileNameOk').onclick = accept;
+    document.getElementById('fileNameCancel').onclick = () => finish(null);
+    modal.onclick = (e) => { if (e.target === modal) finish(null); };
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); accept(); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(null); }
+    };
+  });
+}
+function saveBlobAs(blob, filename) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+// Where the browser supports it (Chrome, Edge, Opera) the standard "Save as" window opens so you can pick the folder
+// and file name. Other browsers (Firefox, Safari) cannot do this from a web page, so they use the name box below
+// and save to their normal downloads folder.
+const CAN_PICK_SAVE_LOCATION = typeof window.showSaveFilePicker === 'function';
+async function pickSaveHandle(suggestedName) {
+  try {
+    return await window.showSaveFilePicker({
+      suggestedName,
+      types: [{ description: 'Tab-separated text', accept: { 'text/plain': ['.txt'] } }]
+    });
+  } catch (err) {
+    if (err && err.name === 'AbortError') return null;   // you closed the window: nothing is saved
+    return undefined;                                    // not allowed here: fall back to a normal download
+  }
+}
+document.getElementById('fileNameHint').hidden = CAN_PICK_SAVE_LOCATION;
+
+async function downloadRows(rows, filtered, noteId) {   // rows: every record to save, in the order wanted (not just the rows on screen)
+  if (!rows.length) return;
+  const now = new Date();
+  const stamp = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  const defaultBase = `Mothmate_records${filtered && hasActiveFilters() ? '_filtered' : ''}_${stamp}`;
+  const note = document.getElementById(noteId || 'deleteStatus');
+  const buildBlob = () => {
+    const lines = [EXPORT_COLUMNS.map(c => c[0]).join('\t')];
+    rows.forEach(r => lines.push(EXPORT_COLUMNS.map(([, k]) => exportCell(k, r)).join('\t')));
+    return new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/plain;charset=utf-8' });
+  };
+
+  if (CAN_PICK_SAVE_LOCATION) {
+    // opened straight from the click, which the browser requires
+    const handle = await pickSaveHandle(defaultBase + '.txt');
+    if (handle === null) return;   // cancelled
+    if (handle) {
+      try {
+        const w = await handle.createWritable();
+        await w.write(buildBlob());
+        await w.close();
+        note.textContent = `Saved ${handle.name}.`;
+        note.className = 'status success';
+      } catch (err) {
+        note.textContent = 'Could not save the file: ' + (err && err.message ? err.message : err);
+        note.className = 'status error';
+      }
+      return;
+    }
+  }
+  const filename = await askFileName(defaultBase, '.txt');
+  if (!filename) return;   // cancelled
+  saveBlobAs(buildBlob(), filename);
+}
+document.getElementById('downloadFiltered').onclick = () => downloadRows(getFilteredRecords(), true);
+
+// ========== SEARCH & CLEAR ==========
+let _renderTimer = null;
+function debouncedRender() { clearTimeout(_renderTimer); _renderTimer = setTimeout(renderAllRecords, 200); }
+SEARCH_FIELDS.forEach(f => {
+  document.getElementById(f.input).oninput = debouncedRender;
+});
+
+document.getElementById('btnShowMore').onclick = () => { renderLimit += RENDER_STEP; renderAllRecords(); };
+document.getElementById('btnShowAll').onclick = () => {
+  showAllRecords = true;
+  renderAllRecords();
+};
+document.getElementById('btnShowLatest').onclick = () => {
+  showAllRecords = false;
+  renderAllRecords();
+  window.scrollTo({ top: 0 });
+};
+
+document.getElementById('exactNames').checked = exactNames;
+document.getElementById('exactNames').onchange = (e) => {
+  exactNames = e.target.checked;
+  saveJSON(NS + 'exactNames', exactNames);
+  renderAllRecords();
+};
+document.getElementById('clearSearch').onclick = () => {
+  SEARCH_FIELDS.forEach(f => {
+    document.getElementById(f.input).value = '';
+  });
+  renderAllRecords();
+};
+
+// Select all / deselect all
+document.getElementById('selectAll').onchange = document.getElementById('selectAllHead').onchange = (e) => {
+  const checked = e.target.checked;
+  const filtered = getFilteredRecords();   // every record matching the current filters (all records if none), shown or not
+  if (checked) {
+    filtered.forEach(r => selectedRecords.add(String(r.id)));
+  } else {
+    filtered.forEach(r => selectedRecords.delete(String(r.id)));
+  }
+  renderAllRecords();
+};
+
+// Delete selected
+document.getElementById('deleteSelected').onclick = async (e) => {
+  const btn = e.currentTarget;
+  if (btn.disabled) return;
+  if (!confirm(`Delete ${selectedRecords.size} record(s)? You will be able to undo this for a few seconds.`)) return;
+  const status = document.getElementById('deleteStatus');
+  status.textContent = 'Deleting...';
+  status.className = 'status';
+  btn.disabled = true;
+  const removed = allRecords.filter(r => selectedRecords.has(String(r.id)));   // kept so Undo can put them back
+
+  try {
+    await deleteRecords(selectedRecords);
+    selectedRecords.clear();
+    status.textContent = 'Deleted.';
+    status.className = 'status success';
+    offerUndo(removed);
+    await loadAllRecords();
+  } catch (err) {
+    status.textContent = 'Delete failed: ' + err.message;
+    status.className = 'status error';
+    toast('Delete failed: ' + err.message, { type: 'error' });
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+// Confirm single delete
+document.getElementById('confirmCancel').onclick = () => {
+  document.getElementById('confirmModal').hidden = true;
+  pendingDeleteId = null;
+};
+document.getElementById('confirmOk').onclick = async () => {
+  document.getElementById('confirmModal').hidden = true;
+  if (!pendingDeleteId) return;
+  const id = pendingDeleteId;
+  pendingDeleteId = null;                        // a second click on Delete does nothing
+  const removed = allRecords.filter(r => String(r.id) === String(id));
+
+  try {
+    await deleteRecord(id);
+    selectedRecords.delete(id);
+    offerUndo(removed);
+    await loadAllRecords();
+  } catch (err) {
+    toast('Delete failed: ' + err.message, { type: 'error' });
+  }
+};
+
+// ========== IMPORT FILE PARSING ==========
+// Quote-aware parser, so a site like "Back garden, Ware" stays in one column
+function parseDelimited(text, sep) {
+  const rows = [];
+  let row = [], field = '', inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; }
+        else inQuotes = false;
+      } else field += c;
+    } else if (c === '"' && field === '') {
+      inQuotes = true;
+    } else if (c === sep) {
+      row.push(field); field = '';
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(field); field = '';
+      rows.push(row); row = [];
+    } else field += c;
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim() !== ''));
+}
+
+// Default column order of a MapMate export; if the file has a header row the columns are found by name instead
+const IMPORT_COLUMNS = [
+  { key: 'code',           names: ['code', 'species code', 'taxon code'] },
+  { key: 'taxon',          names: ['taxon', 'species', 'scientific name', 'latin name', 'latin', 'scientificname'] },
+  { key: 'common',         names: ['vernacular', 'vernacular name', 'common name', 'common', 'english name'] },
+  { key: 'location',       names: ['site', 'site name', 'location', 'locality', 'sitename'] },
+  { key: 'grid_reference', names: ['gridref', 'grid ref', 'grid reference', 'grid', 'os grid ref', 'osgr', 'gridreference'] },
+  { key: 'vice_county',    names: ['vice county', 'vice-county', 'vc', 'vicecounty'] },
+  { key: 'quantity',       names: ['quantity', 'qty', 'count', 'number', 'abundance', 'no', 'no.'] },
+  { key: 'stage',          names: ['stage', 'life stage', 'lifestage'] },
+  { key: 'date',           names: ['date', 'observation date', 'recorded date', 'date recorded', 'record date'] },
+  { key: 'recorder',       names: ['recorder', 'observer', 'recorded by'] },
+  { key: 'determiner',     names: ['determiner', 'determined by', 'identified by'] },
+  { key: 'method',         names: ['method', 'sampling method', 'trap'] },
+  { key: 'comment',        names: ['comment', 'comments', 'notes', 'note', 'remarks'] },
+  { key: 'sex',            names: ['sex', 'gender'] },
+  { key: 'status',         names: ['status', 'record status', 'breeding status'] },
+  { key: 'reference',      names: ['reference', 'references', 'ref', 'source reference'] },
+  { key: 'record_group',   names: ['group', 'record group', 'taxon group', 'recording group'] }
+];
+
+// ---- readers: every format ends up as rows of cells, which recordsFromRows() turns into records ----
+function rowsFromJson(text) {
+  const t = text.trim();
+  if (!t || (t[0] !== '[' && t[0] !== '{')) return null;
+  let data;
+  try { data = JSON.parse(t); } catch { return null; }
+  if (!Array.isArray(data) && data && typeof data === 'object') {
+    data = data.records || data.data || data.rows || Object.values(data).find(Array.isArray);
+  }
+  if (!Array.isArray(data) || !data.length) return null;
+  if (Array.isArray(data[0])) return data;
+  if (typeof data[0] !== 'object' || data[0] === null) return null;
+  const keys = [];
+  data.slice(0, 200).forEach(o => Object.keys(o || {}).forEach(k => { if (!keys.includes(k)) keys.push(k); }));
+  return [keys, ...data.map(o => keys.map(k => (o && o[k] != null) ? o[k] : ''))];
+}
+
+function rowsFromDelimitedText(text) {
+  text = text.replace(/^\uFEFF/, '');
+  const eol = text.search(/[\r\n]/);
+  const firstLine = eol === -1 ? text : text.slice(0, eol);
+  const count = ch => firstLine.split(ch).length - 1;
+  let sep = ',';
+  if (count('\t') > 0) sep = '\t';
+  else if (count(';') > count(',')) sep = ';';
+  else if (count('|') > count(',')) sep = '|';
+  return parseDelimited(text, sep);
+}
+
+// bytes -> text: handles UTF-16 (Excel "Unicode text"), UTF-8 and older Windows-1252 files
+function decodeBytes(buf) {
+  const b = new Uint8Array(buf);
+  if (b.length >= 2 && b[0] === 0xFF && b[1] === 0xFE) return new TextDecoder('utf-16le').decode(b);
+  if (b.length >= 2 && b[0] === 0xFE && b[1] === 0xFF) return new TextDecoder('utf-16be').decode(b);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); }
+  catch { return new TextDecoder('windows-1252').decode(b); }
+}
+
+// Excel reading uses the SheetJS library, loaded only when a spreadsheet is chosen
+let xlsxPromise = null;
+function loadXlsx() {
+  if (window.XLSX) return Promise.resolve(window.XLSX);
+  if (!xlsxPromise) {
+    xlsxPromise = new Promise((resolve, reject) => {
+      const sc = document.createElement('script');
+      sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+      sc.onload = () => window.XLSX ? resolve(window.XLSX) : reject(new Error('Spreadsheet reader did not start'));
+      sc.onerror = () => { xlsxPromise = null; reject(new Error('Could not load the spreadsheet reader. Check your internet connection and try again, or save the sheet as CSV.')); };
+      document.head.appendChild(sc);
+    });
+  }
+  return xlsxPromise;
+}
+
+// Spreadsheet date cells are day numbers (days since 30 Dec 1899); show them as dd/mm/yyyy
+function excelSerialToDate(n) {
+  const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(n) * 86400000);
+  return `${pad2(d.getUTCDate())}/${pad2(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}`;
+}
+
+// Turns rows of cells into records. Uses the header row to find columns by name when there is one.
+function recordsFromRows(rows) {
+  rows = rows.filter(r => Array.isArray(r) && r.some(x => String(x ?? '').trim() !== ''));
+  if (rows.length === 0) return [];
+
+  const header = rows[0].map(h => String(h ?? '').trim().toLowerCase());
+  const byName = {};
+  let matched = 0;
+  IMPORT_COLUMNS.forEach(c => {
+    const i = header.findIndex(h => c.names.includes(h));
+    if (i >= 0) { byName[c.key] = i; matched++; }
+  });
+
+  let idx, dataRows;
+  if (matched >= 3 && (byName.taxon !== undefined || byName.common !== undefined)) {
+    idx = byName;
+    dataRows = rows.slice(1);
+  } else {
+    idx = {};
+    IMPORT_COLUMNS.forEach((c, i) => { idx[c.key] = i; });
+    dataRows = rows;
+  }
+
+  const records = [];
+  for (const row of dataRows) {
+    const get = key => {
+      const v = idx[key] === undefined ? '' : row[idx[key]];
+      if (v === null || v === undefined) return '';
+      if (typeof v === 'number') return (key === 'date' && v > 20000 && v < 80000) ? excelSerialToDate(v) : String(v);
+      if (v instanceof Date) return `${pad2(v.getDate())}/${pad2(v.getMonth() + 1)}/${v.getFullYear()}`;
+      return String(v).trim();
+    };
+    if (!get('taxon') && !get('common')) continue;
+    records.push({
+      code: get('code'),
+      taxon: get('taxon'),
+      common: get('common'),
+      location: get('location'),
+      grid_reference: get('grid_reference'),
+      vice_county: get('vice_county'),
+      quantity: parseQty(get('quantity')),
+      stage: get('stage') || 'Adult',
+      status: get('status') || 'Not recorded',
+      reference: get('reference'),
+      date: parseDate(get('date')),
+      recorder: get('recorder'),
+      determiner: get('determiner'),
+      method: get('method'),
+      comment: get('comment'),
+      sex: get('sex'),
+      record_group: (g => /plant|flora|botan/i.test(g) ? 'Plants' : /other|wildlife|bird|mammal|insect|fung/i.test(g) ? 'Other wildlife' : 'Moths')(get('record_group'))
+    });
+  }
+  return records;
+}
+
+// Text files: JSON, or tab / comma / semicolon / pipe separated
+function parseFileContent(text) {
+  const jsonRows = rowsFromJson(text);
+  return recordsFromRows(jsonRows || rowsFromDelimitedText(text));
+}
+
+// Spreadsheets (.xlsx .xlsm .xlsb .xls .ods): the first sheet that contains records is used
+async function parseWorkbook(buf) {
+  const XLSX = await loadXlsx();
+  const wb = XLSX.read(buf, { type: 'array' });
+  for (const name of wb.SheetNames) {
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '', blankrows: false });
+    const recs = recordsFromRows(rows);
+    if (recs.length) return { records: recs, sheet: wb.SheetNames.length > 1 ? name : '' };
+  }
+  return { records: [], sheet: '' };
+}
+
+// What makes two records "the same record". NOTE: the Code column is NOT used — in a MapMate export it
+// is the species code, so every record of a species shares it.
+function recordKey(r) {
+  const clean = v => String(v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return [
+    parseDate(r.date),
+    r.taxon || r.common,
+    r.location,
+    String(r.grid_reference ?? '').replace(/\s+/g, ''),
+    qtyOf(r),
+    r.stage,
+    r.recorder,
+    r.method,
+    /^(not recorded)?$/i.test(String(r.sex ?? '').trim()) ? '' : r.sex
+  ].map(clean).join('|');
+}
+
+// Splits file rows into ones to add and ones already in the library. It counts matches, so if you
+// have 2 identical rows in your library and the file has 3, one is added.
+function splitNewAndExisting(records) {
+  const counts = new Map();
+  allRecords.forEach(r => {
+    const k = recordKey(r);
+    counts.set(k, (counts.get(k) || 0) + 1);
+  });
+  const fresh = [], existing = [];
+  records.forEach(r => {
+    const k = recordKey(r);
+    const n = counts.get(k) || 0;
+    if (n > 0) { counts.set(k, n - 1); existing.push(r); }
+    else fresh.push(r);
+  });
+  return { fresh, existing };
+}
+
+// File input / dropzone handling
+const SPREADSHEET_EXT = /\.(xlsx|xlsm|xlsb|xls|ods|fods)$/i;
+function isSpreadsheetBytes(buf) {
+  const b = new Uint8Array(buf.slice(0, 4));
+  const zip = b[0] === 0x50 && b[1] === 0x4B && b[2] === 0x03 && b[3] === 0x04;          // xlsx / xlsm / ods
+  const ole = b[0] === 0xD0 && b[1] === 0xCF && b[2] === 0x11 && b[3] === 0xE0;           // old .xls
+  return zip || ole;
+}
+
+async function handleFile(file) {
+  const status = document.getElementById('importStatus');
+  status.textContent = `Reading ${file.name}...`;
+  status.className = 'status';
+  document.getElementById('importPreview').hidden = true;
+  try {
+    const buf = await file.arrayBuffer();
+    let records, sheetNote = '';
+    if (SPREADSHEET_EXT.test(file.name) || isSpreadsheetBytes(buf)) {
+      const out = await parseWorkbook(buf);
+      records = out.records;
+      if (out.sheet) sheetNote = ` (sheet "${out.sheet}")`;
+    } else {
+      records = parseFileContent(decodeBytes(buf));
+    }
+    previewRecords = records;
+
+    if (previewRecords.length === 0) {
+      status.textContent = 'No records found in file. Check that it has a Taxon or Vernacular name column.';
+      status.className = 'status error';
+      return;
+    }
+    status.textContent = '';
+
+    const { existing } = splitNewAndExisting(previewRecords);
+
+    document.getElementById('previewSummary').textContent =
+      `${file.name}${sheetNote}: ${previewRecords.length} record(s) found (${existing.length} already in your library will be skipped)`;
+
+    const previewRows = previewRecords.slice(0, 5).map(r => `
+      <tr>
+        <td>${escapeHtml(r.date)}</td>
+        <td>${escapeHtml(r.taxon || r.common)}</td>
+        <td>${escapeHtml(r.location)}</td>
+        <td>${r.quantity}</td>
+        <td>${escapeHtml(r.stage)}</td>
+        <td>${escapeHtml(r.recorder)}</td>
+      </tr>
+    `).join('');
+
+    document.getElementById('previewBody').innerHTML = previewRows;
+    document.getElementById('previewMore').textContent =
+      previewRecords.length > 5 ? `...and ${previewRecords.length - 5} more` : '';
+
+    document.getElementById('importPreview').hidden = false;
+  } catch (err) {
+    previewRecords = [];
+    status.textContent = 'Could not read that file: ' + err.message;
+    status.className = 'status error';
+  }
+}
+
+document.getElementById('fileInput').onchange = (e) => {
+  if (e.target.files[0]) handleFile(e.target.files[0]);
+  e.target.value = '';   // so choosing the same file again still triggers a fresh read
+};
+
+const dropZone = document.getElementById('dropZone');
+dropZone.ondragover = (e) => {
+  e.preventDefault();
+  dropZone.classList.add('dragover');
+};
+dropZone.ondragleave = () => dropZone.classList.remove('dragover');
+dropZone.ondragend = () => dropZone.classList.remove('dragover');
+dropZone.ondrop = (e) => {
+  e.preventDefault();
+  dropZone.classList.remove('dragover');
+  if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+};
+
+// Cancel import
+document.getElementById('cancelImport').onclick = () => {
+  document.getElementById('importPreview').hidden = true;
+  document.getElementById('fileInput').value = '';
+  previewRecords = [];
+  document.getElementById('import-reference').value = '';
+  document.getElementById('importStatus').textContent = '';
+};
+
+// Do import
+document.getElementById('doImport').onclick = async () => {
+  const status = document.getElementById('importStatus');
+  const btn = document.getElementById('doImport');
+  if (previewRecords.length === 0) return;
+
+  status.textContent = 'Saving...';
+  status.className = 'status';
+  btn.disabled = true;
+
+  try {
+    await fetchRecordsQuiet();   // work from what is really in the database right now
+
+    const { fresh, existing } = splitNewAndExisting(previewRecords);
+
+    if (fresh.length === 0) {
+      status.textContent = `No new records to add. All ${existing.length} already in your library.`;
+      status.className = 'status success';
+      return;
+    }
+
+    // a reference typed above goes on every new record that doesn't already have one, and is remembered in Manage references
+    const importRef = document.getElementById('import-reference').value.trim();
+    if (importRef) {
+      fresh.forEach(r => { if (!String(r.reference ?? '').trim()) r.reference = importRef; });
+      if (!references.includes(importRef)) { references.push(importRef); saveJSON(REFERENCES_KEY, references); }
+    }
+
+    // Send in chunks so a big file doesn't become one enormous request
+    const CHUNK = 25000;
+    const result = { saved: 0, skipped: 0 };
+    for (let i = 0; i < fresh.length; i += CHUNK) {
+      status.textContent = `Saving... ${Math.min(i, fresh.length).toLocaleString()} of ${fresh.length.toLocaleString()}`;
+      const part = await saveRecords(fresh.slice(i, i + CHUNK));
+      result.saved += part.saved || 0;
+      result.skipped += part.skipped || 0;
+    }
+    const skipped = existing.length + (result.skipped || 0);
+    status.textContent = `${result.saved} record(s) saved` + (skipped ? `, ${skipped} skipped (already in your library).` : '.');
+    status.className = 'status success';
+
+    document.getElementById('importPreview').hidden = true;
+    document.getElementById('fileInput').value = '';
+    document.getElementById('import-reference').value = '';
+    previewRecords = [];
+
+    await loadAllRecords();
+  } catch (err) {
+    status.textContent = 'Could not save: ' + err.message;
+    status.className = 'status error';
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+// ========== INITIAL LOAD ==========
+refreshSpeciesLinks();
+function initialLoad() {
+  const allBody = document.getElementById('allList');
+  allBody.setAttribute('aria-busy', 'true');
+  recordsLoading = true; recordsLoadFailed = false;
+  renderAllRecords();
+  loadAllRecords()
+    .then(() => { recordsLoading = false; renderAllRecords(); })
+    .catch(err => {
+      console.error('Failed to load records:', err);
+      recordsLoading = false; recordsLoadFailed = true;
+      renderAllRecords();
+    })
+    .finally(() => { recordsLoading = false; allBody.removeAttribute('aria-busy'); });
+}
+if (auth) initialLoad();
+
+// ========== SHARED AUTOCOMPLETE AND SELECT DROPDOWNS ==========
+(function setupComboMenus() {
+  const menu = document.createElement('div');
+  menu.id = 'combo-menu'; menu.className = 'combo-menu'; menu.hidden = true; menu.setAttribute('role', 'listbox');
+  document.body.appendChild(menu);
+  let owner = null, shown = [], active = -1;
+  const optionsOf = input => { const dl = document.getElementById(input.dataset.list); return dl ? [...dl.options].map(o => o.value).filter(Boolean) : []; };
+  function close() {
+    if (owner) { owner.setAttribute('aria-expanded', 'false'); owner.removeAttribute('aria-activedescendant'); }
+    menu.hidden = true; owner = null; shown = []; active = -1;
+  }
+  function position(element) {
+    const r = element.getBoundingClientRect();
+    menu.style.left = r.left + 'px'; menu.style.top = r.bottom + 'px'; menu.style.width = r.width + 'px';
+    menu.style.maxHeight = Math.max(120, Math.min(320, window.innerHeight - r.bottom - 10)) + 'px';
+  }
+  function paint() {
+    menu.innerHTML = shown.map((item, i) => `<div id="combo-option-${i}" role="option" aria-selected="${i === active}"${item.disabled ? ' aria-disabled="true"' : ''} data-i="${i}" class="${[i === active ? 'active' : '', item.disabled ? 'disabled' : ''].filter(Boolean).join(' ')}">${escapeHtml(item.label)}</div>`).join('');
+    const el = menu.children[active];
+    if (owner) {
+      if (el) { owner.setAttribute('aria-activedescendant', el.id); el.scrollIntoView({ block: 'nearest' }); }
+      else owner.removeAttribute('aria-activedescendant');
+    }
+  }
+  function show(element, items, selected = -1) {
+    if (!items.some(item => !item.disabled)) return close();
+    if (owner && owner !== element) close();
+    owner = element; shown = items; active = selected;
+    element.setAttribute('aria-controls', menu.id);
+    element.setAttribute('aria-expanded', 'true');
+    position(element); menu.hidden = false; paint();
+  }
+  function openInput(input, all) {
+    if (input.readOnly || input.disabled) return close();
+    const q = all ? '' : input.value.trim().toLowerCase();
+    const opts = optionsOf(input);
+    const matches = (q ? opts.filter(v => v.toLowerCase().includes(q)) : opts).slice(0, 300);
+    if (!matches.length || (q && matches.length === 1 && matches[0].toLowerCase() === q)) return close();
+    show(input, matches.map(value => ({ value, label: value, disabled: false })));
+  }
+  function openSelect(select, highlightCurrent = false) {
+    if (select.disabled) return close();
+    const options = [...select.options].map((option, index) => ({
+      value: option.value,
+      label: option.textContent.trim(),
+      index,
+      disabled: option.disabled || Boolean(option.parentElement.disabled)
+    }));
+    if (!options.length) return close();
+    let selected = options.findIndex(item => item.index === select.selectedIndex && !item.disabled);
+    if (selected < 0) selected = options.findIndex(item => !item.disabled);
+    show(select, options, highlightCurrent ? selected : -1);
+  }
+  function move(direction) {
+    let i = active;
+    do {
+      i = i < 0 ? (direction > 0 ? 0 : shown.length - 1) : i + direction;
+      if (i < 0 || i >= shown.length) return;
+    } while (shown[i].disabled);
+    active = i; paint();
+  }
+  function choose(item) {
+    const element = owner;
+    if (!element || !item || item.disabled) return;
+    if (element.tagName === 'SELECT') {
+      const changed = element.selectedIndex !== item.index;
+      element.selectedIndex = item.index;
+      if (changed) {
+        element.dispatchEvent(new Event('input', { bubbles: true }));
+        element.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    } else {
+      element.value = item.value;
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    close();
+  }
+  function onKeydown(element, e, isSelect) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const direction = e.key === 'ArrowDown' ? 1 : -1;
+      if (menu.hidden || owner !== element) {
+        if (isSelect) openSelect(element, true);
+        else openInput(element, true);
+        if (menu.hidden) return;
+      }
+      e.preventDefault(); move(direction);
+    } else if (isSelect && (e.key === 'Home' || e.key === 'End')) {
+      if (menu.hidden || owner !== element) openSelect(element);
+      if (menu.hidden) return;
+      e.preventDefault();
+      active = e.key === 'Home'
+        ? shown.findIndex(item => !item.disabled)
+        : shown.map(item => !item.disabled).lastIndexOf(true);
+      paint();
+    } else if (isSelect && (e.key === ' ' || e.key === 'Enter') && (menu.hidden || owner !== element)) {
+      e.preventDefault(); openSelect(element, true);
+    } else if ((e.key === 'Enter' || (isSelect && e.key === ' ')) && !menu.hidden && owner === element && active >= 0) {
+      e.preventDefault(); choose(shown[active]);
+    } else if (e.key === 'Escape' && !menu.hidden && owner === element) {
+      e.preventDefault(); close();
+    }
+  }
+  document.querySelectorAll('input[data-list]').forEach(input => {
+    input.addEventListener('input', () => openInput(input, false));
+    input.addEventListener('click', () => { if (owner === input && !menu.hidden) close(); else openInput(input, true); });
+    input.addEventListener('blur', close);
+    input.addEventListener('keydown', e => onKeydown(input, e, false));
+  });
+  document.querySelectorAll('select').forEach(select => {
+    select.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || select.disabled) return;
+      e.preventDefault();
+      select.focus({ preventScroll: true });
+      if (owner === select && !menu.hidden) close(); else openSelect(select);
+    });
+    select.addEventListener('click', e => e.preventDefault());
+    select.addEventListener('blur', close);
+    select.addEventListener('keydown', e => onKeydown(select, e, true));
+  });
+  menu.addEventListener('mousedown', e => e.preventDefault());   // keep focus in the box
+  menu.addEventListener('click', e => { const d = e.target.closest('[data-i]'); if (d && menu.contains(d)) choose(shown[+d.dataset.i]); });
+  window.addEventListener('scroll', e => {
+    if (!owner || menu.contains(e.target)) return;
+    const r = owner.getBoundingClientRect();
+    if (r.bottom <= 0 || r.top >= window.innerHeight) close();
+    else position(owner);
+  }, true);
+  window.addEventListener('resize', close);
+})();
+
+
+// ========== SETTINGS ==========
+const PREFS_KEY = NS + 'prefs';
+const prefs = Object.assign({ group: 'Moths', recorder: '', determiner: '', method: '', density: 'comfortable', size: 'normal', idle: '480' }, loadJSON(PREFS_KEY, {}));
+const savePrefs = () => saveJSON(PREFS_KEY, prefs);
+const $s = id => document.getElementById(id);
+function flash(el, text, isErr) { el.textContent = text || ''; el.className = 'status' + (text ? (isErr ? ' error' : ' success') : ''); }
+
+// ----- the Moths / Plants / Other wildlife switch on Add Record -----
+const stageSel = formControl('stage'), STAGE_MOTH_HTML = stageSel.innerHTML;
+const STAGE_PLANT_HTML = ['Not recorded', 'Seedling', 'Vegetative', 'Flowering', 'Fruiting', 'Seeding', 'Dormant', 'Dead']
+  .map((v, i) => `<option value="${v}"${i === 0 ? ' selected' : ''}>${v}</option>`).join('');
+const GROUP_TEXT = {
+  'Moths': { taxon: 'e.g. Noctua pronuba', common: 'e.g. Large Yellow Underwing', qty: 'Quantity' },
+  'Plants': { taxon: 'e.g. Digitalis purpurea', common: 'e.g. Foxglove', qty: 'Count' },
+  'Other wildlife': { taxon: 'e.g. Vulpes vulpes', common: 'e.g. Red Fox', qty: 'Count' }
+};
+function setGroup(g) {
+  if (!GROUP_TEXT[g]) g = 'Moths';
+  const prev = formControl('record_group').value;
+  formControl('record_group').value = g;
+  document.querySelectorAll('.group-row .seg').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.group === g)));
+  const t = GROUP_TEXT[g];
+  formControl('taxon').placeholder = t.taxon; formControl('common').placeholder = t.common;
+  document.querySelector('label[for="f-qty"]').textContent = t.qty;
+  const sexField = formControl('sex').closest('.field');
+  sexField.hidden = g === 'Plants';
+  if (g === 'Plants' && isFree('sex')) formControl('sex').value = 'Not Recorded';
+  if (g === 'Moths' && !formControl('sex').value && isFree('sex')) formControl('sex').value = 'Not Recorded';
+  const wantPlants = g === 'Plants', havePlants = stageSel.dataset.kind === 'plants';
+  if (wantPlants !== havePlants && isFree('stage')) {
+    stageSel.innerHTML = wantPlants ? STAGE_PLANT_HTML : STAGE_MOTH_HTML;
+    stageSel.dataset.kind = wantPlants ? 'plants' : 'moths';
+    stageSel.selectedIndex = Math.max(0, [...stageSel.options].findIndex(o => o.defaultSelected));
+  }
+  if (g !== 'Moths' && isFree('method') && formControl('method').value === 'MV light trap') formControl('method').value = '';
+  if (prev !== g) { resetAutofillState(); closeSuggest(); }
+  refreshSpeciesLinks();
+}
+document.querySelectorAll('.group-row .seg').forEach(b => { b.onclick = () => setGroup(b.dataset.group); });
+
+// ----- defaults filled into every new record -----
+function applyDefaults() {
+  ['recorder', 'determiner', 'method'].forEach(n => {
+    const c = formControl(n);
+    if (prefs[n] && c && isFree(n) && !c.value) c.value = prefs[n];
+  });
+}
+
+// ----- display options -----
+function applyDisplay() {
+  document.body.classList.toggle('compact', prefs.density === 'compact');
+  document.body.style.zoom = prefs.size === 'xlarge' ? '1.25' : prefs.size === 'large' ? '1.1' : '';
+}
+
+// ----- sign out automatically after a period of no activity -----
+let idleTimer = null, idleArmedAt = 0;
+function armIdle(force) {
+  const mins = parseInt(prefs.idle, 10);
+  clearTimeout(idleTimer);
+  if (!mins || !auth) return;
+  idleArmedAt = Date.now();
+  idleTimer = setTimeout(async () => {
+    try { await authFetch('/api/auth/signout', { method: 'POST' }); } catch {}
+    clearAuth(); location.reload();
+  }, mins * 60000);
+}
+['click', 'keydown', 'touchstart', 'scroll'].forEach(ev => window.addEventListener(ev, () => { if (Date.now() - idleArmedAt > 5000) armIdle(true); }, { passive: true }));
+
+// ----- wire up the Settings page -----
+(function setupSettings() {
+  if (!auth) return;
+  $s('setUser').textContent = auth.user.username ? auth.user.username + (auth.user.email ? ' (' + auth.user.email + ')' : '') : (auth.user.email || '');
+  $s('pf-group').value = prefs.group; $s('pf-recorder').value = prefs.recorder; $s('pf-determiner').value = prefs.determiner; $s('pf-method').value = prefs.method;
+  $s('pf-density').value = prefs.density; $s('pf-size').value = prefs.size; $s('pf-idle').value = prefs.idle;
+  applyDisplay(); armIdle(true);
+  setGroup(prefs.group);
+  applyDefaults();
+
+  $s('pfSave').onclick = () => {
+    prefs.group = $s('pf-group').value;
+    ['recorder', 'determiner', 'method'].forEach(n => { prefs[n] = $s('pf-' + n).value.trim().slice(0, 300); });
+    savePrefs(); applyDefaults(); setGroup(formControl('record_group').value);
+    flash($s('pfStatus'), 'Saved. New records will start with these.');
+  };
+  [['pf-density', 'density'], ['pf-size', 'size'], ['pf-idle', 'idle']].forEach(([id, key]) => {
+    $s(id).onchange = () => { prefs[key] = $s(id).value; savePrefs(); applyDisplay(); armIdle(true); flash($s('lookStatus'), 'Saved.'); };
+  });
+
+  $s('setSignOut').onclick = () => $s('btnSignOut').click();
+  $s('setSignOutAll').onclick = async () => {
+    try { await authFetch('/api/auth/signout-everywhere', { method: 'POST' }); } catch {}
+    clearAuth(); location.reload();
+  };
+  $s('changePasswordForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const st = $s('cpStatus'), cur = $s('cp-current').value, nw = $s('cp-new').value;
+    if (!cur || !nw) { flash(st, 'Enter your current password and a new one.', true); return; }
+    if (nw.length < 8) { flash(st, 'The new password must be at least 8 characters.', true); return; }
+    $s('cpSave').disabled = true; flash(st, '');
+    try {
+      const res = await authFetch('/api/auth/change-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ current: cur, password: nw }) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || 'Could not change the password.');
+      flash(st, 'Password changed. Please sign in again with the new one.');
+      setTimeout(() => { clearAuth(); location.reload(); }, 1800);
+    } catch (e) { flash(st, e.message, true); $s('cpSave').disabled = false; }
+  });
+  document.querySelectorAll('#pageSettings .pw-toggle').forEach(b => {
+    b.onclick = () => {
+      const i = $s(b.dataset.for), on = i.type === 'password';
+      i.type = on ? 'text' : 'password'; b.textContent = on ? 'Hide' : 'Show';
+      b.setAttribute('aria-pressed', String(on)); b.setAttribute('aria-label', (on ? 'Hide' : 'Show') + ' password');
+    };
+  });
+
+  // lists live on the Add Record page: take the person there and open the one they chose
+  document.querySelectorAll('#pageSettings [data-manage]').forEach(b => {
+    b.onclick = () => {
+      $s('btnAdd').click();
+      const panel = $s(b.dataset.panel);
+      if (panel.style.display === 'none') $s(b.dataset.manage).click();
+      panel.scrollIntoView({ block: 'center' });
+    };
+  });
+  $s('listsBackup').onclick = () => {
+    const out = { app: 'MothMate', version: 1, sites: loadJSON(SITES_KEY, {}), methods: loadJSON(METHODS_KEY, []), references: loadJSON(REFERENCES_KEY, []), presets: loadJSON(PRESETS_KEY, []), prefs };
+    const d = new Date();
+    saveBlobAs(new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' }), `Mothmate_lists_${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}.json`);
+    flash($s('listsStatus'), 'Backup downloaded.');
+  };
+  $s('listsRestore').onclick = () => $s('listsFile').click();
+  $s('listsFile').onchange = async () => {
+    const f = $s('listsFile').files[0]; $s('listsFile').value = '';
+    if (!f) return;
+    try {
+      if (f.size > 2 * 1024 * 1024) throw new Error('That file is too big to be a MothMate backup.');
+      const d = JSON.parse(await f.text());
+      if (!d || d.app !== 'MothMate') throw new Error('That does not look like a MothMate backup.');
+      const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
+      if (isObj(d.sites)) saveJSON(SITES_KEY, d.sites);
+      if (Array.isArray(d.methods)) saveJSON(METHODS_KEY, d.methods.filter(x => typeof x === 'string').slice(0, 500));
+      if (Array.isArray(d.references)) saveJSON(REFERENCES_KEY, d.references.filter(x => typeof x === 'string').slice(0, 500));
+      if (Array.isArray(d.presets)) saveJSON(PRESETS_KEY, d.presets);
+      if (isObj(d.prefs)) {
+        ['group', 'recorder', 'determiner', 'method', 'density', 'size', 'idle'].forEach(k => { if (typeof d.prefs[k] === 'string') prefs[k] = d.prefs[k].slice(0, 300); });
+        savePrefs();
+      }
+      flash($s('listsStatus'), 'Restored. Reloading...');
+      setTimeout(() => location.reload(), 900);
+    } catch (e) { flash($s('listsStatus'), e.message || 'Could not read that file.', true); }
+  };
+
+  $s('setDownload').onclick = () => { if (!allRecords.length) { flash($s('setDlStatus'), 'You have no records to download yet.', true); return; } downloadRows(allRecords, false, 'setDlStatus'); };
+  $s('setImport').onclick = () => $s('btnImport').click();
+  const refreshCount = () => { $s('setCount').textContent = allRecords.length.toLocaleString('en-GB'); };
+  $s('btnSettings').addEventListener('click', refreshCount);
+  $s('dashGroup').value = loadJSON(NS + 'dashGroup', '') || '';
+  $s('dashGroup').onchange = () => { saveJSON(NS + 'dashGroup', $s('dashGroup').value); updateDashboard(); };
+  updateDashboard();
+})();
+
+// screen readers: announce status messages and label record-filter controls
+document.querySelectorAll('.status:not([role]), .grid-msg:not([role])').forEach(el => el.setAttribute('role', 'status'));
+document.querySelectorAll('.record-filter-grid input').forEach(el => { if (!el.labels.length && !el.getAttribute('aria-label')) el.setAttribute('aria-label', 'Search ' + (el.placeholder || el.id)); });
+
+
+// ========== NOTIFICATIONS, UNDO, CONNECTION STATUS, SHORTCUTS, OFFLINE SUPPORT ==========
+// A small message that appears at the bottom of the window. Errors are announced straight away by screen readers,
+// everything else politely. opts: type (info | success | error), timeout (ms, 0 = stays), id (a new message with the
+// same id replaces the old one), actionLabel + onAction (a button such as Undo).
+const toastHost = document.getElementById('toastHost');
+function toastDismiss(id) {
+  const el = toastHost.querySelector('[data-toast-id="' + id + '"]');
+  if (el) el.remove();
+}
+function toast(message, opts = {}) {
+  const { type = 'info', timeout = 5000, id, actionLabel, onAction } = opts;
+  if (id) toastDismiss(id);
+  const el = document.createElement('div');
+  el.className = 'toast toast-' + type;
+  el.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  if (id) el.dataset.toastId = id;
+  const text = document.createElement('span');
+  text.textContent = message;
+  el.appendChild(text);
+  if (actionLabel && onAction) {
+    const act = document.createElement('button');
+    act.type = 'button';
+    act.textContent = actionLabel;
+    act.addEventListener('click', () => { el.remove(); onAction(); });
+    el.appendChild(act);
+  }
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'toast-x';
+  close.setAttribute('aria-label', 'Dismiss message');
+  close.textContent = '\u00d7';
+  close.addEventListener('click', () => el.remove());
+  el.appendChild(close);
+  toastHost.appendChild(el);
+  while (toastHost.children.length > 3) toastHost.firstElementChild.remove();   // never pile up
+  if (timeout) setTimeout(() => el.remove(), timeout);
+  return el;
+}
+
+// After a delete, the records are kept in memory for a few seconds so they can be put back. Putting them back
+// adds them as new records (they get new internal ids but keep every value).
+const UNDO_MAX = 20000;
+function offerUndo(removed) {
+  if (!removed || !removed.length || removed.length > UNDO_MAX) return;
+  const n = removed.length;
+  toast(n + (n === 1 ? ' record' : ' records') + ' deleted.', {
+    timeout: 10000,
+    actionLabel: 'Undo',
+    onAction: async () => {
+      try {
+        for (let i = 0; i < removed.length; i += 500) {
+          await saveRecords(removed.slice(i, i + 500).map(({ id, user_id, ...rest }) => rest));
+        }
+        toast(n === 1 ? 'Record restored.' : 'Records restored.', { type: 'success', timeout: 4000 });
+        await loadAllRecords();
+      } catch (err) {
+        toast('Could not restore: ' + err.message, { type: 'error', timeout: 8000 });
+      }
+    }
+  });
+}
+
+// Connection status. Nothing is queued while you are offline: a save that fails says so, and nothing is kept
+// to be sent later, so you never think something was saved when it was not.
+let wasOffline = false;
+function showConnection() {
+  if (navigator.onLine) {
+    toastDismiss('offline');
+    if (wasOffline) toast('Back online.', { type: 'success', timeout: 3000 });
+    wasOffline = false;
+  } else {
+    wasOffline = true;
+    toast("You're offline. Nothing can be saved until your connection is back.", { type: 'error', timeout: 0, id: 'offline' });
+  }
+}
+window.addEventListener('online', showConnection);
+window.addEventListener('offline', showConnection);
+if (!navigator.onLine) showConnection();
+
+// Alt+1 ... Alt+5 jump between the main tabs (it only acts on that exact key combination, so typing is never affected).
+const SHORTCUT_TABS = ['btnDashboard', 'btnAdd', 'btnAll', 'btnImport', 'btnSettings'];
+document.addEventListener('keydown', (e) => {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || document.body.classList.contains('logged-out')) return;
+  const m = /^Digit([1-5])$/.exec(e.code);
+  if (!m) return;
+  const btn = document.getElementById(SHORTCUT_TABS[Number(m[1]) - 1]);
+  if (btn && !btn.hidden) { e.preventDefault(); btn.click(); btn.focus(); }
+});
+
+// Lets the app open without a connection. Only the page, script and icon are kept: records and every /api answer
+// are never stored (see sw.js).
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
+}
+
+// Colour theme (Settings > Display and privacy). theme.js does the work; this only connects the box.
+(function () {
+  const sel = document.getElementById('pf-theme');
+  if (!sel || !window.mmTheme) return;
+  sel.value = window.mmTheme.get();
+  sel.addEventListener('change', () => { window.mmTheme.set(sel.value); flash(document.getElementById('lookStatus'), 'Saved.'); });
+})();

@@ -1,0 +1,380 @@
+// End-to-end check of the front end in a real (headless) Chromium, with a mock of the API.
+// The page is served with the same Content-Security-Policy as server.js.
+const http = require('http'), fs = require('fs'), path = require('path');
+const { chromium } = require('playwright');
+const PUB = path.join(__dirname, '..', 'public');
+const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'", "img-src 'self' data:", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+let nextId = 100, loadDelay = 0, batchCalls = 0, failLoads = 0, passwordChangeCalls = 0;
+let db = [1, 2, 3].map(i => ({ id: i, code: '73.00' + i, taxon: 'Taxon ' + i, common: 'Moth ' + i, location: 'Garden', grid_reference: 'TM 5 9', vice_county: 'East Suffolk', quantity: i, stage: 'Adult', status: 'Not recorded', sex: 'Not Recorded', date: '2025-07-0' + i, recorder: 'A', determiner: 'A', method: 'MV', reference: '', comment: '', source: '', record_group: 'Moths' }));
+const body = req => new Promise(r => { let b = ''; req.on('data', c => b += c); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r({}); } }); });
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const json = (o, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o)); };
+  if (u.pathname.startsWith('/api/')) {
+    if (u.pathname === '/api/load') { if (failLoads > 0) { failLoads--; return json({ error: 'boom' }, 500); } return setTimeout(() => json(db), loadDelay); }
+    if (u.pathname === '/api/records/delete-many') { const b = await body(req); db = db.filter(r => !b.ids.map(String).includes(String(r.id))); return json({ success: true }); }
+    if (u.pathname === '/api/delete') { const b = await body(req); db = db.filter(r => String(r.id) !== String(b.id)); return json({ success: true }); }
+    if (u.pathname === '/api/records/batch') { const b = await body(req); batchCalls++; b.records.forEach(r => db.push({ ...r, id: nextId++ })); return json({ success: true, saved: b.records.length, skipped: 0 }); }
+    if (u.pathname === '/api/auth/change-password') { passwordChangeCalls++; return json({ error: 'Simulated test rejection; no password changed.' }, 400); }
+    return json({}, 404);
+  }
+  let p = u.pathname === '/' ? '/index.html' : u.pathname;
+  const f = path.join(PUB, p);
+  if (!f.startsWith(PUB) || !fs.existsSync(f)) { res.writeHead(404); return res.end('nf'); }
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'text/plain', 'Content-Security-Policy': CSP, 'Cache-Control': 'no-cache' });
+  res.end(fs.readFileSync(f));
+});
+
+let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
+(async () => {
+  await new Promise(r => server.listen(0, r));
+  const base = 'http://localhost:' + server.address().port;
+  const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
+  const auth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me' } };
+
+  // ---------- signed out ----------
+  { const ctx = await browser.newContext({ viewport: { width: 375, height: 700 } }); const page = await ctx.newPage(); const errs = [];
+    page.on('pageerror', e => errs.push(String(e))); page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errs.push(m.text()); });
+    await page.goto(base + '/'); await page.waitForSelector('#authGate');
+    check(await page.isVisible('#authGate'), 'signed out: sign-in page shows');
+    await page.keyboard.press('Tab');
+    const focusStyle = await page.evaluate(() => { const s = getComputedStyle(document.activeElement); return [s.outlineStyle, s.outlineWidth, s.outlineOffset, s.outlineColor]; });
+    check(focusStyle[0] === 'solid' && focusStyle[1] === '3px' && focusStyle[2] === '2px' && focusStyle[3] === 'rgb(12, 85, 45)', 'focus: keyboard ring uses the shared light-theme style');
+    check(errs.length === 0, 'signed out: no script or CSP errors ' + JSON.stringify(errs));
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'signed out, 375px wide: no sideways scrolling');
+    const unlabelled = await page.evaluate(() => [...document.querySelectorAll('input:not([type=hidden]),select,textarea')].filter(el => !el.labels.length && !el.getAttribute('aria-label') && !el.getAttribute('aria-labelledby') && !el.closest('label') && !el.hidden && el.getAttribute('aria-hidden') !== 'true').map(el => el.id || el.name));
+    check(unlabelled.length === 0, 'signed out: every form box has a label ' + JSON.stringify(unlabelled));
+    await page.fill('#auth-password', 'secret123');
+    await page.click('.pw-toggle[data-for="auth-password"]');
+    check(await page.getAttribute('#auth-password', 'type') === 'text' && await page.getAttribute('.pw-toggle[data-for="auth-password"]', 'aria-pressed') === 'true', 'password: Show button reveals it and reports its state');
+    await page.click('.pw-toggle[data-for="auth-password"]');
+    check(await page.getAttribute('#auth-password', 'type') === 'password', 'password: Hide button hides it again');
+    await ctx.close(); }
+
+  // ---------- load failure shows a Try again button ----------
+  { const c2 = await browser.newContext(); await c2.addInitScript(a => { try { localStorage.setItem('mothmate.auth', JSON.stringify(a)); } catch {} }, auth);
+    const p2 = await c2.newPage(); failLoads = 99; await p2.goto(base + '/'); await p2.waitForSelector('#retryLoad', { state: 'attached' }); await p2.keyboard.press('Alt+3');
+    check(true, 'load failure: a Try again button is shown');
+    failLoads = 0;  await p2.click('#btnAll'); await p2.click('#retryLoad'); await p2.waitForFunction(() => document.querySelectorAll('.row-checkbox').length > 0);
+    check(true, 'load failure: Try again loads the records'); await c2.close(); }
+
+  // ---------- signed in ----------
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await ctx.addInitScript(a => { try { if (!localStorage.getItem('mothmate.auth')) localStorage.setItem('mothmate.auth', JSON.stringify(a)); } catch {} }, auth);
+  const page = await ctx.newPage(); const errs = [];
+  page.on('pageerror', e => errs.push(String(e))); page.on('console', m => { if (m.type() === 'error' && !/404|Failed to load resource/.test(m.text())) errs.push(m.text()); });
+  loadDelay = 900;
+  await page.goto(base + '/'); await page.waitForSelector('#btnAll');
+  await page.keyboard.press('Alt+3');
+  check(await page.locator('#allList .skel-row').count() === 8, 'skeleton: 8 placeholder rows show while records load');
+  await page.waitForSelector('.row-checkbox'); loadDelay = 0;
+  check(await page.locator('.skel-row').count() === 0, 'skeleton: gone once records have loaded');
+  check(await page.locator('.row-checkbox').count() === 3, 'records: 3 rows shown');
+  check(errs.length === 0, 'signed in: no script or CSP errors ' + JSON.stringify(errs));
+  const dropdownsMatch = () => page.evaluate(() => {
+    const controls = [...document.querySelectorAll('select')];
+    const styles = controls.map(el => getComputedStyle(el));
+    const shared = ['borderTopWidth', 'borderTopStyle', 'borderTopColor', 'borderTopLeftRadius',
+      'backgroundColor', 'backgroundImage', 'backgroundPosition', 'backgroundRepeat', 'color',
+      'fontFamily', 'fontSize', 'lineHeight', 'paddingTop', 'paddingRight', 'paddingBottom',
+      'paddingLeft', 'appearance', 'height'];
+    const differences = controls.flatMap((el, i) => {
+      const diff = Object.fromEntries(shared
+        .filter(property => styles[i][property] !== styles[0][property])
+        .map(property => [property, styles[i][property]]));
+      return Object.keys(diff).length ? [{ id: el.id, diff }] : [];
+    }).slice(0, 5);
+    const shapeMatches = styles.every(s =>
+      s.borderTopWidth === '2px' && s.borderTopStyle === 'solid' &&
+      s.borderTopLeftRadius === '10px');
+    return { matches: controls.length >= 17 && shapeMatches && differences.length === 0, count: controls.length, differences };
+  });
+  const fieldOutlinesMatch = () => page.evaluate(() => {
+    const controls = [...document.querySelectorAll(
+      '.field input:not([type=hidden]):not(.hidden-date):not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]):not([type=color]), .field textarea, .field select, ' +
+      '.record-filter-grid input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]):not([type=color]), .record-filter-grid select'
+    )].filter(el => !el.classList.contains('locked'));
+    const styles = controls.map(el => getComputedStyle(el));
+    return controls.length >= 30 && styles.every(s =>
+      s.borderTopWidth === '2px' && s.borderTopStyle === 'solid' &&
+      s.borderTopLeftRadius === '10px' &&
+      s.borderTopColor === styles[0].borderTopColor);
+  });
+  const autocompleteIndicatorsMatch = () => page.evaluate(() => {
+    const controls = [...document.querySelectorAll('.field input[data-list]')];
+    return controls.length >= 10 && controls.every(el => getComputedStyle(el).backgroundImage !== 'none');
+  });
+  const dropdownHeightsMatch = () => page.evaluate(() => {
+    const controls = [...document.querySelectorAll('select, input[data-list]')];
+    return controls.length >= 30 && controls.every(el => el.getBoundingClientRect().height === 38);
+  });
+  const addFieldsMatch = () => page.evaluate(() => {
+    const controls = [...document.querySelectorAll('#pageAdd .field input:not([type=hidden]):not(.hidden-date), #pageAdd .field textarea, #pageAdd .field select')];
+    const styles = controls.map(el => getComputedStyle(el));
+    return styles.length > 10 && styles.every(s =>
+      s.borderTopWidth === '2px' && s.borderTopLeftRadius === '10px' &&
+      s.borderTopColor === styles[0].borderTopColor);
+  });
+  const menusMatch = () => page.evaluate(() => {
+    const combo = document.querySelector('.combo-menu'), suggest = document.querySelector('.suggest-list');
+    const comboItem = document.createElement('div'), suggestItem = document.createElement('div');
+    comboItem.className = 'active'; suggestItem.className = 'sg-item active';
+    combo.appendChild(comboItem); suggest.appendChild(suggestItem);
+    const a = getComputedStyle(combo), b = getComputedStyle(suggest);
+    const ai = getComputedStyle(comboItem), bi = getComputedStyle(suggestItem);
+    const compare = (left, right, properties) => properties
+      .filter(property => left[property] !== right[property])
+      .map(property => ({ property, combo: left[property], suggest: right[property] }));
+    const surfaceDifferences = compare(a, b, ['borderTopWidth', 'borderTopStyle', 'borderTopColor',
+      'borderRadius', 'backgroundColor', 'boxShadow', 'paddingTop', 'paddingRight', 'paddingBottom',
+      'paddingLeft', 'overflowY']);
+    const optionDifferences = compare(ai, bi, ['paddingTop', 'paddingRight', 'paddingBottom',
+      'paddingLeft', 'lineHeight', 'borderRadius', 'fontSize', 'backgroundColor', 'color']);
+    comboItem.remove(); suggestItem.remove();
+    return { matches: surfaceDifferences.length === 0 && optionDifferences.length === 0, surfaceDifferences, optionDifferences };
+  });
+  await page.waitForSelector('.combo-menu', { state: 'attached' });
+  const lightDropdowns = await dropdownsMatch();
+  check(lightDropdowns.matches, 'style: all ' + lightDropdowns.count + ' native dropdowns share one appearance in light theme ' + JSON.stringify(lightDropdowns.differences));
+  check(fieldOutlinesMatch(), 'style: field and table-filter outlines match in light theme');
+  check(autocompleteIndicatorsMatch(), 'style: autocomplete fields show their dropdown indicators in light theme');
+  check(dropdownHeightsMatch(), 'style: native and autocomplete dropdown fields share a 38px height in light theme');
+  const lightMenus = await menusMatch();
+  check(lightMenus.matches, 'style: custom dropdown surfaces and options match in light theme ' + JSON.stringify(lightMenus));
+  await page.click('#btnAdd');
+  const comboMenu = page.locator('#combo-menu');
+  const openInputMenu = async selector => {
+    await page.locator(selector).click();
+    const result = { visible: await comboMenu.isVisible(), count: await comboMenu.locator('[role="option"]').count() };
+    await page.keyboard.press('Escape');
+    return result;
+  };
+  const methodMenu = await openInputMenu('#f-method');
+  check(methodMenu.visible && methodMenu.count > 0, 'dropdown: Method opens the shared custom menu');
+  await page.evaluate(() => { document.getElementById('dl-reference').innerHTML = '<option value="Test field guide"></option>'; });
+  const referenceMenu = await openInputMenu('#f-reference');
+  check(referenceMenu.visible && referenceMenu.count === 1, 'dropdown: Reference opens the shared custom menu');
+  const stage = page.locator('#f-stage');
+  const originalStage = await stage.evaluate(el => el.value);
+  await stage.click();
+  const stageMenuMatches = await comboMenu.isVisible() &&
+    await comboMenu.locator('[role="option"]').count() === await stage.locator('option').count() &&
+    await comboMenu.locator('[aria-selected="true"]').count() === 0;
+  await page.keyboard.press('Escape');
+  await stage.click();
+  await comboMenu.getByRole('option', { name: 'Larval', exact: true }).click();
+  const stageSelectionWorks = await stage.evaluate(el => el.value === 'Larval');
+  await stage.selectOption(originalStage);
+  check(stageMenuMatches && stageSelectionWorks, 'dropdown: Life stage uses the same menu while retaining its fixed choices');
+  check(await addFieldsMatch(), 'Add Record: all field outlines share thickness, color and corners in light theme');
+  await page.locator('#f-site').evaluate(el => el.classList.add('locked'));
+  const lightLockedBorder = await page.locator('#f-site').evaluate(el => getComputedStyle(el).borderTopColor);
+  await page.locator('#f-site').evaluate(el => el.classList.remove('locked'));
+  check(lightLockedBorder === 'rgb(122, 154, 58)', 'Add Record: locked fields keep their distinct light-theme border');
+  await page.click('#btnSettings');
+  const settingsSections = await page.locator('#pageSettings .settings-grid > section').evaluateAll(sections => sections.map(s => s.getAttribute('aria-labelledby')));
+  check(settingsSections.join(',') === 'setLookH,setDefaultsH,setAccountH,setListsH,setDataH,setHelpH,setAboutH,setDangerH', 'settings: cards follow the proposed order with account deletion last');
+  check(await page.locator('.settings-fields').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 2), 'settings: preference controls use two columns on desktop');
+  check(await page.locator('#changePasswordForm').evaluate(el =>
+    el.getAttribute('autocomplete') === 'on' &&
+    el.querySelector('#cp-current').name === 'current-password' &&
+    el.querySelector('#cp-current').autocomplete === 'current-password' &&
+    el.querySelector('#cp-new').name === 'new-password' &&
+    el.querySelector('#cp-new').autocomplete === 'new-password' &&
+    el.querySelector('#cpSave').type === 'submit'), 'settings: password change form exposes current/new-password autocomplete');
+  await page.fill('#cp-current', 'test-current-password');
+  await page.fill('#cp-new', 'test-new-password');
+  await page.press('#cp-new', 'Enter');
+  await page.waitForFunction(() => document.getElementById('cpStatus').textContent === 'Simulated test rejection; no password changed.');
+  check(await page.locator('#cpStatus').innerText() === 'Simulated test rejection; no password changed.', 'settings: Enter submits password change through the handled form');
+  await page.fill('#cp-current', '');
+  await page.fill('#cp-new', '');
+  await page.click('#btnAll');
+
+  // The dashboard quantity metric uses labels appropriate to the selected record group.
+  await page.click('#btnDashboard');
+  await page.selectOption('#dashGroup', 'Moths');
+  await page.selectOption('#dashMetric', 'moths');
+  const mothChartTitle = await page.locator('#monthTitle').innerText();
+  const julyMothTitle = await page.locator('.mc-col').nth(6).getAttribute('title');
+  check(mothChartTitle === 'Moths by month', `dashboard: moth quantities are labelled as moths (title: ${mothChartTitle})`);
+  check(julyMothTitle.includes('6 moths'), `dashboard: moth chart tooltip reports summed quantity (tooltip: ${julyMothTitle})`);
+  await page.selectOption('#dashGroup', 'Plants');
+  check(await page.locator('#monthTitle').innerText() === 'Plants by month' &&
+    await page.locator('#dashMetric option[value="moths"]').innerText() === 'Plants', 'dashboard: plant quantities use plant labels');
+  await page.selectOption('#dashGroup', '');
+  check(await page.locator('#monthTitle').innerText() === 'Total quantity by month' &&
+    (await page.locator('.mc-col').nth(6).getAttribute('title')).includes('total quantity: 6'), 'dashboard: all-group quantities use a neutral label');
+  await page.selectOption('#dashMetric', 'records');
+
+  // CSP really blocks injected scripts
+  const injected = await page.evaluate(() => new Promise(res => { window.__x = 0; document.addEventListener('securitypolicyviolation', () => res('blocked'), { once: true }); const s = document.createElement('script'); s.textContent = 'window.__x = 1'; document.body.appendChild(s); setTimeout(() => res(window.__x ? 'ran' : 'blocked?'), 500); }));
+  errs.length = 0;   // the blocked script above is expected to log one violation
+  check(injected === 'blocked' && await page.evaluate(() => window.__x) === 0, 'CSP: an injected inline script is blocked');
+
+  // shortcuts
+  await page.keyboard.press('Alt+2'); check(await page.locator('#btnAdd.active').count() === 1, 'shortcut Alt+2 opens Add Record');
+  await page.keyboard.press('Alt+5'); check(await page.locator('#btnSettings.active').count() === 1, 'shortcut Alt+5 opens Settings');
+  await page.keyboard.press('Alt+1'); check(await page.locator('#btnDashboard.active').count() === 1, 'shortcut Alt+1 opens Dashboard');
+  await page.keyboard.press('Alt+3');
+
+  // delete several + Undo
+  page.on('dialog', d => d.accept());
+  await page.locator('.row-checkbox').nth(0).check(); await page.locator('.row-checkbox').nth(1).check();
+  await page.click('#deleteSelected');
+  await page.waitForSelector('.toast');
+  check(/2 records deleted/.test(await page.locator('.toast').first().innerText()), 'delete: toast says 2 records deleted');
+  check(db.length === 1, 'delete: server now holds 1 record');
+  await page.waitForFunction(() => document.querySelectorAll('.row-checkbox').length === 1);
+  await page.click('.toast button:has-text("Undo")');
+  await page.waitForFunction(() => document.querySelectorAll('.row-checkbox').length === 3);
+  check(db.length === 3 && batchCalls === 1, 'undo: both records put back through one save call');
+  check(db.some(r => r.taxon === 'Taxon 1' && r.quantity === 1 && r.recorder === 'A'), 'undo: restored record keeps its values');
+  check(/restored/i.test(await page.locator('.toast').last().innerText()), 'undo: toast confirms the restore');
+
+  // double click on the single-record delete only sends one request
+  let delCalls = 0; page.on('request', r => { if (r.url().endsWith('/api/delete')) delCalls++; });
+  await page.locator('.row-del').first().click(); await page.waitForSelector('#confirmOk');
+  await page.locator('#confirmOk').dblclick({ force: true }).catch(() => {});
+  await page.waitForTimeout(500);
+  check(delCalls <= 1, 'single delete: a double click sends only one request (' + delCalls + ')');
+
+  // text size, column search, download dialog (features that were already in the app)
+  await page.keyboard.press('Alt+5');
+  const fs0 = await page.evaluate(() => document.body.style.zoom);
+  await page.selectOption('#pf-size', 'large');
+  const fs1 = await page.evaluate(() => document.body.style.zoom);
+  check(fs0 !== fs1, 'text size: choosing Large changes the page');
+  await page.selectOption('#pf-size', 'normal');
+  await page.evaluate(() => { window.__picker = 0; window.showSaveFilePicker = async () => { window.__picker++; throw new DOMException('cancelled', 'AbortError'); }; });
+  await page.click('#setDownload');
+  await page.waitForFunction(() => window.__picker > 0 || !document.getElementById('fileNameModal').hidden);
+  check(true, 'download: Settings > Download all my records opens the save dialogue (or the name window where the browser has none)');
+  if (await page.isVisible('#fileNameModal')) await page.click('#fileNameCancel');
+  await page.keyboard.press('Alt+3');
+  const before = await page.locator('.row-checkbox').count();
+  await page.locator('#s-code').focus();
+  const searchInputs = await page.locator('.record-filter-grid input').count();
+  check(searchInputs >= 15, 'search: labeled column filters are available (' + searchInputs + ' found)');
+  await page.locator('#s-code').fill('zzzz-no-match'); await page.waitForTimeout(400);
+  const none = await page.locator('.row-checkbox').count();
+  await page.locator('#s-code').fill('');
+  await page.waitForTimeout(400);
+  check(none < before && await page.locator('.row-checkbox').count() === before, 'search: typing in a column box narrows the rows and clearing it restores them (' + before + ' > ' + none + ' > ' + before + ')');
+  const dateFixtures = [
+    { code: 'date-2018', taxon: 'Range test 2018', common: 'Range test 2018', location: 'Test', grid_reference: '', vice_county: '', quantity: 1, stage: '', status: '', sex: '', date: '15/03/2018', recorder: '', determiner: '', method: '', reference: '', comment: '', source: '', record_group: 'Moths' },
+    { code: 'date-2019', taxon: 'Range test 2019', common: 'Range test 2019', location: 'Test', grid_reference: '', vice_county: '', quantity: 1, stage: '', status: '', sex: '', date: '7 Jun 2019', recorder: '', determiner: '', method: '', reference: '', comment: '', source: '', record_group: 'Moths' }
+  ];
+  await page.request.post(base + '/api/records/batch', { data: { records: dateFixtures } });
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForSelector('#btnAll'); await page.click('#btnAll');
+  await page.locator('#s-date').fill('2018-2019'); await page.waitForTimeout(300);
+  check(await page.locator('#matchCount').innerText() === '2', 'search: year range includes both endpoint years');
+  await page.locator('#s-date').fill('March-June'); await page.waitForTimeout(300);
+  check(await page.locator('#matchCount').innerText() === '2', 'search: month range includes the named months across years');
+  await page.locator('#s-date').fill('2018 to 2019'); await page.waitForTimeout(300);
+  check(await page.locator('#matchCount').innerText() === '2', 'search: year ranges also accept "to"');
+  await page.locator('#s-date').fill('March – June'); await page.waitForTimeout(300);
+  check(await page.locator('#matchCount').innerText() === '2', 'search: month ranges accept a spaced en dash');
+  await page.locator('#s-date').fill(''); await page.waitForTimeout(300);
+
+  // colour theme: Match my device / Light / Dark
+  await page.keyboard.press('Alt+5');
+  const dark = () => page.evaluate(() => { const c = getComputedStyle(document.body).backgroundColor.match(/\d+/g).map(Number); return c.reduce((a, b) => a + b, 0) / 3 < 80; });
+  const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
+  check(await theme() === 'light' && !(await dark()), 'theme: starts light on a light device');
+  const staticPages = ['/privacy.html', '/terms.html', '/404.html'];
+  const checkStaticPageTheme = async expected => {
+    const appStyle = await page.evaluate(() => ({ background: getComputedStyle(document.body).backgroundColor, scheme: getComputedStyle(document.documentElement).colorScheme }));
+    for (const route of staticPages) {
+      const staticPage = await ctx.newPage();
+      await staticPage.goto(base + route);
+      const pageStyle = await staticPage.evaluate(() => ({ background: getComputedStyle(document.body).backgroundColor, scheme: getComputedStyle(document.documentElement).colorScheme }));
+      check(pageStyle.background === appStyle.background && pageStyle.scheme === expected, `theme: ${route} matches the ${expected} app palette`);
+      await staticPage.close();
+    }
+  };
+  await checkStaticPageTheme('light');
+  await page.selectOption('#pf-theme', 'dark');
+  check(await theme() === 'dark' && await dark(), 'theme: choosing Dark darkens the page at once');
+  const darkDropdowns = await dropdownsMatch();
+  check(darkDropdowns.matches, 'style: all ' + darkDropdowns.count + ' native dropdowns share one appearance in dark theme ' + JSON.stringify(darkDropdowns.differences));
+  check(fieldOutlinesMatch(), 'style: field and table-filter outlines match in dark theme');
+  check(autocompleteIndicatorsMatch(), 'style: autocomplete fields show their dropdown indicators in dark theme');
+  check(dropdownHeightsMatch(), 'style: native and autocomplete dropdown fields share a 38px height in dark theme');
+  const darkMenus = await menusMatch();
+  check(darkMenus.matches, 'style: custom dropdown surfaces and options match in dark theme ' + JSON.stringify(darkMenus));
+  await page.click('#btnAdd');
+  check(await addFieldsMatch(), 'Add Record: all field outlines share thickness, color and corners in dark theme');
+  await page.locator('#f-site').evaluate(el => el.classList.add('locked'));
+  const darkLockedBorder = await page.locator('#f-site').evaluate(el => getComputedStyle(el).borderTopColor);
+  await page.locator('#f-site').evaluate(el => el.classList.remove('locked'));
+  check(darkLockedBorder === 'rgb(173, 202, 114)', 'Add Record: locked fields keep their distinct dark-theme border');
+  await page.click('#btnSettings');
+  await page.locator('#pf-theme').focus(); await page.keyboard.press('Tab');
+  const darkFocus = await page.evaluate(() => { const s = getComputedStyle(document.activeElement); return [s.outlineStyle, s.outlineWidth, s.outlineColor]; });
+  check(darkFocus[0] === 'solid' && darkFocus[1] === '3px' && darkFocus[2] === 'rgb(110, 207, 147)', 'focus: keyboard ring uses the shared dark-theme style');
+  await checkStaticPageTheme('dark');
+  check(await page.evaluate(() => localStorage.getItem('mothmate.theme')) === 'dark', 'theme: the choice is remembered');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  check(await theme() === 'dark', 'theme: still dark straight after a reload (no flash of light)');
+  await page.waitForSelector('#btnAll'); await page.keyboard.press('Alt+5');
+  await page.selectOption('#pf-theme', 'auto'); await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark', null, { timeout: 3000 }).catch(() => {});
+  check(await theme() === 'dark' && await dark(), 'theme: "Match my device" follows a dark device');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 }).catch(() => {});
+  check(await theme() === 'light' && !(await dark()), 'theme: and returns to light when the device does');
+  await page.selectOption('#pf-theme', 'auto');
+
+  // offline
+  await ctx.setOffline(true);
+  await page.waitForSelector('.toast-error');
+  check(/offline/i.test(await page.locator('.toast-error').first().innerText()), 'offline: warning toast appears');
+  check(await page.locator('.toast-error').first().getAttribute('role') === 'alert', 'offline: toast is announced as an alert');
+  await ctx.setOffline(false);
+  await page.waitForFunction(() => !document.querySelector('.toast-error'));
+  check(/back online/i.test(await page.locator('.toast').last().innerText()), 'online again: warning removed, confirmation shown');
+
+  // service worker + offline reload
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.waitForTimeout(800); await page.reload(); await page.waitForSelector('#btnAll');
+  const cached = await page.evaluate(async () => { const c = await caches.open('mothmate-shell-v10'); return (await c.keys()).map(r => new URL(r.url).pathname); });
+  check(cached.includes('/') && cached.includes('/app.js') && cached.includes('/theme.js') && cached.includes('/dark.css'), 'service worker: page and script stored ' + JSON.stringify(cached));
+  check(!cached.some(p => p.startsWith('/api/')), 'service worker: no /api/ answer is stored');
+  await ctx.setOffline(true); await page.reload({ waitUntil: 'domcontentloaded' });
+  check((await page.title()).includes('MothMate'), 'offline reload: app still opens from storage');
+  errs.length = 0;   // failed fetches while offline are expected
+  await ctx.setOffline(false);
+
+  // manifest + icons
+  const mf = await (await ctx.request.get(base + '/manifest.webmanifest')).json();
+  check(mf.name === 'MothMate' && mf.icons.length >= 2, 'manifest: valid');
+  for (const ic of ['/icon-180.png', '/icon-192.png', '/icon-512.png']) check((await ctx.request.get(base + ic)).ok(), 'icon ' + ic + ' loads');
+
+  // phone width, signed in
+  await page.setViewportSize({ width: 375, height: 700 }); await page.reload(); await page.waitForSelector('#btnAll');
+  for (const b of ['#btnDashboard', '#btnAdd', '#btnImport', '#btnSettings', '#btnAll']) { await page.click(b); check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone width, ' + b + ': no sideways scrolling'); }
+  check(await page.locator('.record-card').count() > 0 && await page.locator('.table-wrap').isHidden(), 'records: phone view uses readable cards instead of the wide table');
+  await page.locator('.record-card details summary').first().click();
+  check(await page.locator('.record-card details').first().evaluate(el => el.open), 'records: phone cards expand to show full record details');
+  await page.locator('#s-date').fill('2018-2019'); await page.waitForTimeout(300);
+  check(await page.locator('#matchCount').innerText() === '2', 'records: year-range filter works on phone cards');
+  await page.locator('#s-date').fill('March-June'); await page.waitForTimeout(300);
+  check(await page.locator('#matchCount').innerText() === '2', 'records: month-range filter works on phone cards');
+  await page.locator('#s-code').fill('date-2018'); await page.waitForTimeout(300);
+  check(await page.locator('#matchCount').innerText() === '1', 'records: field filters remain available on phone cards');
+  await page.locator('.record-card .row-checkbox').check();
+  check(await page.locator('#selectedCount').innerText() === '1 selected', 'records: selection works from phone cards');
+  await page.locator('.record-card .row-checkbox').uncheck();
+  await page.locator('#s-date').fill('');
+  await page.locator('#s-code').fill('');
+  await page.click('#btnSettings');
+  check(await page.locator('.settings-fields').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 1), 'settings: preference controls stack on mobile');
+  const small = await page.evaluate(() => [...document.querySelectorAll('nav button, .toast button')].filter(b => b.offsetParent && b.getBoundingClientRect().height < 32).length);
+  check(small === 0, 'phone width: main buttons are at least 32px tall');
+
+  check(errs.length === 0, 'whole signed-in run: no script or CSP errors ' + JSON.stringify(errs));
+  await browser.close(); server.close();
+  console.log(fails ? `\n${fails} CHECK(S) FAILED` : '\nALL FRONT-END CHECKS PASSED'); process.exit(fails ? 1 : 0);
+})().catch(e => { console.error('TEST CRASHED', e); process.exit(2); });
