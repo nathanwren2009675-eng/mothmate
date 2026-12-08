@@ -54,10 +54,9 @@ app.use((req, res, next) => {
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('X-DNS-Prefetch-Control', 'off');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
-  // App scripts are self-hosted except for the versioned SheetJS file used by spreadsheet import. Inline scripts
-  // (including injected <script> tags and onclick handlers) remain blocked.
+  // App scripts are self-hosted. Inline scripts (including injected <script> tags and onclick handlers) remain blocked.
   res.setHeader('Content-Security-Policy', [
-    "default-src 'self'", "script-src 'self' https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'",
+    "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'",
     "img-src 'self' data:", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org", "object-src 'none'",
     "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"
   ].concat(IS_PROD ? ['upgrade-insecure-requests'] : []).join('; '));
@@ -135,6 +134,15 @@ function legalPage(name) {
 }
 app.get(['/privacy', '/privacy.html'], legalPage('privacy'));
 app.get(['/terms', '/terms.html'], legalPage('terms'));
+if (IS_PROD) {
+  for (const name of ['privacy', 'terms']) {
+    try {
+      if (/\[[A-Z]/.test(nodeFs.readFileSync(path.join(__dirname, 'public', name + '.html'), 'utf8'))) {
+        console.warn(`WARNING: public/${name}.html still contains bracketed placeholders. It must be reviewed and completed before launch.`);
+      }
+    } catch (err) { /* static pages are checked elsewhere */ }
+  }
+}
 app.get('/healthz', (req, res) => res.type('text/plain').send('ok'));   // for the host's uptime check
 app.get('/favicon.ico', (req, res) => res.redirect(301, '/favicon.svg'));
 app.get('/robots.txt', (req, res) => {
@@ -147,6 +155,12 @@ app.get('/sitemap.xml', (req, res) => {
   const urls = ['/', '/privacy', '/terms'].map(u => `  <url><loc>${base}${u === '/' ? '/' : u}</loc></url>`).join('\n');
   res.type('application/xml').send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`);
 });
+
+app.use('/vendor', express.static(path.join(__dirname, 'node_modules', 'read-excel-file', 'bundle'), {
+  maxAge: '1d',
+  immutable: false,
+  setHeaders: (res) => res.setHeader('Cache-Control', 'public, max-age=86400')
+}));
 
 // extensions:['html'] lets /privacy and /terms work without the .html
 app.use(express.static(path.join(__dirname, 'public'), {
@@ -449,6 +463,14 @@ function cleanRecord(raw, userId) {
   r.quantity = Number.isFinite(q) && q > 0 ? Math.min(q, 1000000) : 0;
   return r;
 }
+function serverRecordKey(r) {
+  const clean = v => String(v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return [
+    r.date, r.taxon || r.common, r.location, r.grid_reference,
+    r.quantity, r.stage, r.recorder, r.method,
+    /^(not recorded)?$/i.test(String(r.sex ?? '').trim()) ? '' : r.sex
+  ].map(clean).join('|');
+}
 const validIds = ids => Array.isArray(ids) && ids.length > 0 && ids.length <= 1000 && ids.every(i => typeof i === 'string' && i.length <= 64);
 
 // Load this user's records only.
@@ -603,9 +625,17 @@ app.post('/api/records/batch', requireAuth, oneImportAtATime, bigJson, async (re
     if (records.length > MAX_BATCH) {
       return res.status(400).json({ success: false, error: `Too many records in one upload (max ${MAX_BATCH}).` });
     }
-    const rows = records.map(r => cleanRecord(r, req.user.id));
-    let saved = 0;
+    const submitted = records.map(r => cleanRecord(r, req.user.id));
+    const seen = new Set();
     let skipped = 0;
+    const rows = [];
+    submitted.forEach(row => {
+      const key = serverRecordKey(row);
+      if (seen.has(key)) { skipped++; return; }
+      seen.add(key);
+      rows.push(row);
+    });
+    let saved = 0;
     const batchSize = 1000, concurrency = 3;    // bigger inserts, a few at the same time
     const batches = [];
     for (let i = 0; i < rows.length; i += batchSize) batches.push(rows.slice(i, i + batchSize));

@@ -4,7 +4,8 @@ const grab = (startRe, endMarker) => { const i = src.search(startRe); if (i < 0)
 const wildSrc = grab(/function wildMatch/, '\n}\n');
 const amrSrc = grab(/const RESET_METHODS/, 'return methods.length > 0 && methods.every(m => RESET_METHODS.has(m));\n}\n');
 const cntSrc = grab(/function makeCounter/, '\n}\n');
-const mod = new Function(wildSrc + amrSrc + cntSrc + '; return { wildMatch, signInMethods, isResetToken, makeCounter };')();
+const cleanSrc = src.slice(src.indexOf('const TEXT_FIELDS'), src.indexOf('const validIds'));
+const mod = new Function(wildSrc + amrSrc + cntSrc + cleanSrc + '; return { wildMatch, signInMethods, isResetToken, makeCounter, cleanRecord, serverRecordKey };')();
 const mapGuardStart = src.indexOf('const MAP_GOOGLE_DOMAINS');
 const mapGuardEnd = src.indexOf("\n\napp.get('/api/resolve-map'", mapGuardStart);
 if (mapGuardStart < 0 || mapGuardEnd < 0) throw new Error('missing Google Maps URL guard');
@@ -49,5 +50,33 @@ ok(!isAllowedGoogleMapsUrl(new URL('http://google.com/maps')), 'plain HTTP Googl
 // 4. per-email counter
 const c = mod.makeCounter(3, 60000); const r = [1, 2, 3, 4, 5].map(() => c('a@b.c')); 
 ok(JSON.stringify(r) === '[true,true,true,false,false]', 'counter limit'); ok(c('other@b.c') === true, 'counter is per key');
+
+// 5. record cleaning is allowlisted, scoped to the verified user, and strips unsafe control characters.
+const cleaned = mod.cleanRecord({
+  id: 'browser-id',
+  user_id: 'attacker-id',
+  taxon: 'Noctua\u0000 pronuba',
+  quantity: '-20',
+  record_group: 'administrator',
+  comment: 'x'.repeat(5000)
+}, 'verified-user-id');
+ok(cleaned.user_id === 'verified-user-id', 'server owns user_id');
+ok(cleaned.id === undefined, 'browser id is ignored');
+ok(cleaned.taxon === 'Noctua pronuba', 'control characters are removed');
+ok(cleaned.quantity === 0, 'invalid or negative quantity stays 0');
+ok(cleaned.record_group === 'Moths', 'invalid record group is rejected');
+ok(cleaned.comment.length === 4000, 'long text is bounded');
+const duplicateKeyA = mod.serverRecordKey(mod.cleanRecord({
+  taxon: 'NOCTUA  PRONUBA',
+  quantity: 0,
+  sex: 'Not recorded'
+}, 'verified-user-id'));
+const duplicateKeyB = mod.serverRecordKey(mod.cleanRecord({
+  taxon: 'noctua pronuba',
+  quantity: 0,
+  sex: ''
+}, 'verified-user-id'));
+ok(duplicateKeyA === duplicateKeyB, 'duplicate record keys normalize whitespace and sex');
+
 console.log(fail ? fail + ' FAILED' : 'ALL BATCH 1 UNIT TESTS PASSED');
 process.exit(fail ? 1 : 0);

@@ -110,3 +110,27 @@ Statuses: IT = implemented and tested; INT = implemented, not fully tested; AIV 
 **Part 21 Process / final independent review.** Phases 1–9 done to the extent stated; phase 10 (independent reviewer) BL: not possible from inside the same session.
 
 **Parts 22–24.** This file is the report and checklist. Nothing is claimed unhackable.
+
+## 8. Continued audit and implementation
+
+- Replaced the CDN-hosted spreadsheet reader with the pinned `read-excel-file` npm package and served it from `/vendor/`.
+- Raised the documented runtime requirement to Node 22, matching the installed Supabase SDK.
+- Added npm scripts for unit, browser and screenshot tests.
+- Added server-side duplicate detection for submitted record batches.
+- Added Docker and Docker Compose deployment files.
+- Added a production startup warning for unresolved bracketed placeholders in the privacy and terms pages.
+- Added unit coverage for allowlisted record fields, user-id ownership, control-character removal, quantity limits, record-group validation and duplicate-key normalization.
+
+Verified locally:
+- Unit tests pass.
+- Full browser end-to-end suite passes.
+- `npm audit --omit=dev` reports zero vulnerabilities.
+- The app serves the local spreadsheet reader and `/healthz`.
+
+Still blocked or manual:
+- Live Supabase cross-user/RLS tests require a deployed Supabase project and credentials.
+- Forgot-password/reset replay and session invalidation require real email/session testing.
+- DNS, HTTPS, proxy headers, certificate renewal, backups and uptime require hosting access.
+- Docker validation was not possible because Docker is unavailable in this environment.
+- Privacy and terms content remains a draft and requires real owner details and legal review.
+- Search Console, social-link previews and live platform checks require deployment.

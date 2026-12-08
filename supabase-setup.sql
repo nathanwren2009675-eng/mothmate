@@ -15,3 +15,4 @@ alter table public.records enable row level security;
 
 -- same safety net for the usernames table: the server reads and writes it with the service-role key, so nothing else needs access.
 alter table if exists public.profiles enable row level security;
+

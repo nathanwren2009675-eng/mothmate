@@ -9,6 +9,7 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <script src="/theme.js"></script>
+<script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta property="og:type" content="website">
@@ -931,7 +932,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 
 <div id="pageImport" class="page">
   <h2>Import records</h2>
-  <p class="subtle">Upload a MapMate export or your own spreadsheet: Excel (.xlsx, .xls), OpenDocument (.ods), CSV, tab-separated text or JSON. MothMate will parse it, show a preview, and add the records to your private library. Columns are found by their header names: Code, Taxon, Vernacular, Site, Gridref, Vice County, Quantity, Stage, Date, Recorder, Determiner, Method, Comment (a file with no header row is read in that order). A blank or zero quantity stays 0.</p>
+  <p class="subtle">Upload a MapMate export or your own spreadsheet: Excel (.xlsx), CSV, tab-separated text or JSON. MothMate will parse it, show a preview, and add the records to your private library. Columns are found by their header names: Code, Taxon, Vernacular, Site, Gridref, Vice County, Quantity, Stage, Date, Recorder, Determiner, Method, Comment (a file with no header row is read in that order). A blank or zero quantity stays 0.</p>
   <label class="dropzone" id="dropZone" for="fileInput" tabindex="0">
     <svg viewBox="0 0 48 48" width="46" height="46" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
       <path d="M24 32V10"/>
@@ -939,9 +940,9 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <path d="M8 30v8a3 3 0 003 3h26a3 3 0 003-3v-8"/>
     </svg>
     <span class="dz-title" id="dzTitle">Drop your records file here, or click to browse</span>
-    <span class="dz-sub">Excel (.xlsx, .xls), .ods, .csv, .tsv, .txt or .json files</span>
+    <span class="dz-sub">Excel (.xlsx), .csv, .tsv, .txt or .json files</span>
   </label>
-  <input type="file" id="fileInput" accept=".txt,.csv,.tsv,.tab,.json,.xlsx,.xlsm,.xlsb,.xls,.ods" hidden>
+  <input type="file" id="fileInput" accept=".txt,.csv,.tsv,.tab,.json,.xlsx" hidden>
   <div id="importPreview" class="import-preview" hidden>
     <h3 id="previewSummary"></h3>
     <table class="preview-table">

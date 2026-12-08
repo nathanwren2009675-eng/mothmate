@@ -2774,20 +2774,10 @@ function decodeBytes(buf) {
   catch { return new TextDecoder('windows-1252').decode(b); }
 }
 
-// Excel reading uses the SheetJS library, loaded only when a spreadsheet is chosen
-let xlsxPromise = null;
+// Excel reading uses the pinned, self-hosted read-excel-file library, loaded only for .xlsx imports
 function loadXlsx() {
-  if (window.XLSX) return Promise.resolve(window.XLSX);
-  if (!xlsxPromise) {
-    xlsxPromise = new Promise((resolve, reject) => {
-      const sc = document.createElement('script');
-      sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
-      sc.onload = () => window.XLSX ? resolve(window.XLSX) : reject(new Error('Spreadsheet reader did not start'));
-      sc.onerror = () => { xlsxPromise = null; reject(new Error('Could not load the spreadsheet reader. Check your internet connection and try again, or save the sheet as CSV.')); };
-      document.head.appendChild(sc);
-    });
-  }
-  return xlsxPromise;
+  if (window.readXlsxFile) return Promise.resolve(window.readXlsxFile);
+  return Promise.reject(new Error('Could not load the spreadsheet reader. Refresh the page and try again, or save the sheet as CSV.'));
 }
 
 // Spreadsheet date cells are day numbers (days since 30 Dec 1899); show them as dd/mm/yyyy
@@ -2858,16 +2848,11 @@ function parseFileContent(text) {
   return recordsFromRows(jsonRows || rowsFromDelimitedText(text));
 }
 
-// Spreadsheets (.xlsx .xlsm .xlsb .xls .ods): the first sheet that contains records is used
+// Spreadsheet import uses read-excel-file and .xlsx files
 async function parseWorkbook(buf) {
-  const XLSX = await loadXlsx();
-  const wb = XLSX.read(buf, { type: 'array' });
-  for (const name of wb.SheetNames) {
-    const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '', blankrows: false });
-    const recs = recordsFromRows(rows);
-    if (recs.length) return { records: recs, sheet: wb.SheetNames.length > 1 ? name : '' };
-  }
-  return { records: [], sheet: '' };
+  const readXlsxFile = await loadXlsx();
+  const rows = await readXlsxFile(buf);
+  return { records: recordsFromRows(rows), sheet: '' };
 }
 
 // What makes two records "the same record". NOTE: the Code column is NOT used — in a MapMate export it
@@ -2906,12 +2891,10 @@ function splitNewAndExisting(records) {
 }
 
 // File input / dropzone handling
-const SPREADSHEET_EXT = /\.(xlsx|xlsm|xlsb|xls|ods|fods)$/i;
+const SPREADSHEET_EXT = /\.xlsx$/i;
 function isSpreadsheetBytes(buf) {
   const b = new Uint8Array(buf.slice(0, 4));
-  const zip = b[0] === 0x50 && b[1] === 0x4B && b[2] === 0x03 && b[3] === 0x04;          // xlsx / xlsm / ods
-  const ole = b[0] === 0xD0 && b[1] === 0xCF && b[2] === 0x11 && b[3] === 0xE0;           // old .xls
-  return zip || ole;
+  return b[0] === 0x50 && b[1] === 0x4B && b[2] === 0x03 && b[3] === 0x04;
 }
 
 async function handleFile(file) {
