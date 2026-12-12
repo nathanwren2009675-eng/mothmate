@@ -5,8 +5,11 @@ const { chromium } = require('playwright');
 const PUB = path.join(__dirname, '..', 'public');
 const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'", "img-src 'self' data:", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-let nextId = 100, loadDelay = 0, batchCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0;
-let db = [1, 2, 3].map(i => ({ id: i, code: '73.00' + i, taxon: 'Taxon ' + i, common: 'Moth ' + i, location: 'Garden', grid_reference: 'TM 5 9', vice_county: 'East Suffolk', quantity: i, stage: 'Adult', status: 'Not recorded', sex: 'Not Recorded', date: '2025-07-0' + i, recorder: 'A', determiner: 'A', method: 'MV', reference: '', comment: '', source: '', record_group: 'Moths' }));
+let nextId = 100, loadDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, adminResendCalls = 0, adminVerifyCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0;
+const recordUuid = id => '00000000-0000-4000-8000-' + String(id).padStart(12, '0');
+const mockAuth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me' } };
+let db = [1, 2, 3].map(i => ({ id: i, record_uuid: recordUuid(i), code: '73.00' + i, taxon: 'Taxon ' + i, common: 'Moth ' + i, location: 'Garden', grid_reference: 'TM 5 9', vice_county: 'East Suffolk', quantity: i, stage: 'Adult', status: 'Not recorded', sex: 'Not Recorded', date: '2025-07-0' + i, recorder: 'A', determiner: 'A', method: 'MV', reference: '', comment: '', source: '', record_group: 'Moths' }));
+const deletedDb = new Map();
 const body = req => new Promise(r => { let b = ''; req.on('data', c => b += c); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r({}); } }); });
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
@@ -34,9 +37,55 @@ const server = http.createServer(async (req, res) => {
         .map(r => ({ taxon: r.taxon, vernacular: r.common, code: r.code }));
       return json(matches);
     }
-    if (u.pathname === '/api/records/delete-many') { const b = await body(req); db = db.filter(r => !b.ids.map(String).includes(String(r.id))); return json({ success: true }); }
-    if (u.pathname === '/api/delete') { const b = await body(req); db = db.filter(r => String(r.id) !== String(b.id)); return json({ success: true }); }
-    if (u.pathname === '/api/records/batch') { const b = await body(req); batchCalls++; b.records.forEach(r => db.push({ ...r, id: nextId++ })); return json({ success: true, saved: b.records.length, skipped: 0 }); }
+    if (u.pathname === '/api/records/delete-many') {
+      const b = await body(req), ids = new Set(b.ids.map(String)), deletedAt = new Date().toISOString();
+      db = db.filter(r => {
+        if (!ids.has(String(r.id))) return true;
+        deletedDb.set(r.record_uuid, { ...r, deleted_at: deletedAt });
+        return false;
+      });
+      return json({ success: true });
+    }
+    if (u.pathname === '/api/delete') {
+      const b = await body(req), index = db.findIndex(r => String(r.id) === String(b.id));
+      if (index >= 0) {
+        const [record] = db.splice(index, 1);
+        deletedDb.set(record.record_uuid, { ...record, deleted_at: new Date().toISOString() });
+      }
+      return json({ success: true });
+    }
+    if (u.pathname === '/api/records/deleted') return json({ records: [...deletedDb.values()], hasMore: false });
+    if (u.pathname === '/api/records/restore-many') {
+      const b = await body(req); restoreManyCalls++;
+      let restored = 0;
+      for (const id of b.recordUuids) {
+        const record = deletedDb.get(id);
+        if (!record) continue;
+        const { deleted_at, ...active } = record;
+        db.push(active); deletedDb.delete(id); restored++;
+      }
+      return json({ success: true, restored });
+    }
+    if (u.pathname.startsWith('/api/records/') && u.pathname.endsWith('/restore')) {
+      const id = decodeURIComponent(u.pathname.slice('/api/records/'.length, -'/restore'.length));
+      const record = deletedDb.get(id);
+      if (!record) return json({ error: 'Record not found' }, 404);
+      const { deleted_at, ...active } = record;
+      db.push(active); deletedDb.delete(id);
+      return json({ success: true });
+    }
+    if (u.pathname === '/api/records/batch') { const b = await body(req); batchCalls++; b.records.forEach(r => { const id = nextId++; db.push({ ...r, id, record_uuid: recordUuid(id) }); }); return json({ success: true, saved: b.records.length, skipped: 0 }); }
+    if (u.pathname === '/api/auth/signin') return json({ needsAdminMfa: true, challengeId: '00000000-0000-4000-8000-000000000001' });
+    if (u.pathname === '/api/auth/delete-account') {
+      accountDeletionCalls++;
+      return json({ success: true, deletion_requested_at: new Date().toISOString() });
+    }
+    if (u.pathname === '/api/auth/cancel-account-deletion') { accountRecoveryCalls++; return json({ success: true }); }
+    if (u.pathname === '/api/auth/admin-mfa/resend') { adminResendCalls++; return json({ success: true }); }
+    if (u.pathname === '/api/auth/admin-mfa/verify') {
+      const b = await body(req); adminVerifyCalls++;
+      return b.code === '123456' ? json(mockAuth) : json({ error: 'Incorrect code' }, 400);
+    }
     if (u.pathname === '/api/auth/change-password') { passwordChangeCalls++; return json({ error: 'Simulated test rejection; no password changed.' }, 400); }
     return json({}, 404);
   }
@@ -52,7 +101,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await new Promise(r => server.listen(0, r));
   const base = 'http://localhost:' + server.address().port;
   const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
-  const auth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me' } };
+  const auth = mockAuth;
 
   // ---------- signed out ----------
   { const ctx = await browser.newContext({ viewport: { width: 375, height: 700 } }); const page = await ctx.newPage(); const errs = [];
@@ -72,6 +121,68 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await page.click('.pw-toggle[data-for="auth-password"]');
     check(await page.getAttribute('#auth-password', 'type') === 'password', 'password: Hide button hides it again');
     await ctx.close(); }
+
+  // ---------- admin email verification ----------
+  { const adminCtx = await browser.newContext(); const adminPage = await adminCtx.newPage();
+    await adminPage.goto(base + '/');
+    await adminPage.fill('#auth-email', 'admin@example.com');
+    await adminPage.fill('#auth-password', 'secret123');
+    await adminPage.click('#authSubmit');
+    await adminPage.waitForSelector('#adminOtpForm:not([hidden])');
+    check(await adminPage.isHidden('#authForm') && await adminPage.isVisible('#adminOtpForm'),
+      'admin sign-in: password form is replaced by the verification-code form');
+    await adminPage.click('#adminOtpResend');
+    await adminPage.waitForFunction(() => document.getElementById('adminOtpStatus').innerText.includes('A new code has been sent'));
+    check(adminResendCalls === 1, 'admin sign-in: resend requests a new email code');
+    await adminPage.fill('#adminOtpCode', '123456');
+    await adminPage.click('#adminOtpSubmit');
+    await adminPage.waitForSelector('#btnAll');
+    check(adminVerifyCalls === 1 && await adminPage.evaluate(() => JSON.parse(localStorage.getItem('mothmate.auth'))?.user?.id === 'u1'),
+      'admin sign-in: verified session is stored and opens the app');
+    await adminCtx.close(); }
+
+  // ---------- schedule account deletion ----------
+  { const deletionCtx = await browser.newContext();
+    await deletionCtx.addInitScript(a => {
+      if (!sessionStorage.getItem('mothmate.testAuthSeeded')) {
+        localStorage.setItem('mothmate.auth', JSON.stringify(a));
+        sessionStorage.setItem('mothmate.testAuthSeeded', '1');
+      }
+    }, auth);
+    const deletionPage = await deletionCtx.newPage();
+    await deletionPage.goto(base + '/');
+    await deletionPage.click('#btnSettings');
+    await deletionPage.click('#btnDeleteAccount');
+    await deletionPage.fill('#deleteAccountPassword', 'secret123');
+    await deletionPage.click('#deleteAccountOk');
+    await deletionPage.waitForFunction(() => document.getElementById('authStatus').innerText.includes('scheduled'));
+    check(accountDeletionCalls === 1 &&
+      await deletionPage.evaluate(() => !localStorage.getItem('mothmate.auth') &&
+        Boolean(localStorage.getItem('mothmate.accountDeletion.u1'))),
+    'account deletion: schedules recovery period, signs out, and stores the local expiry marker');
+    await deletionCtx.close(); }
+
+  // ---------- pending account recovery ----------
+  { const recoveryCtx = await browser.newContext();
+    const pendingAuth = { ...auth, user: { ...auth.user, deletion_requested_at: new Date().toISOString() } };
+    await recoveryCtx.addInitScript(a => {
+      if (!localStorage.getItem('mothmate.auth')) {
+        localStorage.setItem('mothmate.auth', JSON.stringify(a));
+        localStorage.setItem('mothmate.accountDeletion.' + a.user.id, a.user.deletion_requested_at);
+      }
+    }, pendingAuth);
+    const recoveryPage = await recoveryCtx.newPage();
+    await recoveryPage.goto(base + '/');
+    await recoveryPage.waitForSelector('#accountRecoveryModal:not([hidden])');
+    check(await recoveryPage.isVisible('#cancelAccountDeletion'),
+      'account recovery: pending deletion shows a restore option');
+    await recoveryPage.click('#cancelAccountDeletion');
+    await recoveryPage.waitForFunction(() =>
+      JSON.parse(localStorage.getItem('mothmate.auth'))?.user?.deletion_requested_at === null &&
+      !localStorage.getItem('mothmate.accountDeletion.u1'));
+    check(accountRecoveryCalls === 1,
+    'account recovery: cancellation clears the pending state and local deletion marker');
+    await recoveryCtx.close(); }
 
   // ---------- load failure shows a Try again button ----------
   { const c2 = await browser.newContext(); await c2.addInitScript(a => { try { localStorage.setItem('mothmate.auth', JSON.stringify(a)); } catch {} }, auth);
@@ -361,7 +472,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.waitForFunction(() => document.querySelectorAll('.row-checkbox').length === 1);
   await page.click('.toast button:has-text("Undo")');
   await page.waitForFunction(() => document.querySelectorAll('.row-checkbox').length === 3);
-  check(db.length === 3 && batchCalls === 1, 'undo: both records put back through one save call');
+  check(db.length === 3 && restoreManyCalls === 1, 'undo: both original records restored by UUID');
   check(db.some(r => r.taxon === 'Taxon 1' && r.quantity === 1 && r.recorder === 'A'), 'undo: restored record keeps its values');
   check(/restored/i.test(await page.locator('.toast').last().innerText()), 'undo: toast confirms the restore');
 
@@ -371,6 +482,14 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.locator('#confirmOk').dblclick({ force: true }).catch(() => {});
   await page.waitForTimeout(500);
   check(delCalls <= 1, 'single delete: a double click sends only one request (' + delCalls + ')');
+  await page.click('#btnSettings');
+  await page.click('#openDeletedRecords');
+  await page.waitForSelector('.deleted-record-item');
+  check(await page.locator('.deleted-record-item').count() === 1, 'recently deleted: shows the deleted record');
+  await page.click('.restore-deleted-record');
+  await page.waitForFunction(() => document.querySelectorAll('.deleted-record-item').length === 0);
+  check(db.length === 3 && deletedDb.size === 0, 'recently deleted: restores the original record');
+  await page.click('#deletedRecordsClose');
 
   // text size, column search, download dialog (features that were already in the app)
   await page.keyboard.press('Alt+5');

@@ -4,7 +4,7 @@
 1. Install Node.js 22 or newer from nodejs.org.
 2. Check `.env` (it sits next to `server.js`). It needs your three Supabase lines. If it is missing, copy `.env.example` to `.env` and fill them in.
 3. The checklist file is already in `data/abh_moth_list.csv`.
-4. In Supabase > SQL Editor, paste and run `supabase-setup.sql` (safe to run again).
+4. In Supabase > SQL Editor, paste and run `supabase-setup.sql` (safe to re-run). Back up the database first; apply schema changes before deploying matching server code.
 5. In a terminal in this folder, run once:  `npm install`   (downloads the packages into `node_modules`, which is not included in the zip)
 
 ## Every time
@@ -29,6 +29,14 @@ The app listens on port 3000. Supabase remains an external managed database; do 
 - In `.env`, remove the `#` from the three lines at the bottom (`NODE_ENV`, `SITE_URL`, `TRUST_PROXY`) and put your real address in `SITE_URL`.
 - Add the same address in Supabase > Authentication > URL configuration.
 - Fill in every [BRACKETED] item in `public/privacy.html` and `public/terms.html`.
+
+## Phase 2 account and record recovery
+- The versioned migration is `supabase/migrations/20261212214128_phase2_data_safety.sql`; `supabase-setup.sql` is its manual SQL Editor copy. Back up first, apply the database changes, then deploy the matching server and front-end code.
+- Record deletion is recoverable for 30 days. Use **Recently deleted** to restore individual records; Undo restores the original record IDs.
+- Audit history keeps actor, timestamp, action and changed field names (not prior field contents) for up to one year, including after account deletion.
+- Account deletion is scheduled for 30 days. Sign in and choose **Restore my account** before the recovery period ends.
+- Admins must be explicitly assigned the `admin` profile role. Admin sign-in then requires a one-time email code. Supabase built-in MFA is not used; configure the Auth email template to show `{{ .Token }}`. Email-code delivery remains subject to your provider and Supabase plan limits.
+- The retention worker is disabled unless `ENABLE_DATA_RETENTION=true` is set in the server environment. Keep it disabled until the migration and deployment have been validated; when enabled, it purges expired record, audit, and account data.
 
 ## What is where
 - `server.js` the server. `public/` the pages (`index.html`, `app.js`, `theme.js`, `dark.css` ...). `data/` the moth checklist.

@@ -288,6 +288,11 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
 }
 .modal-overlay[hidden] { display: none; }
 .modal { background: #fff; border-radius: 20px; max-width: 440px; width: 100%; padding: 28px 28px 22px; box-shadow: 0 20px 60px rgba(0,0,0,0.3); }
+.modal.deleted-records-modal { max-width: 760px; max-height: 85vh; overflow-y: auto; }
+.deleted-records-list { display: grid; gap: 8px; max-height: 48vh; overflow-y: auto; margin-top: 12px; }
+.deleted-record-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; background: var(--green-wash); }
+.deleted-record-item p { min-width: 0; overflow-wrap: anywhere; }
+.deleted-record-item .subtle { margin-top: 2px; }
 .bulk-edit-modal { max-width: 900px; max-height: calc(100vh - 40px); overflow-y: auto; }
 .bulk-edit-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
 .bulk-edit-grid label { display: block; min-width: 0; font-size: 12px; font-weight: 600; color: var(--green-dark); }
@@ -594,6 +599,16 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <button type="submit" class="btn-primary" id="authSubmit">Sign in</button>
       <p class="auth-forgot" id="forgotWrap"><button type="button" class="link-btn" id="btnForgot">Forgot your password?</button></p>
       <p id="authStatus" class="status" role="alert"></p>
+    </form>
+    <form id="adminOtpForm" hidden>
+      <p class="auth-hint">Enter the code sent to the email address on your admin account.</p>
+      <div class="auth-field"><label for="adminOtpCode">Email verification code</label><input id="adminOtpCode" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required></div>
+      <button type="submit" class="btn-primary" id="adminOtpSubmit">Verify and sign in</button>
+      <div class="set-actions">
+        <button type="button" class="btn-secondary" id="adminOtpResend">Send a new code</button>
+        <button type="button" class="btn-ghost" id="adminOtpBack">Back to sign in</button>
+      </div>
+      <p id="adminOtpStatus" class="status" role="alert"></p>
     </form>
     <p class="auth-note">Your records are private to your account.</p>
     <p class="auth-links"><a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a> &middot; <a href="/terms" target="_blank" rel="noopener">Terms of Use</a></p>
@@ -1041,8 +1056,10 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <div class="set-actions">
         <button type="button" class="btn-primary" id="setDownload">Download all my records</button>
         <button type="button" class="btn-secondary" id="setImport">Import records</button>
+        <button type="button" class="btn-secondary" id="openDeletedRecords">Recently deleted</button>
       </div>
       <p class="status" id="setDlStatus"></p>
+      <p class="status" id="deletedRecordsStatus"></p>
     </section>
 
     <section class="set-card set-help" aria-labelledby="setHelpH">
@@ -1062,7 +1079,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 
     <section class="set-card wide danger" aria-labelledby="setDangerH">
       <h3 id="setDangerH">Delete account</h3>
-      <p class="subtle">Permanently deletes your account and every record in it. Download your records first, because this cannot be undone.</p>
+      <p class="subtle">Your account and records will be scheduled for permanent deletion after 30 days. Sign in during that period to restore them.</p>
       <div class="set-actions"><button type="button" class="btn-danger" id="btnDeleteAccount">Delete my account</button></div>
     </section>
   </div>
@@ -1140,12 +1157,37 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 <div class="modal-overlay" id="deleteAccountModal" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="deleteAccountTitle">
     <h3 id="deleteAccountTitle">Delete your account?</h3>
-    <p>This permanently deletes your account and all of your records. It cannot be undone. Download a copy of your records first (All Records, then Download).</p>
+    <p>Your account and records will be recoverable for 30 days, then permanently deleted. Sign in during that period to cancel deletion. Download a copy first (All Records, then Download).</p>
     <div class="field" style="margin-top:12px"><label for="deleteAccountPassword">Enter your password to confirm</label><input id="deleteAccountPassword" type="password" autocomplete="current-password"></div>
     <p class="status error" id="deleteAccountStatus" role="alert"></p>
     <div class="modal-actions">
       <button type="button" class="btn-secondary" id="deleteAccountCancel">Cancel</button>
-      <button type="button" class="btn-danger" id="deleteAccountOk">Delete everything</button>
+      <button type="button" class="btn-danger" id="deleteAccountOk">Schedule deletion</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="deletedRecordsModal" hidden>
+  <div class="modal deleted-records-modal" role="dialog" aria-modal="true" aria-labelledby="deletedRecordsTitle">
+    <h3 id="deletedRecordsTitle">Recently deleted records</h3>
+    <p class="subtle">Records can be restored for 30 days after deletion. After that, they are permanently removed.</p>
+    <div id="deletedRecordsList" class="deleted-records-list"></div>
+    <p class="status" id="deletedRecordsModalStatus" role="status"></p>
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary" id="deletedRecordsClose">Close</button>
+      <button type="button" class="btn-secondary" id="deletedRecordsMore" hidden>Load more</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="accountRecoveryModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="accountRecoveryTitle">
+    <h3 id="accountRecoveryTitle">Account deletion is pending</h3>
+    <p id="accountRecoveryMessage"></p>
+    <p class="status" id="accountRecoveryStatus" role="status"></p>
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary" id="accountRecoverySignOut">Sign out</button>
+      <button type="button" class="btn-primary" id="cancelAccountDeletion">Restore my account</button>
     </div>
   </div>
 </div>

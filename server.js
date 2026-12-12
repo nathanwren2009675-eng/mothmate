@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
 const path = require('path');
+const crypto = require('crypto');
 
 const app = express();
 
@@ -199,7 +200,11 @@ function makeCounter(max, windowMs) {
   };
 }
 const forgotPerEmail = makeCounter(3, 60 * 60 * 1000);   // at most 3 reset emails an hour to any one address
+const adminMfaEmailLimiter = makeCounter(3, 60 * 60 * 1000);
 const refreshLimiter = rateLimit(120, 15 * 60 * 1000);
+const adminMfaChallenges = new Map();
+const ADMIN_MFA_CHALLENGE_TTL_MS = 10 * 60 * 1000;
+const ADMIN_MFA_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 // ---- authentication -----------------------------------------------------------
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
@@ -213,21 +218,37 @@ function validCredentials(email, password) {
 const USERNAME_RE = /^[A-Za-z0-9_.-]{3,20}$/;
 const SITE_URL = process.env.SITE_URL || '';   // where the email-confirmation link should send people
 
-async function publicUser(u) {
-  let username = '';
-  try {
-    const { data } = await dataDb.from('profiles').select('username').eq('id', u.id).maybeSingle();
-    if (data) username = data.username;
-  } catch (err) { /* profiles table missing -> no username */ }
-  return { id: u.id, email: u.email, username };
+async function getAccountProfile(userId) {
+  const { data, error } = await dataDb.from('profiles')
+    .select('id, username, role, deletion_requested_at')
+    .eq('id', userId)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
 }
-async function sessionPayload(session) {
+function publicUser(u, profile) {
+  return {
+    id: u.id,
+    email: u.email,
+    username: profile ? profile.username : '',
+    deletion_requested_at: profile ? profile.deletion_requested_at : null
+  };
+}
+async function sessionPayload(session, profile) {
+  const accountProfile = profile || await getAccountProfile(session.user.id);
+  if (!accountProfile) throw new Error('Account profile is missing.');
   return {
     access_token: session.access_token,
     refresh_token: session.refresh_token,
     expires_at: session.expires_at,
-    user: await publicUser(session.user)
+    user: publicUser(session.user, accountProfile)
   };
+}
+function pruneAdminMfaChallenges() {
+  const now = Date.now();
+  for (const [id, challenge] of adminMfaChallenges) {
+    if (now >= challenge.expiresAt) adminMfaChallenges.delete(id);
+  }
 }
 
 // Create an account (email + username + password)
@@ -258,16 +279,18 @@ app.post('/api/auth/signup', authLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Could not create the account. If you already have one, please sign in.' });
     }
 
-    const { error: profErr } = await dataDb.from('profiles').insert({ id: data.user.id, username: uname, username_lower: unameLower });
+    const profile = { id: data.user.id, username: uname, role: 'user', deletion_requested_at: null };
+    const { error: profErr } = await dataDb.from('profiles').insert({ ...profile, username_lower: unameLower });
     if (profErr) {
       console.error('Profile insert error:', profErr.message);
-      try { await dataDb.auth.admin.deleteUser(data.user.id); } catch (e) { /* best effort */ }
+      const { error: cleanupErr } = await dataDb.auth.admin.deleteUser(data.user.id);
+      if (cleanupErr) console.error('Signup cleanup failed:', cleanupErr.message);
       return res.status(400).json({ error: profErr.code === '23505' ? 'That username is already taken.' : 'Could not create the account. Please try again.' });
     }
 
     // If email confirmation is switched on in Supabase there is no session until the link is clicked.
     if (!data.session) return res.json({ needsConfirmation: true });
-    res.json(await sessionPayload(data.session));
+    res.json(await sessionPayload(data.session, profile));
   } catch (err) {
     console.error('Signup error:', err);
     res.status(500).json({ error: 'Something went wrong. Please try again.' });
@@ -297,10 +320,120 @@ app.post('/api/auth/signin', authLimiter, async (req, res) => {
 
     const { data, error } = await authDb.auth.signInWithPassword({ email: loginEmail, password });
     if (error || !data.session) return res.status(401).json(BAD);
-    res.json(await sessionPayload(data.session));
+    const profile = await getAccountProfile(data.user.id);
+    if (!profile) return res.status(401).json(BAD);
+    if (profile.role === 'admin') {
+      if (!data.user.email || !adminMfaEmailLimiter(data.user.email.toLowerCase())) {
+        return res.status(429).json({ error: 'Too many verification codes requested. Please try again later.' });
+      }
+      const { error: otpErr } = await authDb.auth.signInWithOtp({
+        email: data.user.email,
+        options: { shouldCreateUser: false }
+      });
+      if (otpErr) {
+        console.error('Admin verification email failed:', otpErr.message);
+        return res.status(503).json({ error: 'Could not send the admin verification code. Please try again later.' });
+      }
+      pruneAdminMfaChallenges();
+      while (adminMfaChallenges.size >= 1000) {
+        adminMfaChallenges.delete(adminMfaChallenges.keys().next().value);
+      }
+      const challengeId = crypto.randomUUID();
+      adminMfaChallenges.set(challengeId, {
+        userId: data.user.id,
+        email: data.user.email,
+        passwordSession: data.session,
+        attempts: 0,
+        expiresAt: Date.now() + ADMIN_MFA_CHALLENGE_TTL_MS
+      });
+      return res.json({ needsAdminMfa: true, challengeId });
+    }
+    res.json(await sessionPayload(data.session, profile));
   } catch (err) {
     console.error('Signin error:', err);
     res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  }
+});
+
+app.post('/api/auth/admin-mfa/verify', authLimiter, async (req, res) => {
+  try {
+    const { challengeId, code } = req.body || {};
+    if (typeof challengeId !== 'string' || !/^[0-9a-f-]{36}$/i.test(challengeId) ||
+        typeof code !== 'string' || !/^\d{4,10}$/.test(code)) {
+      return res.status(400).json({ error: 'Enter the verification code from your email.' });
+    }
+    pruneAdminMfaChallenges();
+    const challenge = adminMfaChallenges.get(challengeId);
+    if (!challenge || challenge.attempts >= 5) {
+      adminMfaChallenges.delete(challengeId);
+      return res.status(400).json({ error: 'That verification code expired. Sign in again to request a new one.' });
+    }
+    challenge.attempts++;
+    const { data, error } = await authDb.auth.verifyOtp({
+      email: challenge.email,
+      token: code,
+      type: 'email'
+    });
+    if (error || !data || !data.user || !data.session || data.user.id !== challenge.userId) {
+      if (challenge.attempts >= 5) adminMfaChallenges.delete(challengeId);
+      return res.status(400).json({ error: 'The verification code is incorrect or expired.' });
+    }
+
+    const profile = await getAccountProfile(challenge.userId);
+    if (!profile || profile.role !== 'admin') {
+      adminMfaChallenges.delete(challengeId);
+      return res.status(403).json({ error: 'Admin access is no longer enabled.' });
+    }
+    const { data: claimData, error: claimsErr } = await dataDb.auth.getClaims(data.session.access_token);
+    const sessionId = claimData && claimData.claims && claimData.claims.session_id;
+    if (claimsErr || typeof sessionId !== 'string' || !/^[0-9a-f-]{36}$/i.test(sessionId)) {
+      console.error('Admin session verification failed:', claimsErr ? claimsErr.message : 'missing session id');
+      return res.status(401).json({ error: 'Please sign in again.' });
+    }
+    const { error: saveErr } = await dataDb.from('admin_mfa_sessions').upsert({
+      session_id: sessionId,
+      user_id: challenge.userId,
+      verified_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + ADMIN_MFA_SESSION_TTL_MS).toISOString()
+    }, { onConflict: 'session_id' });
+    if (saveErr) throw saveErr;
+
+    const { error: revokeErr } = await dataDb.auth.admin.signOut(challenge.passwordSession.access_token, 'local');
+    if (revokeErr) console.error('Pre-verification session cleanup failed:', revokeErr.message);
+    adminMfaChallenges.delete(challengeId);
+    res.json(await sessionPayload(data.session, profile));
+  } catch (err) {
+    console.error('Admin verification failed:', err);
+    res.status(500).json({ error: 'Could not verify the code. Please try again.' });
+  }
+});
+
+app.post('/api/auth/admin-mfa/resend', authLimiter, async (req, res) => {
+  try {
+    const { challengeId } = req.body || {};
+    if (typeof challengeId !== 'string' || !/^[0-9a-f-]{36}$/i.test(challengeId)) {
+      return res.status(400).json({ error: 'Sign in again to request a new code.' });
+    }
+    pruneAdminMfaChallenges();
+    const challenge = adminMfaChallenges.get(challengeId);
+    if (!challenge) return res.status(400).json({ error: 'That verification request expired. Sign in again.' });
+    if (!adminMfaEmailLimiter(challenge.email.toLowerCase())) {
+      return res.status(429).json({ error: 'Too many verification codes requested. Please try again later.' });
+    }
+    const { error } = await authDb.auth.signInWithOtp({
+      email: challenge.email,
+      options: { shouldCreateUser: false }
+    });
+    if (error) {
+      console.error('Admin verification resend failed:', error.message);
+      return res.status(503).json({ error: 'Could not send another code. Please try again later.' });
+    }
+    challenge.attempts = 0;
+    challenge.expiresAt = Date.now() + ADMIN_MFA_CHALLENGE_TTL_MS;
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Admin verification resend failed:', err);
+    res.status(500).json({ error: 'Could not send another code. Please try again later.' });
   }
 });
 
@@ -317,28 +450,50 @@ app.post('/api/auth/refresh', refreshLimiter, async (req, res) => {
   }
 });
 
-// Checks the Bearer token with Supabase and attaches req.user. Everything under /api (except /api/auth/*) needs it.
-async function requireAuth(req, res, next) {
+// Checks the Bearer token with Supabase and attaches the user and profile.
+async function authenticate(req, res, next, allowPendingDeletion) {
   try {
     const header = req.headers.authorization || '';
     const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
     if (!token) return res.status(401).json({ error: 'Please sign in.' });
     const { data, error } = await dataDb.auth.getUser(token);
     if (error || !data || !data.user) return res.status(401).json({ error: 'Please sign in.' });
+    const profile = await getAccountProfile(data.user.id);
+    if (!profile) return res.status(403).json({ error: 'Account setup is incomplete.' });
+    if (profile.deletion_requested_at && !allowPendingDeletion) {
+      return res.status(403).json({
+        error: 'This account is scheduled for deletion. Sign in to restore it.',
+        code: 'ACCOUNT_DELETION_PENDING',
+        deletion_requested_at: profile.deletion_requested_at
+      });
+    }
     req.user = data.user;
     req.token = token;
+    req.profile = profile;
+    try {
+      const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+      req.sessionId = typeof claims.session_id === 'string' ? claims.session_id : null;
+    } catch (claimErr) {
+      console.error('Auth token claims could not be read:', claimErr.message);
+      return res.status(401).json({ error: 'Please sign in again.' });
+    }
     next();
   } catch (err) {
     console.error('Auth check error:', err);
-    res.status(401).json({ error: 'Please sign in.' });
+    res.status(500).json({ error: 'Could not verify the account.' });
   }
 }
+function requireAuth(req, res, next) { return authenticate(req, res, next, false); }
+function requireAuthAllowPending(req, res, next) { return authenticate(req, res, next, true); }
 
-app.get('/api/auth/me', requireAuth, async (req, res) => {
-  res.json({ user: await publicUser(req.user) });
+app.get('/api/auth/me', requireAuthAllowPending, async (req, res) => {
+  res.json({ user: publicUser(req.user, req.profile) });
 });
-app.post('/api/auth/signout', requireAuth, async (req, res) => {
-  try { await dataDb.auth.admin.signOut(req.token); } catch (err) { /* best effort */ }
+app.post('/api/auth/signout', requireAuthAllowPending, async (req, res) => {
+  const { error } = await dataDb.auth.admin.signOut(req.token);
+  if (error) console.error('Signout failed:', error.message);
+  try { await clearAdminMfaSession(req.user.id, req.sessionId); }
+  catch (err) { console.error('Admin session cleanup failed:', err.message); }
   res.json({ success: true });
 });
 
@@ -386,7 +541,10 @@ app.post('/api/auth/reset', authLimiter, async (req, res) => {
     }
     const { error: upErr } = await dataDb.auth.admin.updateUserById(data.user.id, { password });
     if (upErr) { console.error('Password reset error:', upErr.message); return res.status(400).json({ error: 'Could not set the new password. Please try again.' }); }
-    try { await dataDb.auth.admin.signOut(access_token, 'global'); } catch (e) { /* best effort: signs out other devices */ }
+    const { error: signoutErr } = await dataDb.auth.admin.signOut(access_token, 'global');
+    if (signoutErr) console.error('Password reset session cleanup failed:', signoutErr.message);
+    try { await clearAdminMfaSession(data.user.id); }
+    catch (cleanupErr) { console.error('Password reset admin-session cleanup failed:', cleanupErr.message); }
     res.json({ success: true });
   } catch (err) {
     console.error('Reset error:', err);
@@ -394,24 +552,43 @@ app.post('/api/auth/reset', authLimiter, async (req, res) => {
   }
 });
 
-// Delete the signed-in user's account and every record they own. The password is asked for again first.
+// Schedule the signed-in user's account and active records for deletion. The password is rechecked first.
 app.post('/api/auth/delete-account', authLimiter, requireAuth, async (req, res) => {
   try {
     const { password } = req.body || {};
     if (typeof password !== 'string' || !password || !req.user.email) return res.status(400).json({ error: 'Please enter your password.' });
     const { data: check, error: pwErr } = await authDb.auth.signInWithPassword({ email: req.user.email, password });
     if (pwErr || !check || !check.session) return res.status(400).json({ error: 'That password is not correct.' });
+    const { error: checkSessionSignoutErr } = await dataDb.auth.admin.signOut(check.session.access_token, 'local');
+    if (checkSessionSignoutErr) console.error('Account deletion password-check session cleanup failed:', checkSessionSignoutErr.message);
     const id = req.user.id;
+    const { data: requestedAt, error: requestErr } = await dataDb.rpc('request_account_deletion', { p_user_id: id });
+    if (requestErr) throw requestErr;
     dropLoadCache(id);
-    const { error: recErr } = await dataDb.from('records').delete().eq('user_id', id);
-    if (recErr) throw recErr;
-    try { await dataDb.from('profiles').delete().eq('id', id); } catch (e) { /* may already cascade */ }
-    const { error: delErr } = await dataDb.auth.admin.deleteUser(id);
-    if (delErr) throw delErr;
-    res.json({ success: true });
+    const { error: signoutErr } = await dataDb.auth.admin.signOut(req.token, 'global');
+    if (signoutErr) console.error('Account deletion signout failed:', signoutErr.message);
+    try { await clearAdminMfaSession(id); }
+    catch (cleanupErr) { console.error('Account deletion admin-session cleanup failed:', cleanupErr.message); }
+    res.json({
+      success: true,
+      deletion_requested_at: requestedAt,
+      permanent_deletion_at: new Date(new Date(requestedAt).getTime() + 30 * 24 * 60 * 60 * 1000).toISOString()
+    });
   } catch (err) {
     console.error('Delete-account error:', err);
-    res.status(500).json({ error: 'Could not delete the account. Please try again, or contact us.' });
+    res.status(500).json({ error: 'Could not schedule account deletion. Please try again, or contact us.' });
+  }
+});
+
+app.post('/api/auth/cancel-account-deletion', authLimiter, requireAuthAllowPending, async (req, res) => {
+  try {
+    const { error } = await dataDb.rpc('cancel_account_deletion', { p_user_id: req.user.id });
+    if (error) throw error;
+    dropLoadCache(req.user.id);
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Account deletion recovery failed:', err);
+    res.status(400).json({ error: 'Could not restore the account. The 30-day recovery period may have expired.' });
   }
 });
 
@@ -427,7 +604,10 @@ app.post('/api/auth/change-password', authLimiter, requireAuth, async (req, res)
     if (pwErr || !check || !check.session) return res.status(400).json({ error: 'Your current password is not correct.' });
     const { error: upErr } = await dataDb.auth.admin.updateUserById(req.user.id, { password });
     if (upErr) { console.error('Change-password error:', upErr.message); return res.status(400).json({ error: 'Could not change the password. Please try again.' }); }
-    try { await dataDb.auth.admin.signOut(check.session.access_token, 'global'); } catch (e) { /* best effort */ }
+    const { error: signoutErr } = await dataDb.auth.admin.signOut(check.session.access_token, 'global');
+    if (signoutErr) console.error('Change-password session cleanup failed:', signoutErr.message);
+    try { await clearAdminMfaSession(req.user.id); }
+    catch (cleanupErr) { console.error('Change-password admin-session cleanup failed:', cleanupErr.message); }
     res.json({ success: true });
   } catch (err) {
     console.error('Change-password error:', err);
@@ -436,9 +616,50 @@ app.post('/api/auth/change-password', authLimiter, requireAuth, async (req, res)
 });
 
 // Sign out of every device (use this if you think someone else has your session).
-app.post('/api/auth/signout-everywhere', authLimiter, requireAuth, async (req, res) => {
-  try { await dataDb.auth.admin.signOut(req.token, 'global'); } catch (err) { /* best effort */ }
+app.post('/api/auth/signout-everywhere', authLimiter, requireAuthAllowPending, async (req, res) => {
+  const { error } = await dataDb.auth.admin.signOut(req.token, 'global');
+  if (error) console.error('Signout-everywhere failed:', error.message);
+  try { await clearAdminMfaSession(req.user.id); }
+  catch (err) { console.error('Admin session cleanup failed:', err.message); }
   res.json({ success: true });
+});
+
+async function clearAdminMfaSession(userId, sessionId) {
+  if (sessionId === null) return;
+  let query = dataDb.from('admin_mfa_sessions').delete().eq('user_id', userId);
+  if (sessionId) query = query.eq('session_id', sessionId);
+  const { error } = await query;
+  if (error) throw error;
+}
+
+async function requireAdmin(req, res, next) {
+  if (!req.profile || req.profile.role !== 'admin') {
+    return res.status(403).json({ error: 'Admin access required.' });
+  }
+  try {
+    const { data, error } = await dataDb.auth.getClaims(req.token);
+    const sessionId = data && data.claims && data.claims.session_id;
+    if (error || typeof sessionId !== 'string') {
+      return res.status(401).json({ error: 'Please sign in again.' });
+    }
+    const { data: proof, error: proofErr } = await dataDb.from('admin_mfa_sessions')
+      .select('session_id')
+      .eq('session_id', sessionId)
+      .eq('user_id', req.user.id)
+      .gt('expires_at', new Date().toISOString())
+      .maybeSingle();
+    if (proofErr) throw proofErr;
+    if (!proof) return res.status(403).json({ error: 'Verify the email code by signing in again.', code: 'ADMIN_MFA_REQUIRED' });
+    req.adminSessionId = sessionId;
+    next();
+  } catch (err) {
+    console.error('Admin authorization failed:', err);
+    res.status(500).json({ error: 'Could not verify admin access.' });
+  }
+}
+
+app.get('/api/admin/me', requireAuth, requireAdmin, (req, res) => {
+  res.json({ user_id: req.user.id, role: 'admin', mfa_verified: true });
 });
 
 // ---- records: every query is limited to the signed-in user -----------------------
@@ -447,6 +668,11 @@ const TEXT_FIELDS = ['code', 'taxon', 'common', 'location', 'grid_reference', 'v
 const GROUPS = ['Moths', 'Plants', 'Other wildlife'];
 const LONG_FIELDS = new Set(['comment', 'source']);
 const MAX_BATCH = 500000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function normalizeRecordId(id) {
+  if (Number.isSafeInteger(id) && id > 0) return String(id);
+  return typeof id === 'string' && /^\d{1,64}$/.test(id) ? id : null;
+}
 
 // Only known columns are accepted; id / user_id / anything else sent by the browser is ignored.
 // user_id is always set here, from the verified token.
@@ -481,7 +707,8 @@ const loadVersion = new Map();        // user id -> counter, so a slow load can'
 const LOAD_TTL_MS = 5 * 60 * 1000, LOAD_CACHE_USERS = 5, LOAD_PAGE = 1000, LOAD_PARALLEL = 6;
 function dropLoadCache(uid) { loadVersion.set(uid, (loadVersion.get(uid) || 0) + 1); loadCache.delete(uid); }
 async function fetchAllRecords(uid) {
-  const q = () => dataDb.from('records').select('*', { count: 'exact' }).eq('user_id', uid).order('id', { ascending: true });
+  const q = () => dataDb.from('records').select('*', { count: 'exact' })
+    .eq('user_id', uid).is('deleted_at', null).order('id', { ascending: true });
   const first = await q().range(0, LOAD_PAGE - 1);
   if (first.error) throw first.error;
   const all = first.data || [];
@@ -494,7 +721,9 @@ async function fetchAllRecords(uid) {
   const worker = async () => {
     while (next < starts.length) {
       const i = next++;
-      const { data, error } = await dataDb.from('records').select('*').eq('user_id', uid).order('id', { ascending: true }).range(starts[i], starts[i] + LOAD_PAGE - 1);
+      const { data, error } = await dataDb.from('records').select('*')
+        .eq('user_id', uid).is('deleted_at', null)
+        .order('id', { ascending: true }).range(starts[i], starts[i] + LOAD_PAGE - 1);
       if (error) throw error;
       pages[i] = data || [];
     }
@@ -523,15 +752,112 @@ app.get('/api/load', requireAuth, async (req, res) => {
   }
 });
 
-// Delete a single record (own records only)
+app.get('/api/records/deleted', requireAuth, async (req, res) => {
+  try {
+    const offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1000000) {
+      return res.status(400).json({ error: 'Invalid page offset.' });
+    }
+    const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const { data, error, count } = await dataDb.from('records')
+      .select('*', { count: 'exact' })
+      .eq('user_id', req.user.id)
+      .not('deleted_at', 'is', null)
+      .gt('deleted_at', cutoff)
+      .order('deleted_at', { ascending: false })
+      .range(offset, offset + 99);
+    if (error) throw error;
+    const records = (data || []).map(({ user_id, ...record }) => record);
+    res.json({ records, hasMore: offset + records.length < (count || 0) });
+  } catch (err) {
+    console.error('Recently deleted records load failed:', err);
+    res.status(500).json({ error: 'Could not load recently deleted records.' });
+  }
+});
+
+app.post('/api/records/:recordUuid/restore', requireAuth, async (req, res) => {
+  try {
+    const { recordUuid } = req.params;
+    if (!UUID_RE.test(recordUuid)) return res.status(400).json({ error: 'Invalid record ID.' });
+    const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const { data, error } = await dataDb.from('records')
+      .update({ deleted_at: null })
+      .eq('record_uuid', recordUuid)
+      .eq('user_id', req.user.id)
+      .not('deleted_at', 'is', null)
+      .gt('deleted_at', cutoff)
+      .select('id')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: 'Record not found or its recovery period has expired.' });
+    dropLoadCache(req.user.id);
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Record restore failed:', err);
+    res.status(500).json({ error: 'Could not restore the record.' });
+  }
+});
+
+app.post('/api/records/restore-many', requireAuth, async (req, res) => {
+  try {
+    const { recordUuids } = req.body || {};
+    if (!Array.isArray(recordUuids) || recordUuids.length < 1 || recordUuids.length > 1000 ||
+        !recordUuids.every(id => typeof id === 'string' && UUID_RE.test(id))) {
+      return res.status(400).json({ error: 'No valid record IDs provided.' });
+    }
+    const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const { data, error } = await dataDb.from('records')
+      .update({ deleted_at: null })
+      .eq('user_id', req.user.id)
+      .in('record_uuid', recordUuids)
+      .not('deleted_at', 'is', null)
+      .gt('deleted_at', cutoff)
+      .select('record_uuid');
+    if (error) throw error;
+    dropLoadCache(req.user.id);
+    res.json({ success: true, restored: (data || []).length });
+  } catch (err) {
+    console.error('Records restore failed:', err);
+    res.status(500).json({ error: 'Could not restore the selected records.' });
+  }
+});
+
+app.get('/api/records/:recordUuid/history', requireAuth, async (req, res) => {
+  try {
+    const { recordUuid } = req.params;
+    if (!UUID_RE.test(recordUuid)) return res.status(400).json({ error: 'Invalid record ID.' });
+    const cutoff = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString();
+    const { data, error } = await dataDb.from('record_audit')
+      .select('action, version, changed_fields, created_at')
+      .eq('user_id', req.user.id)
+      .eq('record_uuid', recordUuid)
+      .gte('created_at', cutoff)
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (error) throw error;
+    res.json({ history: data || [] });
+  } catch (err) {
+    console.error('Record history load failed:', err);
+    res.status(500).json({ error: 'Could not load record history.' });
+  }
+});
+
+// Delete a single record to the 30-day recovery bin (own records only).
 app.post('/api/delete', requireAuth, async (req, res) => {
   try {
     const { id } = req.body || {};
-    if (typeof id !== 'string') return res.status(400).json({ error: 'Invalid id' });
-    const { error } = await dataDb.from('records').delete().eq('id', id).eq('user_id', req.user.id);
+    const recordId = normalizeRecordId(id);
+    if (!recordId) return res.status(400).json({ error: 'Invalid id' });
+    const { data, error } = await dataDb.from('records')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', recordId)
+      .eq('user_id', req.user.id)
+      .is('deleted_at', null)
+      .select('id')
+      .maybeSingle();
     dropLoadCache(req.user.id);
     if (error) throw error;
-    res.json({ success: true });
+    res.json({ success: true, deleted: Boolean(data) });
   } catch (err) {
     console.error('Delete error:', err);
     res.status(500).json({ error: 'Could not delete record.' });
@@ -568,6 +894,7 @@ app.patch('/api/records/bulk-update', requireAuth, async (req, res) => {
     const { data, error } = await dataDb.from('records')
       .update(updates)
       .eq('user_id', req.user.id)
+      .is('deleted_at', null)
       .in('id', ids)
       .select('id');
     if (error) throw error;
@@ -595,6 +922,7 @@ app.patch('/api/records/:id', requireAuth, async (req, res) => {
       .update(updates)
       .eq('id', id)
       .eq('user_id', req.user.id)
+      .is('deleted_at', null)
       .select('id')
       .maybeSingle();
     if (error) throw error;
@@ -669,19 +997,21 @@ app.post('/api/records/batch', requireAuth, oneImportAtATime, bigJson, async (re
   }
 });
 
-// Delete multiple records — send { ids: ['uuid1', 'uuid2'] } (own records only)
+// Move multiple records to the 30-day recovery bin (own records only).
 app.post('/api/records/delete-many', requireAuth, async (req, res) => {
   try {
     const { ids } = req.body || {};
     if (!validIds(ids)) return res.status(400).json({ success: false, error: 'No valid IDs provided' });
-    const { error, count } = await dataDb
+    const { data, error } = await dataDb
       .from('records')
-      .delete({ count: 'exact' })
+      .update({ deleted_at: new Date().toISOString() })
       .eq('user_id', req.user.id)
-      .in('id', ids);
+      .is('deleted_at', null)
+      .in('id', ids)
+      .select('id');
     dropLoadCache(req.user.id);
     if (error) throw error;
-    res.json({ success: true, deleted: count });
+    res.json({ success: true, deleted: (data || []).length });
   } catch (err) {
     console.error('Delete-many error:', err);
     res.status(500).json({ success: false, error: 'Could not delete records.' });
@@ -1318,9 +1648,46 @@ app.use((err, req, res, next) => {
   res.status(tooBig ? 413 : badJson ? 400 : 500).json({ error: tooBig ? 'That upload is too large.' : badJson ? 'That request could not be read.' : 'Something went wrong.' });
 });
 
+const RETENTION_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const RETENTION_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
+let retentionSweepRunning = false;
+async function runRetentionSweep() {
+  if (retentionSweepRunning) return;
+  retentionSweepRunning = true;
+  try {
+    const { error: purgeErr } = await dataDb.rpc('purge_expired_private_data');
+    if (purgeErr) throw purgeErr;
+
+    const cutoff = new Date(Date.now() - RETENTION_PERIOD_MS).toISOString();
+    const { data: expired, error: profilesErr } = await dataDb.from('profiles')
+      .select('id')
+      .not('deletion_requested_at', 'is', null)
+      .lte('deletion_requested_at', cutoff)
+      .order('deletion_requested_at', { ascending: true })
+      .limit(100);
+    if (profilesErr) throw profilesErr;
+
+    for (const profile of expired || []) {
+      const { error } = await dataDb.auth.admin.deleteUser(profile.id);
+      if (error) console.error('Expired account deletion failed:', profile.id, error.message);
+    }
+  } catch (err) {
+    console.error('Retention sweep failed:', err);
+  } finally {
+    retentionSweepRunning = false;
+  }
+}
+function startRetentionSweep() {
+  if (!/^(1|true)$/i.test(process.env.ENABLE_DATA_RETENTION || '')) return;
+  void runRetentionSweep();
+  const timer = setInterval(() => { void runRetentionSweep(); }, RETENTION_INTERVAL_MS);
+  timer.unref();
+}
+
 const PORT = process.env.PORT || 3000;
 const server = app.listen(PORT, () => {
   console.log(`MothMate running on http://localhost:${PORT}`);
+  startRetentionSweep();
 });
 server.keepAliveTimeout = 65 * 1000;
 server.headersTimeout = 70 * 1000;

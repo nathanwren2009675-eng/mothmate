@@ -5,7 +5,8 @@ const wildSrc = grab(/function wildMatch/, '\n}\n');
 const amrSrc = grab(/const RESET_METHODS/, 'return methods.length > 0 && methods.every(m => RESET_METHODS.has(m));\n}\n');
 const cntSrc = grab(/function makeCounter/, '\n}\n');
 const cleanSrc = src.slice(src.indexOf('const TEXT_FIELDS'), src.indexOf('const validIds'));
-const mod = new Function(wildSrc + amrSrc + cntSrc + cleanSrc + '; return { wildMatch, signInMethods, isResetToken, makeCounter, cleanRecord, serverRecordKey };')();
+const recordIdSrc = grab(/function normalizeRecordId/, '\n}\n');
+const mod = new Function(wildSrc + amrSrc + cntSrc + cleanSrc + recordIdSrc + '; return { wildMatch, signInMethods, isResetToken, makeCounter, cleanRecord, serverRecordKey, normalizeRecordId };')();
 const mapGuardStart = src.indexOf('const MAP_GOOGLE_DOMAINS');
 const mapGuardEnd = src.indexOf("\n\napp.get('/api/resolve-map'", mapGuardStart);
 if (mapGuardStart < 0 || mapGuardEnd < 0) throw new Error('missing Google Maps URL guard');
@@ -51,7 +52,13 @@ ok(!isAllowedGoogleMapsUrl(new URL('http://google.com/maps')), 'plain HTTP Googl
 const c = mod.makeCounter(3, 60000); const r = [1, 2, 3, 4, 5].map(() => c('a@b.c')); 
 ok(JSON.stringify(r) === '[true,true,true,false,false]', 'counter limit'); ok(c('other@b.c') === true, 'counter is per key');
 
-// 5. record cleaning is allowlisted, scoped to the verified user, and strips unsafe control characters.
+// 5. bigint record IDs arrive as either numbers or decimal strings.
+ok(mod.normalizeRecordId(123) === '123', 'safe numeric record id is normalized');
+ok(mod.normalizeRecordId('12345678901234567890') === '12345678901234567890', 'large bigint string stays exact');
+ok(mod.normalizeRecordId(Number.MAX_SAFE_INTEGER + 1) === null, 'unsafe numeric record id is refused');
+ok(mod.normalizeRecordId('1;delete') === null, 'non-decimal record id is refused');
+
+// 6. record cleaning is allowlisted, scoped to the verified user, and strips unsafe control characters.
 const cleaned = mod.cleanRecord({
   id: 'browser-id',
   user_id: 'attacker-id',

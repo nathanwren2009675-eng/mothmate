@@ -9,7 +9,7 @@ Already good: every record query is limited to the signed-in user (the user id c
 | Ref | Sev | Finding | Result |
 |---|---|---|---|
 | F-01 | HIGH | `/api/auth/reset` accepted any valid session token, so a stolen token could change the password | Fixed: only tokens from a reset email are accepted. Unit-tested; **needs one real reset-email test** (see 6) |
-| F-02 | HIGH | Row-level security unknown | `records` already protected (RLS on, no policies). `profiles` fixed in `supabase-setup.sql`, **you must run it** |
+| F-02 | HIGH | `records` RLS was bypassed by the permissive `Allow all access` policy in the captured schema | `supabase-setup.sql` now drops that policy. Verified against the local restored DB: anon visibility fell from 238,452 rows to 0; an authenticated owner saw 108,051 rows and a different user saw 0. Production was not changed; review and apply the SQL there. |
 | F-03 | HIGH | Live-looking keys were in the uploaded `_env` | **You must rotate** the Supabase service-role and anon keys. `.gitignore` does ignore `.env`. Git history not seen (BLOCKED) |
 | F-04 | MED | Tokens in localStorage + CSP allowed inline scripts | Mitigated: page script moved to `app.js`, CSP now `script-src 'self'`; an injected inline script is blocked (browser-tested). Tokens still in localStorage (DEFERRED, see 5) |
 | F-05 | MED | Huge imports could fill server memory | One import at a time per user. Size limits kept so your big imports still work |
@@ -36,7 +36,7 @@ No dependency was added to the app. Playwright is only for running `test/e2e.js`
 
 ## 4. Test results (what really ran)
 - Unit (`npm test`): wildcard matcher vs old regex (175,033 cases), reset-token rules (8), per-email counter: all pass.
-- Browser (`test/e2e.js`, headless Chromium, mock API, same CSP as the server): all checks pass. Coverage includes sign-in, CSP, loading and retry, record operations, Add Record field styling, Settings layout and password form, dashboard labels, offline behavior, responsive widths, and light/dark theme consistency.
+- Browser (`test/e2e.js`, headless Chromium, mock API, same CSP as the server): all checks pass. Coverage includes admin email-code UI, pending-account recovery, deleted-record restore/Undo, CSP, loading and retry, record operations, Settings layout, dashboard labels, offline behavior, responsive widths, and light/dark theme consistency.
 - Screens (`test/shots.js`): every screen, the delete window, notifications, a padlocked form and the sign-in page captured in light and dark and checked by eye; the automatic contrast scan of all visible text finds none below 4.5:1 (3:1 for large text) in either theme.
 - The local server starts successfully. Not rechecked in this pass: `npm audit`, live header scan, Lighthouse, load tests (13.9), real Supabase checks (cross-user access, logout invalidation, RLS), screen-reader testing, link previews on real platforms.
 
@@ -75,9 +75,9 @@ Statuses: IT = implemented and tested; INT = implemented, not fully tested; AIV 
 
 **Part 4 Authentication.** Audit by code read: AIV. Reset-token fix: IT (unit) / INT (live). Secure cookies: DF (tokens in localStorage; moving to HttpOnly cookies is a redesign). Logout invalidates the real session (global sign-out in code): AIV by read, live replay test BL. Password hashing and reset tokens: Supabase's. No passwords or tokens logged: AIV (all console calls read). Enumeration: AIV (forgot generic; sign-up shows username taken by design). MFA: NA for admins (no admin area); optional user MFA DF.
 
-**Part 5 Authorisation/IDOR.** Every records endpoint filters on the verified user: AIV by code read. Live cross-user tests BL. No admin routes.
+**Part 5 Authorisation/IDOR.** Every records endpoint filters on the verified user: AIV by code read. Local database RLS test passed for anonymous, owner, and different-user claims; production remains unmodified. No admin routes.
 
-**Part 6 Database.** `records` RLS: AIV; `profiles` RLS: INT (run SQL). Service-role key never in browser files: AIV (searched). Least privilege: INT.
+**Part 6 Database.** `records` RLS: locally verified after dropping the permissive policy; production change still pending. `profiles` RLS: INT (run SQL). Service-role key never in browser files: AIV (searched). Least privilege: INT.
 
 **Part 7 Input/injection.** Server validation, parameterised Supabase calls, escaping: AIV by code read; CSP blocks injected scripts: IT. SSRF allow-list: AIV. File uploads: NA (imports are parsed in the browser and sent as JSON). Redirects: AIV (only Google hosts, re-checked each hop).
 
@@ -128,9 +128,41 @@ Verified locally:
 - The app serves the local spreadsheet reader and `/healthz`.
 
 Still blocked or manual:
-- Live Supabase cross-user/RLS tests require a deployed Supabase project and credentials.
+- Local restored-DB cross-user/RLS test passed after removing the permissive policy. A live production test still requires deployment and must follow an approved production change.
 - Forgot-password/reset replay and session invalidation require real email/session testing.
-- DNS, HTTPS, proxy headers, certificate renewal, backups and uptime require hosting access.
-- Docker validation was not possible because Docker is unavailable in this environment.
+- DNS, HTTPS, proxy headers, certificate renewal and uptime checks require hosting access. Automated production backup scheduling and retention still need a user decision; a manual logical backup/restore test is recorded below.
+- Docker deployment validation remains untested. Docker Desktop was installed and used for an isolated local Supabase PostgreSQL recovery test; the local database was stopped afterward and its data volume retained. The temporary unauthenticated Docker TCP socket was disabled after use.
 - Privacy and terms content remains a draft and requires real owner details and legal review.
 - Search Console, social-link previews and live platform checks require deployment.
+
+## 9. Phase 1 inspection and performance baseline
+
+Phase 1 baseline: Node.js/Express serves a single-page app; Supabase Auth and Postgres hold accounts and records; the server uses a service-role client and applies verified-user filters to record queries. Saved Sites, methods, references, presets and display preferences are stored in per-account browser `localStorage`, not in the database. At that baseline there was no admin panel, MFA requirement, audit/version history or soft-delete retention. The bundled taxonomy CSV has 7,166 entries; it is not the user's record dataset.
+
+Lock and Manage behavior inspected:
+- Lock All locks eligible non-empty Add Record fields (except quantity); Unlock All unlocks them without clearing values. Locks are memory-only for the current page. Saved-site selection also locks the site, grid reference and vice county.
+- Manage Sites edits and removes locally stored site entries; changing a site name does not rewrite saved observation locations. Methods, references and presets are similarly managed in browser storage.
+
+Timing-only baseline from the user's signed-in local session (125k-record account; no record data was copied into this report):
+
+| Operation | Measured | Notes |
+|---|---:|---|
+| Cold `/api/load` | 14.47 s | Fresh local Node process; server cache initially empty; fetched the complete account dataset. |
+| Warm `/api/load` | 358 ms | Revisit while the server's 5-minute per-account cache was warm. |
+| Warm dashboard ready | 1.54 s | From browser navigation to dashboard total becoming available. |
+| Open All Records | 38 ms | First view draws 10 rows; the full dataset is already in browser memory. |
+| Comment-filter response | 235 ms | Includes the 200 ms debounce; a no-match filter over the loaded records. |
+| Dashboard tab re-entry | 52 ms | Warm, in-page navigation. |
+| Taxon autocomplete | 1.36 s | From input to suggestion; includes its 250 ms debounce and remote lookup. Exact API-only duration was not captured. |
+
+These are single observations, not statistically repeated benchmarks. Device/network profile was not recorded. No multi-account, concurrent-user, profile, query-plan, or memory measurements were taken. The exact interactive time from submitting login to usable dashboard was not independently timestamped; `/api/load` duration is the defensible cold-start baseline.
+
+Backup/recovery gate: a logical PostgreSQL backup of the production Supabase project was exported as `roles.sql`, `schema.sql` and `data.sql` to a local folder under Documents, outside the repository. These SQL files are plaintext and contain production database data; keep the folder private. The backup was restored successfully to an isolated local Supabase PostgreSQL 17.12 instance. Verification counted 238,452 rows in `public.records` and 1 row in `public.profiles`. Inspection found a permissive `Allow all access` policy on `records`; before removal, an anonymous database role could see all 238,452 rows. After applying the policy drop locally, anonymous visibility was 0, the authenticated owner saw 108,051 rows, and a different user saw 0. `supabase-setup.sql` now removes the legacy policy when run. Production was not modified; applying the SQL there still requires review and approval. The local restore omitted only the `supabase_admin` statement-timeout alteration because Supabase reserves that role; the original backup files were left unchanged. The local stack is stopped and its Docker data volume is retained. The temporary unauthenticated Docker TCP socket was limited to loopback, then disabled and verified closed. This verifies logical database schema and data restoration only; Storage object files and project-level settings are not included. Phase 2 is approved; subsequent production writes remain paused pending explicit authorization.
+
+## 10. Phase 2 account and record safety foundations
+
+- Added a versioned database migration and a matching SQL Editor copy: UUID record identifiers while retaining bigint IDs, record versions, metadata-only audit history, owner-only RLS, recoverable record deletion, account-deletion scheduling/recovery, admin role/MFA-session foundations and an explicit retention RPC.
+- Added server endpoints for email-code admin sign-in, account deletion recovery, record trash/restore/history, and an opt-in daily retention sweep. Admin email OTP depends on the Supabase Auth email template including `{{ .Token }}`; real delivery and Free-plan limits were not tested.
+- Added UI for admin email-code verification, the 30-day account recovery flow, a paginated Recently Deleted view, and UUID-based Undo/restore. Browser tests use a mock API, so they do not prove the real Supabase/email flow.
+- Unit tests, browser end-to-end tests, and JavaScript syntax checks pass. The local Supabase stack is stopped; the Phase 2 migration has not yet been applied or exercised against the retained local restored database. No production SQL, deployment, or retention sweep was run.
+- `ENABLE_DATA_RETENTION` remains off unless explicitly set to `true`. Back up first and apply/validate the database migration before deploying the matching server. No admin account has been assigned; role assignment remains an explicit operator action.

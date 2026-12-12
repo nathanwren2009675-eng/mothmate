@@ -1,5 +1,7 @@
 // ========== ACCOUNT / SESSION ==========
 const AUTH_KEY = 'mothmate.auth';
+const LOCAL_DELETION_PREFIX = 'mothmate.accountDeletion.';
+const ACCOUNT_RECOVERY_MS = 30 * 24 * 60 * 60 * 1000;
 function readAuth() {
   try {
     const a = JSON.parse(localStorage.getItem(AUTH_KEY));
@@ -10,6 +12,21 @@ function storeAuth(a) {
   try { localStorage.setItem(AUTH_KEY, JSON.stringify({ access_token: a.access_token, refresh_token: a.refresh_token, expires_at: a.expires_at, user: a.user })); } catch {}
 }
 function clearAuth() { try { localStorage.removeItem(AUTH_KEY); } catch {} }
+function clearExpiredLocalAccountData() {
+  try {
+    Object.keys(localStorage).filter(key => key.startsWith(LOCAL_DELETION_PREFIX)).forEach(key => {
+      const requestedAt = Date.parse(localStorage.getItem(key));
+      if (!Number.isFinite(requestedAt) || Date.now() < requestedAt + ACCOUNT_RECOVERY_MS) return;
+      const userId = key.slice(LOCAL_DELETION_PREFIX.length);
+      Object.keys(localStorage).filter(item => item.startsWith('mothmate.u.' + userId + '.'))
+        .forEach(item => localStorage.removeItem(item));
+      localStorage.removeItem(key);
+    });
+  } catch (err) {
+    console.warn('Could not clean expired local account settings:', err);
+  }
+}
+clearExpiredLocalAccountData();
 
 // the link in a password-reset email comes back as  .../#access_token=...&type=recovery
 let recoveryToken = null, recoveryProblem = false;
@@ -25,6 +42,7 @@ try {
 } catch (e) {}
 
 let auth = readAuth();
+let accountPending = Boolean(auth && auth.user.deletion_requested_at);
 // Everything this page remembers locally (sites, methods, padlocks, sort) is kept per account,
 // so two people sharing a browser never see each other's data.
 const NS = auth ? 'mothmate.u.' + auth.user.id + '.' : 'mothmate.signedout.';
@@ -64,6 +82,22 @@ function refreshSession() {
   return refreshPromise;
 }
 function forceSignOut() { clearAuth(); location.reload(); }
+function showAccountRecovery(requestedAt) {
+  accountPending = true;
+  if (auth && auth.user) {
+    auth.user.deletion_requested_at = requestedAt || auth.user.deletion_requested_at;
+    storeAuth(auth);
+  }
+  const modal = document.getElementById('accountRecoveryModal');
+  if (!modal) return;
+  const deadline = Date.parse(requestedAt || (auth && auth.user.deletion_requested_at));
+  const expired = Number.isFinite(deadline) && Date.now() >= deadline + ACCOUNT_RECOVERY_MS;
+  document.getElementById('accountRecoveryMessage').textContent = expired
+    ? 'The 30-day recovery period has expired. The account will be permanently deleted during the next retention cleanup.'
+    : 'Your account and records are scheduled for deletion after 30 days. Restore your account before then to keep them.';
+  document.getElementById('cancelAccountDeletion').hidden = expired;
+  modal.hidden = false;
+}
 
 // fetch() that sends the sign-in token, renews it once if it has expired, and signs out if that fails
 async function authFetch(url, opts = {}) {
@@ -73,6 +107,10 @@ async function authFetch(url, opts = {}) {
     if (await refreshSession()) res = await send();
     if (res.status === 401) forceSignOut();
   }
+  if (res.status === 403) {
+    const data = await res.clone().json().catch(() => ({}));
+    if (data.code === 'ACCOUNT_DELETION_PENDING') showAccountRecovery(data.deletion_requested_at);
+  }
   return res;
 }
 
@@ -81,11 +119,33 @@ async function authFetch(url, opts = {}) {
   if (auth) {
     document.body.classList.remove('logged-out');
     document.getElementById('userEmail').textContent = auth.user.username || auth.user.email || '';
+    if (accountPending) showAccountRecovery(auth.user.deletion_requested_at);
     document.getElementById('btnSignOut').onclick = async () => {
       try { await authFetch('/api/auth/signout', { method: 'POST' }); } catch {}
       clearAuth(); location.reload();
     };
-    // delete account: asks for the password again, then removes the account and every record
+    document.getElementById('accountRecoverySignOut').onclick = () => document.getElementById('btnSignOut').click();
+    document.getElementById('cancelAccountDeletion').onclick = async () => {
+      const button = document.getElementById('cancelAccountDeletion');
+      const status = document.getElementById('accountRecoveryStatus');
+      button.disabled = true; status.className = 'status'; status.textContent = 'Restoring...';
+      try {
+        const res = await authFetch('/api/auth/cancel-account-deletion', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not restore the account.');
+        auth.user.deletion_requested_at = null;
+        storeAuth(auth);
+        try { localStorage.removeItem(LOCAL_DELETION_PREFIX + auth.user.id); } catch (storageErr) {
+          console.warn('Could not clear the local account-deletion notice:', storageErr);
+        }
+        accountPending = false;
+        location.reload();
+      } catch (err) {
+        status.className = 'status error'; status.textContent = err.message; button.disabled = false;
+      }
+    };
+
+    // Account deletion is recoverable for 30 days; signing in again can cancel it.
     const dm = document.getElementById('deleteAccountModal');
     const dpw = document.getElementById('deleteAccountPassword');
     const dstatus = document.getElementById('deleteAccountStatus');
@@ -98,14 +158,17 @@ async function authFetch(url, opts = {}) {
     const doDelete = async () => {
       dstatus.className = 'status error';
       if (!dpw.value) { dstatus.textContent = 'Please enter your password.'; return; }
-      dok.disabled = true; dstatus.className = 'status'; dstatus.textContent = 'Deleting...';
+      dok.disabled = true; dstatus.className = 'status'; dstatus.textContent = 'Scheduling deletion...';
       try {
         const res = await authFetch('/api/auth/delete-account', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: dpw.value })
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || 'Could not delete the account.');
-        try { Object.keys(localStorage).filter(k => k.startsWith(NS)).forEach(k => localStorage.removeItem(k)); } catch {}
+        if (!res.ok) throw new Error(data.error || 'Could not schedule account deletion.');
+        try {
+          localStorage.setItem(LOCAL_DELETION_PREFIX + auth.user.id, data.deletion_requested_at || new Date().toISOString());
+          sessionStorage.setItem('mothmate.accountDeletionNotice', 'Account deletion is scheduled. Sign in within 30 days to restore your account and records.');
+        } catch (storageErr) { console.warn('Could not save local account-deletion notice:', storageErr); }
         clearAuth(); location.reload();
       } catch (err) {
         dstatus.className = 'status error'; dstatus.textContent = err.message; dok.disabled = false;
@@ -116,6 +179,7 @@ async function authFetch(url, opts = {}) {
     return;
   }
   const form = document.getElementById('authForm');
+  const adminOtpForm = document.getElementById('adminOtpForm');
   const status = document.getElementById('authStatus');
   const pw = document.getElementById('auth-password');
   const confirmPw = document.getElementById('auth-confirm');
@@ -160,6 +224,13 @@ async function authFetch(url, opts = {}) {
   });
   setMode(mode);
   if (recoveryProblem) { status.className = 'status error'; status.textContent = 'That reset link has expired or was already used. Choose "Forgot your password?" to get a new one.'; }
+  try {
+    const notice = sessionStorage.getItem('mothmate.accountDeletionNotice');
+    if (notice) {
+      sessionStorage.removeItem('mothmate.accountDeletionNotice');
+      status.className = 'status success'; status.textContent = notice;
+    }
+  } catch (storageErr) { console.warn('Could not read the account-deletion notice:', storageErr); }
 
   async function postJSON(url, body) {
     const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -167,6 +238,43 @@ async function authFetch(url, opts = {}) {
     if (!res.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
     return data;
   }
+
+  let adminChallengeId = null;
+  const adminOtpCode = document.getElementById('adminOtpCode');
+  const adminOtpStatus = document.getElementById('adminOtpStatus');
+  document.getElementById('adminOtpBack').onclick = () => {
+    adminChallengeId = null;
+    adminOtpCode.value = '';
+    adminOtpForm.hidden = true;
+    form.hidden = false;
+    pw.value = '';
+    status.textContent = '';
+  };
+  document.getElementById('adminOtpResend').onclick = async () => {
+    const button = document.getElementById('adminOtpResend');
+    button.disabled = true; adminOtpStatus.className = 'status'; adminOtpStatus.textContent = 'Sending...';
+    try {
+      await postJSON('/api/auth/admin-mfa/resend', { challengeId: adminChallengeId });
+      adminOtpStatus.className = 'status success'; adminOtpStatus.textContent = 'A new code has been sent.';
+    } catch (err) {
+      adminOtpStatus.className = 'status error'; adminOtpStatus.textContent = err.message;
+    } finally { button.disabled = false; }
+  };
+  adminOtpForm.onsubmit = async e => {
+    e.preventDefault();
+    if (!adminChallengeId) return;
+    const button = document.getElementById('adminOtpSubmit');
+    const code = adminOtpCode.value.trim();
+    if (!/^\d{4,10}$/.test(code)) { adminOtpStatus.className = 'status error'; adminOtpStatus.textContent = 'Enter the verification code from your email.'; return; }
+    button.disabled = true; adminOtpStatus.className = 'status'; adminOtpStatus.textContent = 'Verifying...';
+    try {
+      const data = await postJSON('/api/auth/admin-mfa/verify', { challengeId: adminChallengeId, code });
+      storeAuth(data);
+      location.reload();
+    } catch (err) {
+      adminOtpStatus.className = 'status error'; adminOtpStatus.textContent = err.message;
+    } finally { button.disabled = false; }
+  };
 
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -220,6 +328,15 @@ async function authFetch(url, opts = {}) {
         status.className = 'status success';
         status.textContent = 'Account created. Check your email for a confirmation link, then sign in.';
         pw.value = '';
+        return;
+      }
+      if (data.needsAdminMfa) {
+        adminChallengeId = data.challengeId;
+        form.hidden = true;
+        adminOtpForm.hidden = false;
+        adminOtpStatus.className = 'status success';
+        adminOtpStatus.textContent = 'A verification code has been sent. It expires in 10 minutes.';
+        adminOtpCode.focus();
         return;
       }
       storeAuth(data);
@@ -494,6 +611,73 @@ async function deleteRecords(ids) {
       body: JSON.stringify({ ids: list.slice(i, i + chunk) })
     });
     if (!res.ok) throw new Error('Delete failed');
+  }
+}
+
+async function restoreRecordUuid(recordUuid) {
+  const res = await authFetch('/api/records/' + encodeURIComponent(recordUuid) + '/restore', { method: 'POST' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Could not restore the record.');
+  return data;
+}
+
+async function restoreRecordUuids(recordUuids) {
+  let restored = 0;
+  for (let i = 0; i < recordUuids.length; i += 1000) {
+    const res = await authFetch('/api/records/restore-many', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recordUuids: recordUuids.slice(i, i + 1000) })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not restore the records.');
+    restored += Number(data.restored) || 0;
+  }
+  if (restored !== recordUuids.length) throw new Error('Some records could not be restored because their recovery period expired.');
+  return restored;
+}
+
+let deletedRecordsOffset = 0;
+async function loadDeletedRecords(reset) {
+  const list = document.getElementById('deletedRecordsList');
+  const status = document.getElementById('deletedRecordsModalStatus');
+  const more = document.getElementById('deletedRecordsMore');
+  if (reset) {
+    deletedRecordsOffset = 0;
+    list.innerHTML = '';
+  }
+  status.className = 'status';
+  status.textContent = 'Loading...';
+  more.disabled = true;
+  try {
+    const res = await authFetch('/api/records/deleted?offset=' + deletedRecordsOffset);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not load recently deleted records.');
+    const records = Array.isArray(data.records) ? data.records : [];
+    list.insertAdjacentHTML('beforeend', records.map(record => {
+      const title = [record.date, record.taxon || record.common || 'Unnamed record', record.location]
+        .filter(value => String(value || '').trim()).map(escapeHtml).join(' — ');
+      const deleted = new Date(record.deleted_at);
+      const deletedText = Number.isFinite(deleted.getTime()) ? deleted.toLocaleString('en-GB') : 'Recently';
+      return `<div class="deleted-record-item" data-record-uuid="${escapeHtml(record.record_uuid)}">
+        <div><p><strong>${title}</strong></p><p class="subtle">Deleted ${escapeHtml(deletedText)}</p></div>
+        <button type="button" class="btn-secondary restore-deleted-record">Restore</button>
+      </div>`;
+    }).join(''));
+    deletedRecordsOffset += records.length;
+    more.hidden = !data.hasMore;
+    more.disabled = false;
+    if (!list.children.length) {
+      status.textContent = 'There are no records in the recovery bin.';
+      status.className = 'status';
+    } else {
+      status.textContent = '';
+    }
+  } catch (err) {
+    status.className = 'status error';
+    status.textContent = err.message;
+    more.hidden = true;
+    more.disabled = false;
   }
 }
 
@@ -3339,6 +3523,30 @@ function armIdle(force) {
 
   $s('setDownload').onclick = () => { if (!allRecords.length) { flash($s('setDlStatus'), 'You have no records to download yet.', true); return; } downloadRows(allRecords, false, 'setDlStatus'); };
   $s('setImport').onclick = () => $s('btnImport').click();
+  const deletedModal = $s('deletedRecordsModal');
+  $s('openDeletedRecords').onclick = () => {
+    deletedModal.hidden = false;
+    $s('deletedRecordsClose').focus();
+    loadDeletedRecords(true);
+  };
+  $s('deletedRecordsClose').onclick = () => { deletedModal.hidden = true; };
+  deletedModal.onclick = e => { if (e.target === deletedModal) deletedModal.hidden = true; };
+  $s('deletedRecordsMore').onclick = () => loadDeletedRecords(false);
+  $s('deletedRecordsList').onclick = async e => {
+    const button = e.target.closest('.restore-deleted-record');
+    if (!button) return;
+    const item = button.closest('[data-record-uuid]');
+    if (!item) return;
+    button.disabled = true;
+    try {
+      await restoreRecordUuid(item.dataset.recordUuid);
+      toast('Record restored.', { type: 'success', timeout: 4000 });
+      await Promise.all([loadAllRecords(), loadDeletedRecords(true)]);
+    } catch (err) {
+      button.disabled = false;
+      flash($s('deletedRecordsModalStatus'), err.message, true);
+    }
+  };
   const refreshCount = () => { $s('setCount').textContent = allRecords.length.toLocaleString('en-GB'); };
   $s('btnSettings').addEventListener('click', refreshCount);
   $s('dashGroup').value = loadJSON(NS + 'dashGroup', '') || '';
@@ -3390,8 +3598,7 @@ function toast(message, opts = {}) {
   return el;
 }
 
-// After a delete, the records are kept in memory for a few seconds so they can be put back. Putting them back
-// adds them as new records (they get new internal ids but keep every value).
+// Keep record UUIDs in memory briefly so Undo restores the original records, not copies.
 const UNDO_MAX = 20000;
 function offerUndo(removed) {
   if (!removed || !removed.length || removed.length > UNDO_MAX) return;
@@ -3401,11 +3608,9 @@ function offerUndo(removed) {
     actionLabel: 'Undo',
     onAction: async () => {
       try {
-        for (let i = 0; i < removed.length; i += 500) {
-          await saveRecords(removed.slice(i, i + 500).map(({ id, user_id, ...rest }) => rest));
-        }
+        await restoreRecordUuids(removed.map(record => record.record_uuid));
         toast(n === 1 ? 'Record restored.' : 'Records restored.', { type: 'success', timeout: 4000 });
-        await loadAllRecords();
+        await Promise.all([loadAllRecords(), loadDeletedRecords(true)]);
       } catch (err) {
         toast('Could not restore: ' + err.message, { type: 'error', timeout: 8000 });
       }
