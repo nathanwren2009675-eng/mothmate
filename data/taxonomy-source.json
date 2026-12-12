@@ -1,0 +1,17 @@
+{
+  "dataset": "UK Species Inventory - Simplified Copy",
+  "publisher": "Natural History Museum, London",
+  "license": "CC BY 4.0",
+  "datasetUrl": "https://data.nhm.ac.uk/dataset/7b787502-de42-4380-8413-6479a5914301",
+  "localSnapshot": {
+    "downloadedAt": "2025-09-26T11:57:46.531020",
+    "recordCount": 7166,
+    "exportDoi": "10.5519/qd.p3x6lxrm"
+  },
+  "latestKnownResource": {
+    "name": "UKSI 20260811a Simplified Copy.xlsx",
+    "url": "https://data.nhm.ac.uk/dataset/7b787502-de42-4380-8413-6479a5914301/resource/8c6617be-60fd-4103-8008-4b58a3605fc0/download/uksi-20260811a-simplified-copy.xlsx",
+    "included": false,
+    "note": "The NHM metadata identifies this newer resource, but the download returned HTTP 403 in this workspace."
+  }
+}

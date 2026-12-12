@@ -2355,6 +2355,7 @@ function renderSuggest() {
   sgEl.innerHTML = sg.items.map((r, i) =>
     `<div class="sg-item${i === sg.active ? ' active' : ''}" role="option" data-i="${i}"><span class="sg-latin">${escapeHtml(r.taxon)}</span>` +
     (r.vernacular ? `<span class="sg-common">${escapeHtml(r.vernacular)}</span>` : '') +
+    (r.matchedSynonym ? `<span class="sg-common">Matched synonym: ${escapeHtml(r.matchedSynonym)}</span>` : '') +
     (r.code ? `<span class="sg-code">${escapeHtml(r.code)}</span>` : '') + '</div>').join('');
   const act = sgEl.querySelector('.active');
   if (act) act.scrollIntoView({ block: 'nearest' });

@@ -166,3 +166,11 @@ Backup/recovery gate: a logical PostgreSQL backup of the production Supabase pro
 - Added UI for admin email-code verification, the 30-day account recovery flow, a paginated Recently Deleted view, and UUID-based Undo/restore. Browser tests use a mock API, so they do not prove the real Supabase/email flow.
 - Unit tests, browser end-to-end tests, and JavaScript syntax checks pass. The local Supabase stack is stopped; the Phase 2 migration has not yet been applied or exercised against the retained local restored database. No production SQL, deployment, or retention sweep was run.
 - `ENABLE_DATA_RETENTION` remains off unless explicitly set to `true`. Back up first and apply/validate the database migration before deploying the matching server. No admin account has been assigned; role assignment remains an explicit operator action.
+
+## 11. Phase 3 taxonomy progress
+
+- The bundled file is a Natural History Museum UK Species Inventory export captured on 2025-09-26 (7,166 name rows). Its source/license/export metadata is recorded in `data/taxonomy-source.json`.
+- The existing parser now retains NHM taxon-list keys and NBN taxon-version keys, associates Latin synonyms with accepted names, and displays the matched synonym before the user selects the accepted name. Existing observations are not rewritten.
+- Parsing the bundled snapshot yields 2,972 accepted species/taxa with identifiers; 1,098 entries include Latin synonyms. Unit and browser tests cover identifier retention, canonical-name selection and visible synonym matching.
+- NHM's dataset metadata identifies `UKSI 20260811a Simplified Copy.xlsx` as a newer resource and lists the dataset as CC BY 4.0. Downloading that workbook returned HTTP 403 in this workspace; therefore, the 2025 snapshot remains in use and Phase 3's data refresh is incomplete. No external taxonomy was guessed or substituted.
+- The NHM resource is publicly available at `https://data.nhm.ac.uk/dataset/7b787502-de42-4380-8413-6479a5914301`; completing the refresh requires access to the 20260811a workbook (or an equivalent official export) before Phase 3 can be closed.

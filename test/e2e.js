@@ -33,6 +33,10 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === '/api/species-search') {
       speciesSearchCalls++;
       const q = String(u.searchParams.get('q') || '').toLowerCase();
+      if (q === 'noctua oldname') return json([{
+        taxon: 'Noctua pronuba', vernacular: 'Large Yellow Underwing', code: '73.342',
+        taxonId: 'NBNSYS0001', taxonListItemKey: '100', matchedSynonym: 'Noctua oldname'
+      }]);
       const matches = db.filter(r => `${r.taxon} ${r.common}`.toLowerCase().includes(q)).slice(0, 20)
         .map(r => ({ taxon: r.taxon, vernacular: r.common, code: r.code }));
       return json(matches);
@@ -422,6 +426,14 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.selectOption('#dashMetric', 'records');
 
   await page.click('#btnAdd');
+  await page.waitForTimeout(50);
+  await page.locator('#f-taxon').fill('Noctua oldname');
+  await page.waitForSelector('.sg-item:has-text("Matched synonym: Noctua oldname")');
+  check(await page.locator('.sg-item').first().innerText().then(text => text.includes('Noctua pronuba')),
+    'taxonomy: synonym search clearly suggests its accepted name');
+  await page.locator('.sg-item').first().click();
+  check(await page.locator('#f-taxon').inputValue() === 'Noctua pronuba',
+    'taxonomy: choosing a synonym fills the accepted name without rewriting existing records');
   await page.locator('#f-taxon').fill('Noctua pronuba');
   const speciesFallbackSearches = await page.evaluate(() => ['suffolk', 'norfolk'].map(site => {
     const link = document.querySelector(`#linksList a[data-resolve="${site}"]`);

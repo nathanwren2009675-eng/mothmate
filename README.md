@@ -3,7 +3,7 @@
 ## First time (or on a new computer)
 1. Install Node.js 22 or newer from nodejs.org.
 2. Check `.env` (it sits next to `server.js`). It needs your three Supabase lines. If it is missing, copy `.env.example` to `.env` and fill them in.
-3. The checklist file is already in `data/abh_moth_list.csv`.
+3. The UK Species Inventory snapshot is `data/abh_moth_list.csv`; source, licence and snapshot metadata are in `data/taxonomy-source.json`. Update it only from the authoritative NHM dataset and retain stable taxon keys.
 4. In Supabase > SQL Editor, paste and run `supabase-setup.sql` (safe to re-run). Back up the database first; apply schema changes before deploying matching server code.
 5. In a terminal in this folder, run once:  `npm install`   (downloads the packages into `node_modules`, which is not included in the zip)
 
@@ -37,6 +37,7 @@ The app listens on port 3000. Supabase remains an external managed database; do 
 - Account deletion is scheduled for 30 days. Sign in and choose **Restore my account** before the recovery period ends.
 - Admins must be explicitly assigned the `admin` profile role. Admin sign-in then requires a one-time email code. Supabase built-in MFA is not used; configure the Auth email template to show `{{ .Token }}`. Email-code delivery remains subject to your provider and Supabase plan limits.
 - The retention worker is disabled unless `ENABLE_DATA_RETENTION=true` is set in the server environment. Keep it disabled until the migration and deployment have been validated; when enabled, it purges expired record, audit, and account data.
+- The bundled UKSI list is a 2025-09-26 snapshot. A newer NHM resource (`UKSI 20260811a`) was identified, but its file could not be downloaded from this workspace (HTTP 403); no newer taxonomy has been substituted.
 
 ## What is where
 - `server.js` the server. `public/` the pages (`index.html`, `app.js`, `theme.js`, `dark.css` ...). `data/` the moth checklist.

@@ -6,7 +6,11 @@ const amrSrc = grab(/const RESET_METHODS/, 'return methods.length > 0 && methods
 const cntSrc = grab(/function makeCounter/, '\n}\n');
 const cleanSrc = src.slice(src.indexOf('const TEXT_FIELDS'), src.indexOf('const validIds'));
 const recordIdSrc = grab(/function normalizeRecordId/, '\n}\n');
-const mod = new Function(wildSrc + amrSrc + cntSrc + cleanSrc + recordIdSrc + '; return { wildMatch, signInMethods, isResetToken, makeCounter, cleanRecord, serverRecordKey, normalizeRecordId };')();
+const csvSrc = grab(/function parseCsv/, '\n}\n');
+const recorderSrc = grab(/function parseRecorderFormat/, '\n}\n');
+const searchAbhSrc = grab(/function searchAbh/, '\n}\n');
+const mod = new Function(wildSrc + amrSrc + cntSrc + cleanSrc + recordIdSrc + csvSrc + recorderSrc + searchAbhSrc +
+  '; return { wildMatch, signInMethods, isResetToken, makeCounter, cleanRecord, serverRecordKey, normalizeRecordId, parseCsv, parseRecorderFormat };')();
 const mapGuardStart = src.indexOf('const MAP_GOOGLE_DOMAINS');
 const mapGuardEnd = src.indexOf("\n\napp.get('/api/resolve-map'", mapGuardStart);
 if (mapGuardStart < 0 || mapGuardEnd < 0) throw new Error('missing Google Maps URL guard');
@@ -58,7 +62,38 @@ ok(mod.normalizeRecordId('12345678901234567890') === '12345678901234567890', 'la
 ok(mod.normalizeRecordId(Number.MAX_SAFE_INTEGER + 1) === null, 'unsafe numeric record id is refused');
 ok(mod.normalizeRecordId('1;delete') === null, 'non-decimal record id is refused');
 
-// 6. record cleaning is allowlisted, scoped to the verified user, and strips unsafe control characters.
+// 6. UKSI accepted names retain source identifiers and resolve Latin synonyms to canonical names.
+const taxonHeaders = ['taxon_list_item_key', 'item_name', 'long_name', 'language', 'preferred_name', 'parent', 'lst_itm_code', 'attribute', 'taxon_version_key'];
+const taxonRows = [
+  ['100', 'Noctua pronuba', '', 'la', '100', '', '73.342', '', 'NBNSYS0001'],
+  ['101', 'Noctua oldname', '', 'la', '100', '', '', '', 'NBNSYS0002'],
+  ['102', 'Large Yellow Underwing', '', 'en', '100', '100', '', '', 'NBNSYS0003']
+];
+const taxa = mod.parseRecorderFormat(taxonRows.map(row => {
+  const aligned = new Array(13).fill('');
+  const indexes = { taxon_list_item_key: 11, item_name: 3, long_name: 5, language: 4, preferred_name: 9, parent: 8, lst_itm_code: 6, attribute: 1, taxon_version_key: 12 };
+  taxonHeaders.forEach((header, i) => { aligned[indexes[header]] = row[i]; });
+  return aligned;
+}), ['_id','attribute','authority','item_name','language','long_name','lst_itm_code','note','parent','preferred_name','sort_code','taxon_list_item_key','taxon_version_key']);
+ok(taxa.length === 1 && taxa[0].taxon === 'Noctua pronuba', 'synonym is linked to the accepted taxon');
+ok(taxa[0].taxonId === 'NBNSYS0001' && taxa[0].taxonListItemKey === '100', 'UKSI and NBN taxon identifiers are retained');
+ok(taxa[0].synonyms.includes('Noctua oldname') && taxa[0].vernacular === 'Large Yellow Underwing',
+  'canonical entry retains Latin synonyms and linked vernacular');
+const searchTaxa = new Function('abhList', searchAbhSrc + '; return q => searchAbh(q, 20);')(taxa);
+const synonymHit = searchTaxa('Noctua oldname')[0];
+ok(synonymHit && synonymHit.taxon === 'Noctua pronuba' && synonymHit.matchedSynonym === 'Noctua oldname',
+  'synonym search suggests the accepted name and discloses the matched synonym');
+const catalogRows = mod.parseCsv(fs.readFileSync(require('path').join(__dirname, '..', 'data', 'abh_moth_list.csv'), 'utf8'));
+const catalog = mod.parseRecorderFormat(catalogRows.slice(1), catalogRows[0].map(cell => cell.trim().toLowerCase()));
+const catalogSearch = new Function('abhList', searchAbhSrc + '; return q => searchAbh(q, 20);')(catalog);
+const realSynonymHit = catalogSearch('Antispila pfeifferella')[0];
+ok(catalog.length > 2000 && catalog.every(entry => entry.taxonId && entry.taxonListItemKey),
+  'bundled UKSI catalog parses accepted names with stable identifiers');
+ok(realSynonymHit && realSynonymHit.taxon === 'Antispila metallella' &&
+  realSynonymHit.matchedSynonym === 'Antispila pfeifferella',
+  'bundled UKSI synonym resolves to its accepted name');
+
+// 7. record cleaning is allowlisted, scoped to the verified user, and strips unsafe control characters.
 const cleaned = mod.cleanRecord({
   id: 'browser-id',
   user_id: 'attacker-id',

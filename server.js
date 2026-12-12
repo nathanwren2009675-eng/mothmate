@@ -1108,11 +1108,13 @@ function parseCsv(text) {
 function parseRecorderFormat(dataRows, lower) {
   const col = n => lower.indexOf(n);
   const iKey = col('taxon_list_item_key'), iName = col('item_name'), iLong = col('long_name'), iLang = col('language'),
-        iPref = col('preferred_name'), iParent = col('parent'), iCode = col('lst_itm_code'), iAttr = col('attribute');
+        iPref = col('preferred_name'), iParent = col('parent'), iCode = col('lst_itm_code'), iAttr = col('attribute'),
+        iVersion = col('taxon_version_key');
   const cell = (r, i) => (i === -1 ? '' : String(r[i] || '').trim());
   const recs = dataRows.map(r => ({
     key: cell(r, iKey), name: cell(r, iName) || cell(r, iLong), lang: cell(r, iLang).toLowerCase(),
-    pref: cell(r, iPref), parent: cell(r, iParent), code: cell(r, iCode), attr: cell(r, iAttr), raw: r
+    pref: cell(r, iPref), parent: cell(r, iParent), code: cell(r, iCode), attr: cell(r, iAttr),
+    version: cell(r, iVersion), raw: r
   })).filter(r => r.name);
 
   const langCounts = {};
@@ -1122,12 +1124,19 @@ function parseRecorderFormat(dataRows, lower) {
   const byKey = new Map(recs.filter(r => r.key).map(r => [r.key, r]));
   const isLatin = r => r.lang.startsWith('l');
   const isEnglish = r => r.lang.startsWith('en');
-  const entries = new Map();   // species key -> { taxon, vernacular, code }
+  const entries = new Map();   // accepted taxon-list key -> canonical species and synonyms
 
   for (const r of recs) {
     if (!isLatin(r) || r.name.split(/\s+/).length < 2) continue;      // species level and below only
     if (r.pref && r.pref !== r.key) continue;                          // skip synonyms (they point at another name)
-    entries.set(r.key || r.name, { taxon: r.name, vernacular: '', code: r.code });
+    entries.set(r.key || r.name, {
+      taxon: r.name,
+      vernacular: '',
+      code: r.code,
+      taxonId: r.version,
+      taxonListItemKey: r.key,
+      synonyms: []
+    });
   }
   const resolve = key => {
     if (!key) return null;
@@ -1137,6 +1146,11 @@ function parseRecorderFormat(dataRows, lower) {
   };
   let linkedEnglish = 0;
   for (const r of recs) {
+    if (isLatin(r) && r.pref && r.pref !== r.key) {
+      const target = resolve(r.pref);
+      if (target && !target.synonyms.includes(r.name)) target.synonyms.push(r.name);
+      continue;
+    }
     if (!isEnglish(r)) continue;
     const target = resolve(r.pref) || resolve(r.parent);
     if (target && !target.vernacular) { target.vernacular = r.name; linkedEnglish++; }
@@ -1232,13 +1246,22 @@ function searchAbh(q, limit) {
   for (const r of abhList) {
     const t = r.taxon.toLowerCase(), v = r.vernacular.toLowerCase(), c = r.code.toLowerCase();
     let score = -1;
+    let matchedSynonym = '';
     if (t === lq || v === lq || c === lq) score = 0;
     else if (t.startsWith(lq) || v.startsWith(lq) || (c && c.startsWith(lq))) score = 1;
     else if (t.includes(lq) || v.includes(lq)) score = 2;
-    if (score >= 0) scored.push({ score, r });
+    for (const synonym of r.synonyms || []) {
+      const name = synonym.toLowerCase();
+      const synonymScore = name === lq ? 0 : name.startsWith(lq) ? 1 : name.includes(lq) ? 2 : -1;
+      if (synonymScore >= 0 && (score < 0 || synonymScore < score)) {
+        score = synonymScore;
+        matchedSynonym = synonym;
+      }
+    }
+    if (score >= 0) scored.push({ score, r, matchedSynonym });
   }
   scored.sort((a, b) => a.score - b.score || a.r.taxon.localeCompare(b.r.taxon));
-  return scored.slice(0, limit).map(s => s.r);
+  return scored.slice(0, limit).map(s => ({ ...s.r, matchedSynonym: s.matchedSynonym }));
 }
 
 // ---- NBN Atlas (occurrence records, licence-checked) --------------------------
@@ -1314,7 +1337,7 @@ async function searchNbn(q, group) {
 }
 
 // GET /api/species-search?q=...   (path kept so the front end keeps working)
-// -> [{ taxon, vernacular, code, license, dataProviderName, source }]
+// -> [{ taxon, vernacular, code, taxonId, taxonListItemKey, matchedSynonym, license, dataProviderName, source }]
 app.get('/api/species-search', requireAuth, async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (q.length < 2 || q.length > 80) return res.json([]);
@@ -1335,12 +1358,16 @@ app.get('/api/species-search', requireAuth, async (req, res) => {
       taxon: a.taxon,
       vernacular: a.vernacular || (n && n.vernacular) || '',
       code: a.code,
+      taxonId: a.taxonId || '',
+      taxonListItemKey: a.taxonListItemKey || '',
+      matchedSynonym: a.matchedSynonym || '',
       license: n ? n.license : '',
       dataProviderName: n ? n.dataProviderName : '',
       source: n ? attributionText(n.dataProviderName) : ''
     };
   });
-  const have = new Set(out.map(o => o.taxon.toLowerCase()));
+  const have = new Set(out.flatMap(o => [o.taxon, ...(abh.find(a => a.taxon === o.taxon)?.synonyms || [])])
+    .map(name => name.toLowerCase()));
   for (const n of nbn) {
     if (out.length >= 20) break;
     if (have.has(n.taxon.toLowerCase())) continue;
