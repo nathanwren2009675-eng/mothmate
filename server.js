@@ -58,7 +58,7 @@ app.use((req, res, next) => {
   // App scripts are self-hosted. Inline scripts (including injected <script> tags and onclick handlers) remain blocked.
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'",
-    "img-src 'self' data:", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org", "object-src 'none'",
+    "img-src 'self' data: blob: https://tiles.openfreemap.org", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org https://tiles.openfreemap.org", "object-src 'none'",
     "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"
   ].concat(IS_PROD ? ['upgrade-insecure-requests'] : []).join('; '));
   if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');   // private data is never cached
@@ -158,6 +158,11 @@ app.get('/sitemap.xml', (req, res) => {
 });
 
 app.use('/vendor', express.static(path.join(__dirname, 'node_modules', 'read-excel-file', 'bundle'), {
+  maxAge: '1d',
+  immutable: false,
+  setHeaders: (res) => res.setHeader('Cache-Control', 'public, max-age=86400')
+}));
+app.use('/vendor/maplibre-gl', express.static(path.join(__dirname, 'node_modules', 'maplibre-gl', 'dist'), {
   maxAge: '1d',
   immutable: false,
   setHeaders: (res) => res.setHeader('Cache-Control', 'public, max-age=86400')

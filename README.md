@@ -39,6 +39,7 @@ The app listens on port 3000. Supabase remains an external managed database; do 
 - Admins must be explicitly assigned the `admin` profile role. Admin sign-in then requires a one-time email code. Supabase built-in MFA is not used; configure the Auth email template to show `{{ .Token }}`. Email-code delivery remains subject to your provider and Supabase plan limits.
 - The retention worker is disabled unless `ENABLE_DATA_RETENTION=true` is set in the server environment. Keep it disabled until the migration and deployment have been validated; when enabled, it purges expired record, audit, and account data.
 - The bundled UKSI list is a 2025-09-26 snapshot. A newer NHM resource (`UKSI 20260811a`) was identified, but its file could not be downloaded from this workspace (HTTP 403); no newer taxonomy has been substituted.
+- The dashboard site map uses a locally served MapLibre GL JS library and loads OpenFreeMap tiles only after the user chooses **Load site map**. Tile requests reveal the approximate viewed area; provider privacy and terms are linked beside the map.
 
 ## What is where
 - `server.js` the server. `public/` the pages (`index.html`, `app.js`, `theme.js`, `dark.css` ...). `data/` the moth checklist.

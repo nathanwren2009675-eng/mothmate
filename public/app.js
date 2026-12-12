@@ -690,6 +690,43 @@ const savedSpeciesMetric = loadJSON(NS + 'dashSpeciesMetric', 'moths');
 let speciesMetric = savedSpeciesMetric === 'records' ? 'records' : 'moths';
 function monthLabelLong(i) { return MONTHS[i].charAt(0).toUpperCase() + MONTHS[i].slice(1); }
 let dashSet = allRecords;
+let siteMapController = null, siteMapModulePromise = null;
+function buildSiteMapFeatures() {
+  const group = document.getElementById('dashGroup').value;
+  const sites = new Map();
+  let mappedRecords = 0;
+  allRecords.forEach(record => {
+    if (group && (record.record_group || 'Moths') !== group) return;
+    const gridRef = String(record.grid_reference || '').replace(/\s+/g, '').toUpperCase();
+    const point = gridRefToLatLon(gridRef);
+    if (!point) return;
+    mappedRecords++;
+    const location = String(record.location || '').trim() || 'Unnamed site';
+    const key = `${location.toLocaleLowerCase('en-GB')}|${gridRef}`;
+    const site = sites.get(key) || { location, gridRef, point, recordCount: 0 };
+    site.recordCount++;
+    sites.set(key, site);
+  });
+  return {
+    mappedRecords,
+    featureCollection: {
+      type: 'FeatureCollection',
+      features: [...sites.values()].map(site => ({
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [site.point.lng, site.point.lat] },
+        properties: { siteName: `${site.location} (${site.gridRef})`, recordCount: site.recordCount }
+      }))
+    }
+  };
+}
+function refreshSiteMapData() {
+  if (!siteMapController) return;
+  const { mappedRecords, featureCollection } = buildSiteMapFeatures();
+  siteMapController.update(featureCollection);
+  document.getElementById('siteMapStatus').textContent = featureCollection.features.length
+    ? `Showing ${featureCollection.features.length} mapped site${featureCollection.features.length === 1 ? '' : 's'} from ${mappedRecords.toLocaleString()} record${mappedRecords === 1 ? '' : 's'}.`
+    : 'No records with a valid grid reference are available for this recording group.';
+}
 function updateDashboard() {
   const dg = document.getElementById('dashGroup').value;
   dashSet = dg ? allRecords.filter(r => (r.record_group || 'Moths') === dg) : allRecords;
@@ -730,7 +767,52 @@ function updateDashboard() {
   renderMonthChart();
   renderRecent();
   renderTopSpecies();
+  refreshSiteMapData();
 }
+
+document.getElementById('toggleSiteMap').onclick = async event => {
+  const button = event.currentTarget;
+  const container = document.getElementById('siteMap');
+  const status = document.getElementById('siteMapStatus');
+  if (siteMapController && !container.hidden) {
+    container.hidden = true;
+    button.textContent = 'Show site map';
+    button.setAttribute('aria-expanded', 'false');
+    status.textContent = 'Map hidden. Its site markers and view are kept in this browser.';
+    return;
+  }
+  const { mappedRecords, featureCollection } = buildSiteMapFeatures();
+  if (!featureCollection.features.length) {
+    status.textContent = 'No records with a valid grid reference are available for this recording group.';
+    return;
+  }
+  container.hidden = false;
+  button.disabled = true;
+  button.setAttribute('aria-expanded', 'true');
+  status.textContent = `Loading map for ${featureCollection.features.length} site${featureCollection.features.length === 1 ? '' : 's'} (${mappedRecords.toLocaleString()} records)…`;
+  try {
+    if (!siteMapModulePromise) siteMapModulePromise = import('/map.js');
+    const { createSiteMap } = await siteMapModulePromise;
+    if (!siteMapController) siteMapController = await createSiteMap(container, featureCollection);
+    else {
+      siteMapController.update(featureCollection);
+      siteMapController.show();
+    }
+    button.textContent = 'Hide site map';
+    status.textContent = `Showing ${featureCollection.features.length} mapped site${featureCollection.features.length === 1 ? '' : 's'} from ${mappedRecords.toLocaleString()} record${mappedRecords === 1 ? '' : 's'}.`;
+  } catch (error) {
+    console.error('Site map failed to load:', error);
+    if (siteMapController) siteMapController.destroy();
+    siteMapController = null;
+    siteMapModulePromise = null;
+    container.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    button.textContent = 'Try map again';
+    status.textContent = 'Could not load the site map. Check your connection and try again.';
+  } finally {
+    button.disabled = false;
+  }
+};
 
 const siteMatches = r => !dashSite || String(r.location || '').trim().toLowerCase() === dashSite;
 const siteLabel = () => dashSite ? ' at ' + (document.getElementById('dashSite').selectedOptions[0]?.textContent || '') : '';

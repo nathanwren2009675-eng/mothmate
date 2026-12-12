@@ -439,6 +439,11 @@ body.logged-out #authGate { display: flex; }
 @media (max-width: 700px) { .dash-grid > .dash-card, .dash-grid > div > .dash-card { grid-column: 1 !important; grid-row: auto !important; } }
 #dashSite { max-width: 150px; }
 .dash-ctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.site-map-card { margin-top: 12px; }
+.site-map-card > p { max-width: 900px; }
+#siteMap { width: 100%; height: min(58vh, 480px); min-height: 280px; border-radius: 12px; overflow: hidden; background: #e8eee8; }
+#siteMapStatus { min-height: 1.5em; margin: 8px 0 0; }
+@media (max-width: 700px) { #siteMap { height: 360px; min-height: 260px; } }
 .mc-val { white-space: nowrap; }
 
 /* keyboard users: a clear focus ring and a skip link */
@@ -671,6 +676,13 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       </section>
     </div>
   </div>
+  <section class="dash-card site-map-card" aria-labelledby="siteMapTitle">
+    <div class="dash-card-head"><h3 id="siteMapTitle">Recording sites</h3><button type="button" class="btn-secondary" id="toggleSiteMap" aria-expanded="false" aria-controls="siteMap">Load site map</button></div>
+    <p class="subtle">Map tiles load from <a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> only when you choose to show the map. The tile provider can infer the approximate area being viewed; OpenFreeMap says it does not store IP addresses in access logs by default, but may process them in error or security logs. <a href="https://openfreemap.org/privacy/" target="_blank" rel="noopener noreferrer">Privacy</a> · <a href="https://openfreemap.org/tos/" target="_blank" rel="noopener noreferrer">Terms</a>. Site markers use grid-square centres and are not sent as record data.</p>
+    <p class="subtle">Map rendering library: MapLibre GL JS, licensed under <a href="/licenses/maplibre-gl.txt">BSD-3-Clause</a>.</p>
+    <p id="siteMapStatus" class="subtle" role="status" aria-live="polite">The map is not loaded. Choose “Load site map” to request map tiles.</p>
+    <div id="siteMap" hidden aria-label="Map of recording sites"></div>
+  </section>
 </div>
 
 <div id="pageAdd" class="page">

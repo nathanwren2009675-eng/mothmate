@@ -3,8 +3,8 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 const { chromium } = require('playwright');
 const PUB = path.join(__dirname, '..', 'public');
-const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'", "img-src 'self' data:", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
-const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'", "img-src 'self' data: blob: https://tiles.openfreemap.org", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org https://tiles.openfreemap.org", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 let nextId = 100, loadDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, adminResendCalls = 0, adminVerifyCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0;
 const recordUuid = id => '00000000-0000-4000-8000-' + String(id).padStart(12, '0');
 const mockAuth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me' } };
@@ -92,6 +92,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (u.pathname === '/api/auth/change-password') { passwordChangeCalls++; return json({ error: 'Simulated test rejection; no password changed.' }, 400); }
     return json({}, 404);
+  }
+  if (u.pathname.startsWith('/vendor/maplibre-gl/')) {
+    const root = path.resolve(__dirname, '..', 'node_modules', 'maplibre-gl', 'dist');
+    const f = path.resolve(root, decodeURIComponent(u.pathname.slice('/vendor/maplibre-gl/'.length)));
+    if (!f.startsWith(root + path.sep) || !fs.existsSync(f)) { res.writeHead(404); return res.end('nf'); }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'public, max-age=86400' });
+    return fs.createReadStream(f).pipe(res);
   }
   let p = u.pathname === '/' ? '/index.html' : u.pathname;
   const f = path.join(PUB, p);
@@ -213,6 +220,41 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.locator('.skel-row').count() === 0, 'skeleton: gone once records have loaded');
   check(await page.locator('.row-checkbox').count() === 3, 'records: 3 rows shown');
   check(errs.length === 0, 'signed in: no script or CSP errors ' + JSON.stringify(errs));
+  const mapTileRequests = [];
+  await page.route('https://tiles.openfreemap.org/**', async route => {
+    mapTileRequests.push(route.request().url());
+    if (new URL(route.request().url()).pathname === '/styles/liberty') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({
+          version: 8,
+          name: 'Mock map style',
+          glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+          sources: {},
+          layers: [{ id: 'background', type: 'background', paint: { 'background-color': '#e8eee8' } }]
+        })
+      });
+    }
+    if (new URL(route.request().url()).pathname.startsWith('/fonts/')) {
+      return route.fulfill({ status: 200, contentType: 'application/x-protobuf', headers: { 'Access-Control-Allow-Origin': '*' }, body: Buffer.alloc(0) });
+    }
+    return route.fulfill({ status: 404, contentType: 'text/plain', headers: { 'Access-Control-Allow-Origin': '*' }, body: 'No mock resource' });
+  });
+  await page.keyboard.press('Alt+1');
+  check(mapTileRequests.length === 0, 'site map: map tiles are not requested before the user chooses to load the map');
+  await page.click('#toggleSiteMap');
+  await page.waitForFunction(() => document.getElementById('siteMapStatus').textContent.includes('Showing 1 mapped site'));
+  check(await page.locator('#siteMap canvas.maplibregl-canvas').count() === 1 && mapTileRequests.some(url => url.endsWith('/styles/liberty')),
+    'site map: MapLibre renders site markers after explicit opt-in');
+  const mapAttribution = await page.locator('#siteMap .maplibregl-ctrl-attrib').innerText();
+  check(mapAttribution.includes('OpenFreeMap') && mapAttribution.includes('OpenStreetMap'),
+    'site map: map attribution identifies the tile provider and OpenStreetMap contributors');
+  await page.click('#toggleSiteMap');
+  check(await page.locator('#siteMap').isHidden() && await page.locator('#toggleSiteMap').getAttribute('aria-expanded') === 'false',
+    'site map: hide control preserves a collapsed accessible state');
+  await page.keyboard.press('Alt+3');
   await page.locator('.row-edit[data-id="1"]').click();
   check(await page.locator('#pageAdd').evaluate(el => el.classList.contains('active')) &&
     await page.locator('#addHeading').innerText() === 'Edit biological record' &&

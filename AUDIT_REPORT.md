@@ -183,3 +183,10 @@ Backup/recovery gate: a logical PostgreSQL backup of the production Supabase pro
 - A separate headless Chromium run loaded 125,000 synthetic records (56,882,046-byte JSON response) in 1,465 ms, then filtered to 125 matching records in 271 ms; 125 rows were displayed and there were no JavaScript errors. These are single-run local synthetic measurements, not a production benchmark.
 - The previous 14.47-second cold-load figure in section 9 is a one-off measurement from the user's signed-in local session and is not directly comparable to the synthetic mock.
 - No production Supabase, restored database contents, or real user records were used. A real database query plan, network/device-controlled repeats, Core Web Vitals, and 1,000-user load test remain unverified and require an appropriate isolated deployment/test environment.
+
+## 13. Dashboard site map
+
+- The map is loaded only after the user chooses **Load site map**. It uses locally served MapLibre GL JS and OpenFreeMap's public Liberty style; markers are generated in the browser from grid-square centres and aggregate records by site and grid reference. Record fields and exact grid references are not sent to the tile provider.
+- The map card discloses that tile requests reveal the approximate viewed area and links to OpenFreeMap's privacy policy and terms. OpenFreeMap describes its public service as provided as-is; provider availability and live tile behavior were not tested as production guarantees.
+- `npm run test:e2e` uses a mocked style endpoint and verifies no tile requests before opt-in, map rendering and attribution after opt-in, and the hide state. No production data or external map tiles were requested by the test.
+- MapLibre GL JS is distributed with its BSD-3-Clause license at `public/licenses/maplibre-gl.txt`.
