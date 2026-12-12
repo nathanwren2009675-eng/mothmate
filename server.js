@@ -704,8 +704,18 @@ const validIds = ids => Array.isArray(ids) && ids.length > 0 && ids.length <= 10
 // (and thrown away the moment you add, delete or import anything).
 const loadCache = new Map();          // user id -> { t, body }
 const loadVersion = new Map();        // user id -> counter, so a slow load can't cache an out-of-date answer
+const loadInFlight = new Map();       // user id -> { version, promise }, to coalesce simultaneous cold loads
 const LOAD_TTL_MS = 5 * 60 * 1000, LOAD_CACHE_USERS = 5, LOAD_PAGE = 1000, LOAD_PARALLEL = 6;
 function dropLoadCache(uid) { loadVersion.set(uid, (loadVersion.get(uid) || 0) + 1); loadCache.delete(uid); }
+function getSharedLoad(uid, version, loader) {
+  const active = loadInFlight.get(uid);
+  if (active && active.version === version) return active.promise;
+  const entry = { version, promise: Promise.resolve().then(loader) };
+  loadInFlight.set(uid, entry);
+  const remove = () => { if (loadInFlight.get(uid) === entry) loadInFlight.delete(uid); };
+  entry.promise.then(remove, remove);
+  return entry.promise;
+}
 async function fetchAllRecords(uid) {
   const q = () => dataDb.from('records').select('*', { count: 'exact' })
     .eq('user_id', uid).is('deleted_at', null).order('id', { ascending: true });
@@ -738,13 +748,16 @@ app.get('/api/load', requireAuth, async (req, res) => {
     const hit = loadCache.get(uid);
     if (hit && Date.now() - hit.t < LOAD_TTL_MS) return res.type('json').send(hit.body);
     const ver = loadVersion.get(uid) || 0;
-    const all = await fetchAllRecords(uid);
-    // user_id is not needed by the browser
-    const body = JSON.stringify(all.map(({ user_id, ...rest }) => rest));
-    if ((loadVersion.get(uid) || 0) === ver) {
-      loadCache.set(uid, { t: Date.now(), body });
-      if (loadCache.size > LOAD_CACHE_USERS) loadCache.delete(loadCache.keys().next().value);
-    }
+    const body = await getSharedLoad(uid, ver, async () => {
+      const all = await fetchAllRecords(uid);
+      // user_id is not needed by the browser
+      const result = JSON.stringify(all.map(({ user_id, ...rest }) => rest));
+      if ((loadVersion.get(uid) || 0) === ver) {
+        loadCache.set(uid, { t: Date.now(), body: result });
+        if (loadCache.size > LOAD_CACHE_USERS) loadCache.delete(loadCache.keys().next().value);
+      }
+      return result;
+    });
     res.type('json').send(body);
   } catch (err) {
     console.error('Load error:', err);

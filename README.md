@@ -15,8 +15,9 @@ Then open http://localhost:3000   (Ctrl+C in the terminal stops it).
     npm test
     npm run test:e2e
     npm run test:shots
+    npm run test:performance
 
-The browser suites need Playwright: `npm install`, `npx playwright install chromium`.
+The browser suites need Playwright: `npm install`, `npx playwright install chromium`. The performance test uses synthetic records and a local mock; it does not contact Supabase.
 
 ## Docker
 Create `.env`, then run:

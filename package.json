@@ -8,7 +8,8 @@
     "start": "node server.js",
     "test": "node test/unit.js",
     "test:e2e": "node test/e2e.js",
-    "test:shots": "node test/shots.js"
+    "test:shots": "node test/shots.js",
+    "test:performance": "node test/performance.js"
   },
   "engines": {
     "node": ">=22"

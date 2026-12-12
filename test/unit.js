@@ -9,8 +9,10 @@ const recordIdSrc = grab(/function normalizeRecordId/, '\n}\n');
 const csvSrc = grab(/function parseCsv/, '\n}\n');
 const recorderSrc = grab(/function parseRecorderFormat/, '\n}\n');
 const searchAbhSrc = grab(/function searchAbh/, '\n}\n');
+const sharedLoadSrc = grab(/function getSharedLoad/, '\n}\n');
 const mod = new Function(wildSrc + amrSrc + cntSrc + cleanSrc + recordIdSrc + csvSrc + recorderSrc + searchAbhSrc +
   '; return { wildMatch, signInMethods, isResetToken, makeCounter, cleanRecord, serverRecordKey, normalizeRecordId, parseCsv, parseRecorderFormat };')();
+const getSharedLoad = new Function('loadInFlight', sharedLoadSrc + '; return getSharedLoad;')(new Map());
 const mapGuardStart = src.indexOf('const MAP_GOOGLE_DOMAINS');
 const mapGuardEnd = src.indexOf("\n\napp.get('/api/resolve-map'", mapGuardStart);
 if (mapGuardStart < 0 || mapGuardEnd < 0) throw new Error('missing Google Maps URL guard');
@@ -120,5 +122,28 @@ const duplicateKeyB = mod.serverRecordKey(mod.cleanRecord({
 }, 'verified-user-id'));
 ok(duplicateKeyA === duplicateKeyB, 'duplicate record keys normalize whitespace and sex');
 
-console.log(fail ? fail + ' FAILED' : 'ALL BATCH 1 UNIT TESTS PASSED');
-process.exit(fail ? 1 : 0);
+(async () => {
+  let releaseFirst, loaderCalls = 0;
+  const first = getSharedLoad('user-a', 0, () => {
+    loaderCalls++;
+    return new Promise(resolve => { releaseFirst = resolve; });
+  });
+  const shared = getSharedLoad('user-a', 0, () => { loaderCalls++; return Promise.resolve('duplicate'); });
+  const newer = getSharedLoad('user-a', 1, () => { loaderCalls++; return Promise.resolve('new version'); });
+  const otherUser = getSharedLoad('user-b', 0, () => { loaderCalls++; return Promise.resolve('other user'); });
+  await Promise.resolve();
+  releaseFirst('shared result');
+  const results = await Promise.all([first, shared, newer, otherUser]);
+  ok(first === shared && results[0] === 'shared result' && results[1] === 'shared result',
+    'simultaneous cold loads for one account share the same result');
+  ok(results[2] === 'new version' && results[3] === 'other user' && loaderCalls === 3,
+    'different versions and accounts use separate load operations');
+  await getSharedLoad('retry-user', 0, () => Promise.reject(new Error('expected failure'))).catch(() => {});
+  const retryResult = await getSharedLoad('retry-user', 0, () => Promise.resolve('retried'));
+  ok(retryResult === 'retried', 'failed shared load is cleared so a later request can retry');
+  console.log(fail ? fail + ' FAILED' : 'ALL BATCH 1 UNIT TESTS PASSED');
+  process.exit(fail ? 1 : 0);
+})().catch(err => {
+  console.error('Unit test setup failed:', err);
+  process.exit(1);
+});
