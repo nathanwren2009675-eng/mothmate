@@ -531,6 +531,20 @@ async function saveRecords(records) {
   return data;
 }
 
+async function createRecordWithSite(record, siteId, newSite) {
+  const recordUuid = record.record_uuid || crypto.randomUUID();
+  const res = await authFetch('/api/records/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ record: { ...record, record_uuid: recordUuid }, siteId, newSite, requestId: recordUuid })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success === false || !data.record) {
+    throw new Error(data.error || ('Server error: ' + res.status));
+  }
+  return { ...data.record, record_uuid: recordUuid };
+}
+
 async function loadAllRecords() {
   const res = await authFetch('/api/load');
   if (!res.ok) throw new Error('Load failed');
@@ -691,41 +705,65 @@ let speciesMetric = savedSpeciesMetric === 'records' ? 'records' : 'moths';
 function monthLabelLong(i) { return MONTHS[i].charAt(0).toUpperCase() + MONTHS[i].slice(1); }
 let dashSet = allRecords;
 let siteMapController = null, siteMapModulePromise = null;
-function buildSiteMapFeatures() {
+let siteMapRefreshToken = 0;
+async function loadSiteMapFeatures() {
+  const params = new URLSearchParams();
   const group = document.getElementById('dashGroup').value;
-  const sites = new Map();
-  let mappedRecords = 0;
-  allRecords.forEach(record => {
-    if (group && (record.record_group || 'Moths') !== group) return;
-    const gridRef = String(record.grid_reference || '').replace(/\s+/g, '').toUpperCase();
-    const point = gridRefToLatLon(gridRef);
-    if (!point) return;
-    mappedRecords++;
-    const location = String(record.location || '').trim() || 'Unnamed site';
-    const key = `${location.toLocaleLowerCase('en-GB')}|${gridRef}`;
-    const site = sites.get(key) || { location, gridRef, point, recordCount: 0 };
-    site.recordCount++;
-    sites.set(key, site);
-  });
+  if (group) params.set('group', group);
+  if (dashYear !== 'all' && dashYear !== null) params.set('year', String(dashYear));
+  const response = await authFetch('/api/dashboard/sites?' + params.toString());
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'Could not load the site summary.');
+  const sites = (data.sites || []).map(site => {
+    const gridRef = String(site.grid_reference || '').replace(/\s+/g, '').toUpperCase();
+    const hasCoordinates = site.latitude !== null && site.latitude !== undefined && site.latitude !== '' &&
+      site.longitude !== null && site.longitude !== undefined && site.longitude !== '';
+    const coords = hasCoordinates && Number.isFinite(Number(site.latitude)) && Number.isFinite(Number(site.longitude))
+      ? { lat: Number(site.latitude), lng: Number(site.longitude) }
+      : gridRefToLatLon(gridRef);
+    if (!coords) return null;
+    return {
+      location: String(site.site_name || '').trim() || 'Unnamed site',
+      gridRef,
+      point: coords,
+      recordCount: Number(site.record_count) || 0
+    };
+  }).filter(Boolean);
+  const mappedRecords = sites.reduce((sum, site) => sum + site.recordCount, 0);
+  const featureCollection = {
+    type: 'FeatureCollection',
+    features: sites.map(site => ({
+      type: 'Feature',
+      geometry: { type: 'Point', coordinates: [site.point.lng, site.point.lat] },
+      properties: { siteName: `${site.location} (${site.gridRef})`, recordCount: site.recordCount }
+    }))
+  };
   return {
     mappedRecords,
-    featureCollection: {
-      type: 'FeatureCollection',
-      features: [...sites.values()].map(site => ({
-        type: 'Feature',
-        geometry: { type: 'Point', coordinates: [site.point.lng, site.point.lat] },
-        properties: { siteName: `${site.location} (${site.gridRef})`, recordCount: site.recordCount }
-      }))
-    }
+    sites,
+    featureCollection
   };
 }
-function refreshSiteMapData() {
+async function refreshSiteMapData() {
   if (!siteMapController) return;
-  const { mappedRecords, featureCollection } = buildSiteMapFeatures();
-  siteMapController.update(featureCollection);
-  document.getElementById('siteMapStatus').textContent = featureCollection.features.length
-    ? `Showing ${featureCollection.features.length} mapped site${featureCollection.features.length === 1 ? '' : 's'} from ${mappedRecords.toLocaleString()} record${mappedRecords === 1 ? '' : 's'}.`
-    : 'No records with a valid grid reference are available for this recording group.';
+  const token = ++siteMapRefreshToken;
+  const status = document.getElementById('siteMapStatus');
+  status.textContent = 'Updating the account site summary...';
+  try {
+    const { mappedRecords, sites, featureCollection } = await loadSiteMapFeatures();
+    if (token !== siteMapRefreshToken) return;
+    siteMapController.update(featureCollection);
+    document.getElementById('siteMapSummary').innerHTML = sites.map(site =>
+      `<li>${escapeHtml(site.location)} (${escapeHtml(site.gridRef)}): ${site.recordCount.toLocaleString()} record${site.recordCount === 1 ? '' : 's'}</li>`
+    ).join('');
+    document.getElementById('siteMapSummary').hidden = !sites.length;
+    status.textContent = featureCollection.features.length
+      ? `Showing ${featureCollection.features.length} mapped site${featureCollection.features.length === 1 ? '' : 's'} from ${mappedRecords.toLocaleString()} record${mappedRecords === 1 ? '' : 's'}.`
+      : 'No records with a valid grid reference are available for these filters.';
+  } catch (error) {
+    if (token !== siteMapRefreshToken) return;
+    status.textContent = 'Could not refresh the account site summary: ' + error.message;
+  }
 }
 function updateDashboard() {
   const dg = document.getElementById('dashGroup').value;
@@ -776,21 +814,23 @@ document.getElementById('toggleSiteMap').onclick = async event => {
   const status = document.getElementById('siteMapStatus');
   if (siteMapController && !container.hidden) {
     container.hidden = true;
+    document.getElementById('siteMapSummary').hidden = true;
     button.textContent = 'Show site map';
     button.setAttribute('aria-expanded', 'false');
     status.textContent = 'Map hidden. Its site markers and view are kept in this browser.';
     return;
   }
-  const { mappedRecords, featureCollection } = buildSiteMapFeatures();
-  if (!featureCollection.features.length) {
-    status.textContent = 'No records with a valid grid reference are available for this recording group.';
-    return;
-  }
-  container.hidden = false;
   button.disabled = true;
-  button.setAttribute('aria-expanded', 'true');
-  status.textContent = `Loading map for ${featureCollection.features.length} site${featureCollection.features.length === 1 ? '' : 's'} (${mappedRecords.toLocaleString()} records)…`;
+  status.textContent = 'Loading account site summary...';
   try {
+    const { mappedRecords, sites, featureCollection } = await loadSiteMapFeatures();
+    if (!featureCollection.features.length) {
+      status.textContent = 'No records with a valid grid reference are available for these filters.';
+      return;
+    }
+    container.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    status.textContent = `Loading map for ${featureCollection.features.length} site${featureCollection.features.length === 1 ? '' : 's'} (${mappedRecords.toLocaleString()} records)…`;
     if (!siteMapModulePromise) siteMapModulePromise = import('/map.js');
     const { createSiteMap } = await siteMapModulePromise;
     if (!siteMapController) siteMapController = await createSiteMap(container, featureCollection);
@@ -798,6 +838,10 @@ document.getElementById('toggleSiteMap').onclick = async event => {
       siteMapController.update(featureCollection);
       siteMapController.show();
     }
+    document.getElementById('siteMapSummary').innerHTML = sites.map(site =>
+      `<li>${escapeHtml(site.location)} (${escapeHtml(site.gridRef)}): ${site.recordCount.toLocaleString()} record${site.recordCount === 1 ? '' : 's'}</li>`
+    ).join('');
+    document.getElementById('siteMapSummary').hidden = !sites.length;
     button.textContent = 'Hide site map';
     status.textContent = `Showing ${featureCollection.features.length} mapped site${featureCollection.features.length === 1 ? '' : 's'} from ${mappedRecords.toLocaleString()} record${mappedRecords === 1 ? '' : 's'}.`;
   } catch (error) {
@@ -806,6 +850,7 @@ document.getElementById('toggleSiteMap').onclick = async event => {
     siteMapController = null;
     siteMapModulePromise = null;
     container.hidden = true;
+    document.getElementById('siteMapSummary').hidden = true;
     button.setAttribute('aria-expanded', 'false');
     button.textContent = 'Try map again';
     status.textContent = 'Could not load the site map. Check your connection and try again.';
@@ -899,7 +944,12 @@ function renderTopSpecies() {
     `<li><div class="row"><span class="nm">${escapeHtml(t.name)}</span><span class="n">${t.n} ${speciesMetric === 'records' ? `record${t.n === 1 ? '' : 's'}` : quantityUnit ? `${quantityUnit}${t.n === 1 ? '' : 's'}` : 'total quantity'}</span></div>` +
     `<div class="bar"><i style="width:${Math.round(t.n / top[0].n * 100)}%"></i></div></li>`).join('');
 }
-document.getElementById('dashYear').onchange = (e) => { dashYear = e.target.value === 'all' ? 'all' : parseInt(e.target.value, 10); renderMonthChart(); renderTopSpecies(); };
+document.getElementById('dashYear').onchange = (e) => {
+  dashYear = e.target.value === 'all' ? 'all' : parseInt(e.target.value, 10);
+  renderMonthChart();
+  renderTopSpecies();
+  refreshSiteMapData();
+};
 document.getElementById('dashMetric').onchange = (e) => {
   dashMetric = ['records', 'moths', 'species'].includes(e.target.value) ? e.target.value : 'records';
   saveJSON(NS + 'dashMetric', dashMetric);
@@ -1587,13 +1637,40 @@ function attachRowListeners() {
 }
 
 // ========== PAGE NAVIGATION ==========
-document.querySelectorAll('nav button').forEach(btn => {
+const headerMenu = document.getElementById('headerMenu');
+const menuToggle = document.getElementById('btnMenuToggle');
+function closeHeaderMenu() {
+  headerMenu.hidden = true;
+  menuToggle.setAttribute('aria-expanded', 'false');
+  menuToggle.setAttribute('aria-label', 'Open menu');
+}
+menuToggle.onclick = () => {
+  headerMenu.hidden = !headerMenu.hidden;
+  menuToggle.setAttribute('aria-expanded', String(!headerMenu.hidden));
+  menuToggle.setAttribute('aria-label', headerMenu.hidden ? 'Open menu' : 'Close menu');
+};
+document.addEventListener('click', event => {
+  if (!headerMenu.hidden && !headerMenu.contains(event.target) && !menuToggle.contains(event.target)) closeHeaderMenu();
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !headerMenu.hidden) {
+    closeHeaderMenu();
+    menuToggle.focus();
+  }
+});
+const adminMenuButton = document.getElementById('btnAdmin');
+const adminMenuDivider = document.getElementById('adminMenuDivider');
+const isAdmin = Boolean(auth && auth.user && auth.user.role === 'admin');
+adminMenuButton.hidden = !isAdmin;
+adminMenuDivider.hidden = !isAdmin;
+document.querySelectorAll('nav button, #btnSettings, #btnAdmin').forEach(btn => {
   btn.onclick = () => {
-    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('nav button, #btnSettings, #btnAdmin').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     const pageId = btn.id.replace('btn', 'page');
     document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
     document.getElementById(pageId).classList.add('active');
+    closeHeaderMenu();
     
     if (pageId === 'pageAll') renderAllRecords();
     if (pageId === 'pageAdd') setTimeout(() => {     // start typing straight away: vernacular name first
@@ -1602,6 +1679,166 @@ document.querySelectorAll('nav button').forEach(btn => {
     }, 0);
   };
 });
+
+const adminState = { user: null, offset: 0, count: 0, limit: 50 };
+async function adminRequest(url, options = {}) {
+  const response = await authFetch(url, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'The admin request failed.');
+  return data;
+}
+function renderAdminUsers(users) {
+  const target = document.getElementById('adminUsers');
+  target.innerHTML = users.map(user => {
+    const self = user.id === auth.user.id;
+    const standardAccount = user.role === 'user' && !self;
+    const deletionDate = user.deletion_requested_at
+      ? new Date(new Date(user.deletion_requested_at).getTime() + ACCOUNT_RECOVERY_MS).toLocaleDateString()
+      : '';
+    const state = user.deletion_requested_at
+      ? `Deletion scheduled; recovery ends ${escapeHtml(deletionDate)}.`
+      : user.suspended_at
+        ? `Suspended${user.suspension_reason ? ': ' + escapeHtml(user.suspension_reason) : ''}.`
+        : user.role === 'admin' ? 'Administrator account.' : 'Active account.';
+    return `<article class="admin-user" data-admin-user="${escapeHtml(user.id)}">
+      <div><strong>${escapeHtml(user.username || 'Unnamed account')}</strong><span class="admin-user-id">${escapeHtml(user.id)}</span><p class="subtle">${state}</p></div>
+      <div class="set-actions">
+        ${user.role === 'user' && !user.deletion_requested_at ? `<button type="button" class="btn-secondary" data-admin-action="view">View records</button><button type="button" class="btn-secondary" data-admin-action="${user.suspended_at ? 'reactivate' : 'suspend'}">${user.suspended_at ? 'Reactivate' : 'Suspend'}</button>` : ''}
+        ${standardAccount && !user.deletion_requested_at ? '<button type="button" class="btn-danger" data-admin-action="delete">Schedule deletion</button>' : ''}
+        ${self ? '<span class="subtle">Current admin</span>' : user.role === 'admin' ? '<span class="subtle">Admin actions disabled</span>' : ''}
+      </div>
+    </article>`;
+  }).join('');
+  if (!users.length) target.innerHTML = '<p class="subtle">No matching accounts.</p>';
+}
+async function searchAdminAccounts() {
+  const query = document.getElementById('adminUserQuery').value.trim();
+  const status = document.getElementById('adminSearchStatus');
+  const button = document.getElementById('adminSearchButton');
+  if (!query) { flash(status, 'Enter a username or account ID.', true); return; }
+  button.disabled = true; flash(status, 'Searching...');
+  try {
+    const data = await adminRequest('/api/admin/users?q=' + encodeURIComponent(query));
+    renderAdminUsers(data.users || []);
+    document.getElementById('adminRecordsPanel').hidden = true;
+    flash(status, `${(data.users || []).length} account${data.users && data.users.length === 1 ? '' : 's'} found.`);
+  } catch (error) {
+    flash(status, error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+async function loadAdminRecords(offset = 0) {
+  const user = adminState.user;
+  if (!user) return;
+  const status = document.getElementById('adminRecordStatus');
+  const list = document.getElementById('adminRecordList');
+  const panel = document.getElementById('adminRecordsPanel');
+  panel.hidden = false;
+  list.innerHTML = '';
+  flash(status, 'Loading records...');
+  try {
+    const data = await adminRequest(`/api/admin/users/${encodeURIComponent(user.id)}/records?offset=${offset}&limit=${adminState.limit}`);
+    adminState.offset = data.offset;
+    adminState.count = data.count;
+    document.getElementById('adminRecordsHeading').textContent = `Records for ${user.username || 'account'}`;
+    document.getElementById('adminRecordSummary').textContent = `${data.count.toLocaleString()} active records.`;
+    const fields = [
+      ['Date', 'date'], ['Taxon', 'taxon'], ['Common name', 'common'], ['Code', 'code'],
+      ['Site', 'location'], ['Grid reference', 'grid_reference'], ['Vice county', 'vice_county'],
+      ['Quantity', 'quantity'], ['Life stage', 'stage'], ['Status', 'status'], ['Sex', 'sex'],
+      ['Recorder', 'recorder'], ['Determiner', 'determiner'], ['Method', 'method'],
+      ['Reference', 'reference'], ['Notes', 'comment'], ['Source', 'source'], ['Group', 'record_group']
+    ];
+    list.innerHTML = (data.records || []).map(record => {
+      const title = [record.date, record.taxon || record.common || 'Unnamed record', record.location].filter(Boolean).join(' · ');
+      const details = fields.filter(([, key]) => record[key] !== null && record[key] !== undefined && String(record[key]) !== '')
+        .map(([label, key]) => `<dt>${label}</dt><dd>${escapeHtml(record[key])}</dd>`).join('');
+      return `<details class="admin-record"><summary>${escapeHtml(title)}</summary><dl>${details}</dl></details>`;
+    }).join('');
+    if (!data.records || !data.records.length) list.innerHTML = '<p class="subtle">No active records on this page.</p>';
+    document.getElementById('adminRecordsPrevious').disabled = offset <= 0;
+    document.getElementById('adminRecordsNext').disabled = offset + (data.records || []).length >= data.count;
+    flash(status, data.records && data.records.length ? `Showing ${offset + 1}-${offset + data.records.length} of ${data.count}.` : 'No records to show.');
+  } catch (error) {
+    flash(status, error.message, true);
+  }
+}
+if (isAdmin) {
+  document.getElementById('adminUserSearchForm').addEventListener('submit', event => {
+    event.preventDefault();
+    void searchAdminAccounts();
+  });
+  document.getElementById('adminUsers').addEventListener('click', async event => {
+    const button = event.target.closest('[data-admin-action]');
+    const row = button && button.closest('[data-admin-user]');
+    if (!button || !row) return;
+    const userId = row.dataset.adminUser;
+    const action = button.dataset.adminAction;
+    const query = document.getElementById('adminUserQuery').value.trim();
+    if (action === 'view') {
+      adminState.user = { id: userId, username: row.querySelector('strong').textContent };
+      await loadAdminRecords(0);
+      return;
+    }
+    if (action === 'suspend') {
+      const reason = window.prompt('Enter a brief reason for suspension. Do not include personal or sensitive information.');
+      if (reason === null) return;
+      if (!reason.trim()) { flash(document.getElementById('adminSearchStatus'), 'A brief reason is required.', true); return; }
+      button.disabled = true;
+      try {
+        await adminRequest(`/api/admin/users/${encodeURIComponent(userId)}/suspension`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ suspended: true, reason })
+        });
+        flash(document.getElementById('adminSearchStatus'), 'Account suspended.');
+        document.getElementById('adminUserQuery').value = query;
+        await searchAdminAccounts();
+      } catch (error) { flash(document.getElementById('adminSearchStatus'), error.message, true); }
+      finally { button.disabled = false; }
+      return;
+    }
+    if (action === 'reactivate') {
+      if (!window.confirm('Reactivate this account?')) return;
+      button.disabled = true;
+      try {
+        await adminRequest(`/api/admin/users/${encodeURIComponent(userId)}/suspension`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ suspended: false })
+        });
+        flash(document.getElementById('adminSearchStatus'), 'Account reactivated.');
+        await searchAdminAccounts();
+      } catch (error) { flash(document.getElementById('adminSearchStatus'), error.message, true); }
+      finally { button.disabled = false; }
+      return;
+    }
+    if (action === 'delete' && window.confirm('Schedule this account and its records for deletion? The account owner can recover them for 30 days.')) {
+      button.disabled = true;
+      try {
+        await adminRequest(`/api/admin/users/${encodeURIComponent(userId)}/delete`, { method: 'POST' });
+        flash(document.getElementById('adminSearchStatus'), 'Account deletion scheduled; the owner has 30 days to recover it.');
+        await searchAdminAccounts();
+      } catch (error) { flash(document.getElementById('adminSearchStatus'), error.message, true); }
+      finally { button.disabled = false; }
+    }
+  });
+  document.getElementById('adminRecordsPrevious').onclick = () => loadAdminRecords(Math.max(0, adminState.offset - adminState.limit));
+  document.getElementById('adminRecordsNext').onclick = () => loadAdminRecords(adminState.offset + adminState.limit);
+  document.getElementById('adminExportRecords').onclick = async event => {
+    const button = event.currentTarget;
+    if (!adminState.user) return;
+    button.disabled = true;
+    const status = document.getElementById('adminRecordStatus');
+    flash(status, 'Preparing record export...');
+    try {
+      const data = await adminRequest(`/api/admin/users/${encodeURIComponent(adminState.user.id)}/export`);
+      if (!data.records || !data.records.length) { flash(status, 'This account has no active records to download.', true); return; }
+      await downloadRows(data.records, false, 'adminRecordStatus');
+    } catch (error) {
+      flash(status, error.message, true);
+    } finally { button.disabled = false; }
+  };
+}
 
 // ========== ADD RECORD FORM ==========
 const addForm = document.getElementById('addForm');
@@ -1791,6 +2028,90 @@ applyLockUI();
 // ========== SITES ==========
 const SITES_KEY = NS + 'sites';
 let sites = loadJSON(SITES_KEY, {});   // { "Back garden, Ware": { grid: "TL345142", vc: "VC20 Hertfordshire" } }
+let sitesLoadPromise = null, sitesLoaded = false;
+function siteFromServer(site) {
+  return {
+    id: site.id,
+    grid: site.grid_reference || '',
+    vc: site.vice_county || '',
+    latitude: site.latitude,
+    longitude: site.longitude
+  };
+}
+async function siteRequest(path, method, body) {
+  const options = { method, headers: { 'Content-Type': 'application/json' } };
+  if (body !== undefined) options.body = JSON.stringify(body);
+  const response = await authFetch(path, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Server error: ${response.status}`);
+  return data;
+}
+async function mergeBrowserSites() {
+  const localSites = sites;
+  const entries = Object.entries(localSites).map(([name, site]) => {
+    const grid = String(site.grid || '').replace(/\s+/g, '').toUpperCase();
+    const point = gridRefToLatLon(grid);
+    return {
+      name,
+      grid_reference: grid,
+      vice_county: site.vc || '',
+      latitude: point ? point.lat : null,
+      longitude: point ? point.lng : null
+    };
+  });
+  const result = await siteRequest('/api/sites/sync', 'POST', { sites: entries });
+  const merged = {};
+  (result.sites || []).forEach(site => { merged[site.name] = siteFromServer(site); });
+  const conflicts = new Set((result.conflicts || []).map(name => name.toLowerCase()));
+  const invalid = new Set((result.invalid || []).map(name => name.toLowerCase()));
+  if (conflicts.size) saveJSON(SITES_KEY + ':legacy', localSites);
+  entries.forEach(site => {
+    const key = site.name.toLowerCase();
+    const existing = Object.keys(merged).find(name => name.toLowerCase() === key);
+    if (conflicts.has(key) && existing) {
+      const base = `${site.name} (browser copy)`.slice(0, 120);
+      let copyName = base, suffix = 2;
+      while (Object.keys(merged).some(name => name.toLowerCase() === copyName.toLowerCase())) {
+        copyName = `${base.slice(0, 115)} ${suffix++}`;
+      }
+      merged[copyName] = { grid: site.grid_reference, vc: site.vice_county, localOnly: true };
+    } else if (invalid.has(key) && !existing) {
+      merged[site.name] = { grid: site.grid_reference, vc: site.vice_county, localOnly: true };
+    }
+  });
+  sites = merged;
+  saveJSON(SITES_KEY, sites);
+  sitesLoaded = true;
+  const status = document.getElementById('siteSyncStatus');
+  if (conflicts.size || invalid.size) {
+    status.textContent = [
+      conflicts.size ? `${conflicts.size} local site name${conflicts.size === 1 ? '' : 's'} conflicted with account sites; both versions are kept, with the local copy listed separately.` : '',
+      invalid.size ? `${invalid.size} local site${invalid.size === 1 ? '' : 's'} could not be uploaded and remain browser-only.` : ''
+    ].filter(Boolean).join(' ');
+    status.className = 'status error';
+  } else {
+    status.textContent = 'Sites are synced to your account.';
+    status.className = 'status success';
+  }
+  renderSiteList();
+  renderSiteOptions();
+  updateDashboard();
+  return true;
+}
+function loadServerSites() {
+  if (!sitesLoadPromise) {
+    sitesLoadPromise = mergeBrowserSites().catch(error => {
+      const status = document.getElementById('siteSyncStatus');
+      status.textContent = 'Could not sync account sites: ' + error.message + ' Your browser copy is unchanged.';
+      status.className = 'status error';
+      return false;
+    }).then(result => {
+      if (!result) sitesLoadPromise = null;
+      return result;
+    });
+  }
+  return sitesLoadPromise;
+}
 
 function renderSiteOptions() {
   const dl = document.getElementById('dl-site');
@@ -1802,14 +2123,27 @@ function renderSiteOptions() {
 function renderSiteList() {
   const ul = document.getElementById('siteList');
   ul.innerHTML = Object.entries(sites).sort(([a],[b]) => a.localeCompare(b)).map(([name, s]) =>
-    `<li><span><strong>${escapeHtml(name)}</strong>: ${escapeHtml(s.grid||'')} ${escapeHtml(s.vc||'')}</span><span class="row-actions"><button type="button" class="edit" data-edit="${escapeHtml(name)}">Edit</button><button type="button" data-site="${escapeHtml(name)}">Remove</button></span></li>`
+    `<li><span><strong>${escapeHtml(name)}</strong>: ${escapeHtml(s.grid||'')} ${escapeHtml(s.vc||'')}${s.localOnly ? ' <em>(browser-only)</em>' : ''}</span><span class="row-actions"><button type="button" class="edit" data-edit="${escapeHtml(name)}">Edit</button><button type="button" data-site="${escapeHtml(name)}">Remove</button></span></li>`
   ).join('') || '<li>No sites saved yet.</li>';
   ul.querySelectorAll('button[data-edit]').forEach(btn => { btn.onclick = () => startEditSite(btn.dataset.edit); });
   ul.querySelectorAll('button[data-site]').forEach(btn => {
-    btn.onclick = () => {
-      delete sites[btn.dataset.site]; saveJSON(SITES_KEY, sites);
-      if (editingSite === btn.dataset.site) resetSiteForm();
-      renderSiteList(); renderSiteOptions(); syncSiteLock();
+    btn.onclick = async () => {
+      const name = btn.dataset.site;
+      const site = sites[name];
+      btn.disabled = true;
+      try {
+        if (site && site.id) await siteRequest('/api/sites/' + encodeURIComponent(site.id), 'DELETE');
+        delete sites[name];
+        saveJSON(SITES_KEY, sites);
+        if (editingSite === name) resetSiteForm();
+        renderSiteList(); renderSiteOptions(); syncSiteLock();
+        document.getElementById('siteSaveStatus').textContent = 'Site removed.';
+        document.getElementById('siteSaveStatus').className = 'status success';
+      } catch (error) {
+        document.getElementById('siteSaveStatus').textContent = 'Could not remove the site: ' + error.message;
+        document.getElementById('siteSaveStatus').className = 'status error';
+        btn.disabled = false;
+      }
     };
   });
 }
@@ -1835,7 +2169,13 @@ function startEditSite(name) {
   document.getElementById('site-name').focus();
 }
 document.getElementById('btnCancelSiteEdit').onclick = resetSiteForm;
-document.getElementById('btnManageSites').onclick = () => { document.getElementById('panelSites').style.display = 'block'; renderSiteList(); };
+document.getElementById('btnManageSites').onclick = async () => {
+  document.getElementById('btnAdd').click();
+  closeHeaderMenu();
+  document.getElementById('panelSites').style.display = 'block';
+  renderSiteList();
+  if (!sitesLoaded) await loadServerSites();
+};
 document.getElementById('btnCloseSites').onclick = () => { document.getElementById('panelSites').style.display = 'none'; };
 // ========== GRID REFERENCE CONVERTER ==========
 // Accepts an OS grid reference (left alone), a Google Maps link or "lat, long", and turns it into an
@@ -2057,20 +2397,44 @@ document.getElementById('btnAddSite').onclick = async () => {
   if (!name) return;
   const gridRef = await convertSiteGrid();   // turns a Google Maps link into an OS grid reference and fills in the vice county
   if (gridRef === null) return;               // couldn't convert: the message under the box says why
-  if (editingSite !== null && editingSite !== name) {
-    if (Object.prototype.hasOwnProperty.call(sites, name) && !confirm(`A site called "${name}" already exists. Replace it with these details?`)) return;
-    delete sites[editingSite];
-    // presets that used the old site name follow the rename
-    presets.forEach(p => { if (p.site && p.site.trim().toLowerCase() === editingSite.trim().toLowerCase()) p.site = name; });
-    saveJSON(PRESETS_KEY, presets);
-    if (typeof renderPresetList === 'function') { renderPresetList(); renderPresetBar(); }
+  const current = editingSite === null ? null : sites[editingSite];
+  const point = gridRefToLatLon(gridRef);
+  const payload = {
+    name,
+    grid_reference: gridRef,
+    vice_county: siteVcInput.value.trim(),
+    latitude: point ? point.lat : null,
+    longitude: point ? point.lng : null
+  };
+  const button = document.getElementById('btnAddSite');
+  const status = document.getElementById('siteSaveStatus');
+  button.disabled = true;
+  status.textContent = 'Saving site...';
+  status.className = 'status';
+  try {
+    const result = current && current.id
+      ? await siteRequest('/api/sites/' + encodeURIComponent(current.id), 'PATCH', payload)
+      : await siteRequest('/api/sites', 'POST', payload);
+    if (editingSite !== null && editingSite !== name) {
+      delete sites[editingSite];
+      presets.forEach(p => { if (p.site && p.site.trim().toLowerCase() === editingSite.trim().toLowerCase()) p.site = name; });
+      saveJSON(PRESETS_KEY, presets);
+      if (typeof renderPresetList === 'function') { renderPresetList(); renderPresetBar(); }
+    }
+    sites[name] = siteFromServer(result.site);
+    saveJSON(SITES_KEY, sites);
+    resetSiteForm();
+    renderSiteList();
+    renderSiteOptions();
+    syncSiteLock();
+    status.textContent = 'Site saved to your account.';
+    status.className = 'status success';
+  } catch (error) {
+    status.textContent = 'Could not save the site: ' + error.message;
+    status.className = 'status error';
+  } finally {
+    button.disabled = false;
   }
-  sites[name] = { grid: gridRef, vc: siteVcInput.value.trim() };
-  saveJSON(SITES_KEY, sites);
-  resetSiteForm();
-  renderSiteList();
-  renderSiteOptions();
-  syncSiteLock();
 };
 // Choosing a saved site fills AND locks site name, grid reference and vice county.
 // Changing to another saved site swaps in that site's values; a site that isn't saved unlocks them.
@@ -2142,6 +2506,71 @@ gridCtl.addEventListener('input', () => {
   if (OS_GRID_RE.test(gridCtl.value.replace(/\s+/g, '').toUpperCase())) vcTimer = setTimeout(fillViceCountyFromGrid, 600);
 });
 vcCtl.addEventListener('input', () => { vcByHand = vcCtl.value.trim() !== ''; setMsg(vcMsg, ''); });
+
+let locationCapture = null, locationRequestToken = 0;
+const locationStatus = document.getElementById('locationStatus');
+gridCtl.addEventListener('input', () => {
+  if (locationCapture && gridCtl.value.replace(/\s+/g, '').toUpperCase() !== locationCapture.grid) {
+    locationCapture = null;
+    locationStatus.textContent = 'Grid reference changed; the previous location accuracy no longer applies.';
+  }
+});
+addForm.addEventListener('reset', () => {
+  locationRequestToken++;
+  locationCapture = null;
+  locationStatus.textContent = '';
+  const prompt = document.getElementById('siteDecision');
+  if (prompt.open) prompt.close();
+});
+document.getElementById('useMyLocation').onclick = () => {
+  const button = document.getElementById('useMyLocation');
+  if (!window.isSecureContext || !navigator.geolocation) {
+    locationStatus.textContent = 'Location is unavailable here. Use a grid reference instead.';
+    locationStatus.className = 'grid-msg err';
+    return;
+  }
+  if (gridCtl.readOnly || formControl('location').readOnly) {
+    locationStatus.textContent = 'Unlock the site and grid reference fields before using your location.';
+    locationStatus.className = 'grid-msg err';
+    return;
+  }
+  if ((gridCtl.value.trim() || formControl('location').value.trim()) &&
+      !confirm('Replace the current site or grid reference with your current location?')) return;
+
+  const token = ++locationRequestToken;
+  button.disabled = true;
+  locationStatus.className = 'grid-msg';
+  locationStatus.textContent = 'Waiting for location permission...';
+  navigator.geolocation.getCurrentPosition(position => {
+    button.disabled = false;
+    if (token !== locationRequestToken || !document.getElementById('pageAdd').classList.contains('active')) return;
+    const { latitude, longitude, accuracy } = position.coords;
+    const grid = latLonToGridRef(latitude, longitude, GRID_FIGURES);
+    if (!grid) {
+      locationStatus.textContent = 'This location is outside the area covered by the OS National Grid. Enter a grid reference instead.';
+      locationStatus.className = 'grid-msg err';
+      return;
+    }
+    gridCtl.value = grid;
+    if (!Object.prototype.hasOwnProperty.call(locked, 'vice_county')) vcCtl.value = '';
+    vcByHand = false;
+    locationCapture = { latitude, longitude, accuracy, grid };
+    locationStatus.className = 'grid-msg';
+    locationStatus.textContent = `Grid reference ${grid}; device accuracy about ${Math.round(accuracy)} m. Coordinates are used only to check your account's nearby sites and, if you add one, save that site.`;
+  }, error => {
+    button.disabled = false;
+    if (token !== locationRequestToken) return;
+    const message = error.code === error.PERMISSION_DENIED
+      ? 'Location permission was denied. Allow it in your browser settings or enter a grid reference.'
+      : error.code === error.POSITION_UNAVAILABLE
+        ? 'Your device could not determine a location. Try again or enter a grid reference.'
+        : error.code === error.TIMEOUT
+          ? 'The location request timed out. Try again or enter a grid reference.'
+          : 'Could not get your location. Enter a grid reference instead.';
+    locationStatus.textContent = message;
+    locationStatus.className = 'grid-msg err';
+  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+};
 
 // ========== PRESETS ==========
 // A preset remembers method, site name, recorder and WHICH day to use (today or yesterday). It does not store a
@@ -2218,7 +2647,12 @@ function resetPresetForm() {
   document.getElementById('btnSavePreset').textContent = 'Save preset';
   document.getElementById('btnCancelPresetEdit').hidden = true;
 }
-document.getElementById('btnManagePresets').onclick = () => { document.getElementById('panelPresets').style.display = 'block'; renderPresetList(); };
+document.getElementById('btnManagePresets').onclick = () => {
+  document.getElementById('btnAdd').click();
+  closeHeaderMenu();
+  document.getElementById('panelPresets').style.display = 'block';
+  renderPresetList();
+};
 document.getElementById('btnClosePresets').onclick = () => { document.getElementById('panelPresets').style.display = 'none'; resetPresetForm(); setMsg(document.getElementById('preset-msg'), ''); };
 document.getElementById('btnCancelPresetEdit').onclick = () => { resetPresetForm(); setMsg(document.getElementById('preset-msg'), ''); };
 document.getElementById('btnSavePreset').onclick = () => {
@@ -2306,7 +2740,12 @@ function renderMethodList() {
     btn.onclick = () => { methods = methods.filter(m => m !== btn.dataset.method); saveJSON(METHODS_KEY, methods); renderMethodList(); renderMethodOptions(); };
   });
 }
-document.getElementById('btnManageMethods').onclick = () => { document.getElementById('panelMethods').style.display = 'block'; renderMethodList(); };
+document.getElementById('btnManageMethods').onclick = () => {
+  document.getElementById('btnAdd').click();
+  closeHeaderMenu();
+  document.getElementById('panelMethods').style.display = 'block';
+  renderMethodList();
+};
 document.getElementById('btnCloseMethods').onclick = () => { document.getElementById('panelMethods').style.display = 'none'; };
 document.getElementById('btnAddMethod').onclick = () => {
   const m = document.getElementById('method-name').value.trim();
@@ -2343,7 +2782,12 @@ function renderReferenceList() {
     btn.onclick = () => { references = references.filter(m => m !== btn.dataset.reference); saveJSON(REFERENCES_KEY, references); renderReferenceList(); renderReferenceOptions(); };
   });
 }
-document.getElementById('btnManageReferences').onclick = () => { document.getElementById('panelReferences').style.display = 'block'; renderReferenceList(); };
+document.getElementById('btnManageReferences').onclick = () => {
+  document.getElementById('btnAdd').click();
+  closeHeaderMenu();
+  document.getElementById('panelReferences').style.display = 'block';
+  renderReferenceList();
+};
 document.getElementById('btnCloseReferences').onclick = () => { document.getElementById('panelReferences').style.display = 'none'; };
 function addReferenceFromBox() {
   const box = document.getElementById('reference-name');
@@ -2655,7 +3099,7 @@ addForm.onsubmit = async (e) => {
 let pendingRecord = null;
 function hideDupWarn() { pendingRecord = null; document.getElementById('dupWarn').hidden = true; }
 async function saveSubmittedRecord(record) {
-  if (editingRecordId === null) return persistRecord(record);
+  if (editingRecordId === null) return prepareNewRecord(record);
   const id = editingRecordId;
   const status = document.getElementById('addStatus');
   const submit = addForm.querySelector('button[type="submit"]');
@@ -2682,8 +3126,76 @@ async function saveSubmittedRecord(record) {
     submit.disabled = false;
   }
 }
-async function persistRecord(record) {
+let pendingSiteRecord = null, pendingSiteNearest = null, pendingSitePoint = null;
+function closeSiteDecision() {
+  const prompt = document.getElementById('siteDecision');
+  if (prompt.open) prompt.close();
+  pendingSiteRecord = null;
+  pendingSiteNearest = null;
+  pendingSitePoint = null;
+}
+function openSiteDecision(record, point, nearest, lookupError) {
+  pendingSiteRecord = record;
+  pendingSiteNearest = nearest;
+  pendingSitePoint = point;
+  const status = document.getElementById('siteDecisionStatus');
+  const addButton = document.getElementById('siteDecisionAdd');
+  const useButton = document.getElementById('siteDecisionUse');
+  const capture = locationCapture && locationCapture.grid === record.grid_reference ? locationCapture : null;
+  const accuracy = capture ? ` Device accuracy was about ${Math.round(capture.accuracy)} m.` : '';
+  if (lookupError) {
+    status.textContent = `Nearby sites could not be checked: ${lookupError}. You can save the record without a site.${accuracy}`;
+    addButton.hidden = true;
+  } else if (nearest) {
+    status.textContent = `A saved site is about ${Math.round(nearest.distance_m)} m away.${accuracy} Add a new site, use the nearby site, or save without a site.`;
+    addButton.hidden = false;
+  } else {
+    status.textContent = `No saved site was found within 100 m.${accuracy} Add this as a new site or save without a site.`;
+    addButton.hidden = false;
+  }
+  useButton.hidden = !nearest;
+  document.getElementById('siteDecisionName').value = record.location || '';
+  document.getElementById('siteDecisionGrid').value = record.grid_reference || '';
+  const prompt = document.getElementById('siteDecision');
+  if (!prompt.open) prompt.showModal();
+  (nearest ? useButton : addButton.hidden ? document.getElementById('siteDecisionSkip') : document.getElementById('siteDecisionName')).focus();
+}
+async function prepareNewRecord(record) {
+  await loadServerSites();
+  const chosen = Object.entries(sites).find(([name, site]) => site.id && name.toLowerCase() === String(record.location || '').trim().toLowerCase());
+  if (chosen) {
+    if (!confirmLocationAccuracy(record)) return false;
+    record.location = chosen[0];
+    record.grid_reference = chosen[1].grid || '';
+    record.vice_county = chosen[1].vc || '';
+    return persistRecord(record, chosen[1].id, null);
+  }
+  const grid = String(record.grid_reference || '').replace(/\s+/g, '').toUpperCase();
+  const point = locationCapture && locationCapture.grid === grid
+    ? { lat: locationCapture.latitude, lng: locationCapture.longitude }
+    : gridRefToLatLon(grid);
+  if (!point) return persistRecord(record, null, null);
   const status = document.getElementById('addStatus');
+  status.textContent = 'Checking for nearby saved sites...';
+  status.className = 'status';
+  let nearest = null, lookupError = null;
+  try {
+    const result = await siteRequest('/api/sites/nearest', 'POST', { latitude: point.lat, longitude: point.lng });
+    nearest = result.nearest || null;
+  } catch (error) {
+    lookupError = error.message;
+  }
+  openSiteDecision(record, point, nearest, lookupError);
+}
+function confirmLocationAccuracy(record) {
+  const grid = String(record.grid_reference || '').replace(/\s+/g, '').toUpperCase();
+  const capture = locationCapture && locationCapture.grid === grid ? locationCapture : null;
+  return !capture || capture.accuracy <= 100 ||
+    confirm(`Your device accuracy is about ${Math.round(capture.accuracy)} m. Save this approximate location?`);
+}
+async function persistRecord(record, siteId, newSite) {
+  const status = document.getElementById('addStatus');
+  record.record_uuid = record.record_uuid || crypto.randomUUID();
   // Clear the form straight away so the next record can be typed while this one saves. If the save fails,
   // every box you haven't touched since is put back.
   const before = [...addForm.elements].filter(el => el.name).map(el => [el, el.value]);
@@ -2694,17 +3206,114 @@ async function persistRecord(record) {
   status.textContent = 'Saving...';
   status.className = 'status';
   try {
-    await saveRecords([record]);
+    const saved = await createRecordWithSite(record, siteId, newSite);
+    if (saved.record_id !== undefined) record.id = saved.record_id;
+    record.record_uuid = saved.record_uuid;
+    record.site_id = saved.site_id || siteId || null;
+    if (newSite && saved.site_id) {
+      sites[newSite.name] = {
+        id: saved.site_id,
+        grid: newSite.grid_reference,
+        vc: newSite.vice_county,
+        latitude: newSite.latitude,
+        longitude: newSite.longitude
+      };
+      saveJSON(SITES_KEY, sites);
+      renderSiteList();
+      renderSiteOptions();
+    }
     status.textContent = 'Record saved.';
     status.className = 'status success';
     allRecords.push({ ...record });                 // so a duplicate is spotted straight away
-    loadAllRecords().catch(() => {});               // refresh the lists in the background
+    if (document.getElementById('siteDecision').open) closeSiteDecision();
+    locationCapture = null;
+    loadAllRecords().catch(err => toast('Record saved, but the lists could not refresh: ' + err.message, { type: 'error' }));
+    return true;
   } catch (err) {
     before.forEach(([el, v], k) => { if (el.value === after[k][1]) el.value = v; });
     status.textContent = 'Could not save: ' + err.message;
     status.className = 'status error';
+    return false;
   }
 }
+document.getElementById('siteDecisionAdd').onclick = async () => {
+  if (!pendingSiteRecord) return;
+  const name = document.getElementById('siteDecisionName').value.trim();
+  const grid = document.getElementById('siteDecisionGrid').value.replace(/\s+/g, '').toUpperCase();
+  const status = document.getElementById('siteDecisionStatus');
+  if (!name) {
+    status.textContent = 'Enter a name for the new site.';
+    document.getElementById('siteDecisionName').focus();
+    return;
+  }
+  if (!OS_GRID_RE.test(grid)) {
+    status.textContent = 'Enter a valid OS grid reference for the site.';
+    document.getElementById('siteDecisionGrid').focus();
+    return;
+  }
+  const gridPoint = gridRefToLatLon(grid);
+  if (!gridPoint) {
+    status.textContent = 'That grid reference is not on the OS National Grid.';
+    document.getElementById('siteDecisionGrid').focus();
+    return;
+  }
+  if (!confirmLocationAccuracy(pendingSiteRecord)) return;
+  const capture = locationCapture && locationCapture.grid === pendingSiteRecord.grid_reference ? locationCapture : null;
+  const record = {
+    ...pendingSiteRecord,
+    location: name,
+    grid_reference: grid,
+    vice_county: grid === pendingSiteRecord.grid_reference ? pendingSiteRecord.vice_county : ''
+  };
+  const newSite = {
+    name,
+    grid_reference: grid,
+    vice_county: record.vice_county,
+    latitude: capture && grid === capture.grid ? capture.latitude : gridPoint.lat,
+    longitude: capture && grid === capture.grid ? capture.longitude : gridPoint.lng
+  };
+  const button = document.getElementById('siteDecisionAdd');
+  button.disabled = true;
+  try {
+    await persistRecord(record, null, newSite);
+  } finally {
+    button.disabled = false;
+  }
+};
+document.getElementById('siteDecisionUse').onclick = async () => {
+  if (!pendingSiteRecord || !pendingSiteNearest) return;
+  if (!confirmLocationAccuracy(pendingSiteRecord)) return;
+  const record = {
+    ...pendingSiteRecord,
+    location: pendingSiteNearest.name,
+    grid_reference: pendingSiteNearest.grid_reference || '',
+    vice_county: pendingSiteNearest.vice_county || ''
+  };
+  const button = document.getElementById('siteDecisionUse');
+  button.disabled = true;
+  try {
+    await persistRecord(record, pendingSiteNearest.site_id, null);
+  } finally {
+    button.disabled = false;
+  }
+};
+document.getElementById('siteDecisionSkip').onclick = async () => {
+  if (!pendingSiteRecord) return;
+  if (!confirmLocationAccuracy(pendingSiteRecord)) return;
+  const record = pendingSiteRecord;
+  const button = document.getElementById('siteDecisionSkip');
+  button.disabled = true;
+  try {
+    await persistRecord(record, null, null);
+  } finally {
+    button.disabled = false;
+  }
+};
+document.getElementById('siteDecision').addEventListener('cancel', event => {
+  event.preventDefault();
+  document.getElementById('siteDecisionSkip').click();
+});
+addForm.addEventListener('reset', closeSiteDecision);
 document.getElementById('dupSave').onclick = async () => {
   const rec = pendingRecord;
   hideDupWarn();
@@ -3314,7 +3923,12 @@ function initialLoad() {
     })
     .finally(() => { recordsLoading = false; allBody.removeAttribute('aria-busy'); });
 }
-if (auth) initialLoad();
+if (auth) {
+  loadServerSites().then(synced => {
+    if (!synced) toast('Could not sync your saved sites. Open Manage sites to retry.', { type: 'error' });
+  });
+  initialLoad();
+}
 
 // ========== SHARED AUTOCOMPLETE AND SELECT DROPDOWNS ==========
 (function setupComboMenus() {

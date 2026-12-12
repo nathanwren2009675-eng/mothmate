@@ -5,10 +5,16 @@ const { chromium } = require('playwright');
 const PUB = path.join(__dirname, '..', 'public');
 const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'", "img-src 'self' data: blob: https://tiles.openfreemap.org", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org https://tiles.openfreemap.org", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-let nextId = 100, loadDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, adminResendCalls = 0, adminVerifyCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0;
+let nextId = 100, loadDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, adminResendCalls = 0, adminVerifyCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0;
 const recordUuid = id => '00000000-0000-4000-8000-' + String(id).padStart(12, '0');
-const mockAuth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me' } };
+const mockAuth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me', role: 'user' } };
+const mockAdminAuth = { ...mockAuth, user: { ...mockAuth.user, role: 'admin' } };
+const adminTarget = { id: '22222222-2222-4222-8222-222222222222', username: 'other-user', role: 'user', deletion_requested_at: null, suspended_at: null, suspension_reason: null };
+const adminRecord = { id: 501, record_uuid: recordUuid(501), code: '73.501', taxon: 'Admin test moth', common: 'Admin moth', location: 'Admin site', grid_reference: 'TL1234', vice_county: 'VC1', quantity: 2, stage: 'Adult', status: 'Confirmed', sex: 'Female', date: '2025-08-01', recorder: 'Other recorder', determiner: 'Other determiner', method: 'MV', reference: '', comment: 'Private test note', source: '', record_group: 'Moths' };
+const adminRecords = [adminRecord];
+let adminSuspensionCalls = 0, adminDeletionCalls = 0, adminExportCalls = 0;
 let db = [1, 2, 3].map(i => ({ id: i, record_uuid: recordUuid(i), code: '73.00' + i, taxon: 'Taxon ' + i, common: 'Moth ' + i, location: 'Garden', grid_reference: 'TM 5 9', vice_county: 'East Suffolk', quantity: i, stage: 'Adult', status: 'Not recorded', sex: 'Not Recorded', date: '2025-07-0' + i, recorder: 'A', determiner: 'A', method: 'MV', reference: '', comment: '', source: '', record_group: 'Moths' }));
+let siteDb = [], nearbySite = null;
 const deletedDb = new Map();
 const body = req => new Promise(r => { let b = ''; req.on('data', c => b += c); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r({}); } }); });
 const server = http.createServer(async (req, res) => {
@@ -16,6 +22,64 @@ const server = http.createServer(async (req, res) => {
   const json = (o, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o)); };
   if (u.pathname.startsWith('/api/')) {
     if (u.pathname === '/api/load') { if (failLoads > 0) { failLoads--; return json({ error: 'boom' }, 500); } return setTimeout(() => json(db), loadDelay); }
+    if (u.pathname === '/api/admin/users' && req.method === 'GET') {
+      return json({ users: u.searchParams.get('q') ? [adminTarget] : [] });
+    }
+    const adminRecordsMatch = u.pathname.match(/^\/api\/admin\/users\/([^/]+)\/records$/);
+    if (adminRecordsMatch && req.method === 'GET') {
+      const offset = Number(u.searchParams.get('offset') || 0), limit = Number(u.searchParams.get('limit') || 50);
+      return json({ records: adminRecords.slice(offset, offset + limit), count: adminRecords.length, offset, limit });
+    }
+    const adminExportMatch = u.pathname.match(/^\/api\/admin\/users\/([^/]+)\/export$/);
+    if (adminExportMatch && req.method === 'GET') { adminExportCalls++; return json({ records: adminRecords, count: adminRecords.length }); }
+    if (/^\/api\/admin\/users\/[^/]+\/suspension$/.test(u.pathname) && req.method === 'PATCH') {
+      const b = await body(req); adminSuspensionCalls++;
+      adminTarget.suspended_at = b.suspended ? new Date().toISOString() : null;
+      adminTarget.suspension_reason = b.suspended ? b.reason : null;
+      return json({ success: true, suspended_at: adminTarget.suspended_at });
+    }
+    if (/^\/api\/admin\/users\/[^/]+\/delete$/.test(u.pathname) && req.method === 'POST') {
+      adminDeletionCalls++; adminTarget.deletion_requested_at = new Date().toISOString();
+      return json({ success: true, deletion_requested_at: adminTarget.deletion_requested_at, permanent_deletion_at: new Date(Date.now() + 30 * 86400000).toISOString() });
+    }
+    if (u.pathname === '/api/sites/sync') {
+      siteSyncCalls++;
+      const b = await body(req);
+      (b.sites || []).forEach(input => {
+        if (!siteDb.some(site => site.name.toLowerCase() === input.name.toLowerCase())) {
+          siteDb.push({ id: '00000000-0000-4000-8000-' + String(siteDb.length + 1).padStart(12, '0'), ...input });
+        }
+      });
+      return json({ sites: siteDb, conflicts: [], invalid: [] });
+    }
+    if (u.pathname === '/api/sites/nearest') return json({ threshold_m: 100, nearest: nearbySite });
+    if (u.pathname === '/api/dashboard/sites') {
+      const group = u.searchParams.get('group'), year = u.searchParams.get('year');
+      const rows = new Map();
+      db.forEach(record => {
+        if (group && (record.record_group || 'Moths') !== group) return;
+        if (year && !String(record.date).includes(year)) return;
+        if (!record.grid_reference) return;
+        const key = `${record.location}|${record.grid_reference}`;
+        const row = rows.get(key) || { site_name: record.location || 'Unnamed site', grid_reference: record.grid_reference, latitude: null, longitude: null, record_count: 0 };
+        row.record_count++;
+        rows.set(key, row);
+      });
+      return json({ sites: [...rows.values()] });
+    }
+    if (u.pathname === '/api/records/create') {
+      const b = await body(req), id = nextId++, record = { ...b.record, id };
+      if (b.newSite) {
+        const site = { id: '00000000-0000-4000-8000-' + String(siteDb.length + 1).padStart(12, '0'), ...b.newSite };
+        siteDb.push(site);
+        record.site_id = site.id;
+      } else {
+        record.site_id = b.siteId || null;
+      }
+      db.push(record);
+      recordCreateCalls++;
+      return json({ success: true, record: { record_id: id, record_uuid: record.record_uuid, site_id: record.site_id } }, 201);
+    }
     if (req.method === 'PATCH' && u.pathname === '/api/records/bulk-update') {
       const b = await body(req), ids = new Set(b.ids.map(String));
       const rows = db.filter(r => ids.has(String(r.id)));
@@ -88,7 +152,7 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === '/api/auth/admin-mfa/resend') { adminResendCalls++; return json({ success: true }); }
     if (u.pathname === '/api/auth/admin-mfa/verify') {
       const b = await body(req); adminVerifyCalls++;
-      return b.code === '123456' ? json(mockAuth) : json({ error: 'Incorrect code' }, 400);
+      return b.code === '123456' ? json(mockAdminAuth) : json({ error: 'Incorrect code' }, 400);
     }
     if (u.pathname === '/api/auth/change-password') { passwordChangeCalls++; return json({ error: 'Simulated test rejection; no password changed.' }, 400); }
     return json({}, 404);
@@ -150,6 +214,38 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await adminPage.waitForSelector('#btnAll');
     check(adminVerifyCalls === 1 && await adminPage.evaluate(() => JSON.parse(localStorage.getItem('mothmate.auth'))?.user?.id === 'u1'),
       'admin sign-in: verified session is stored and opens the app');
+    await adminPage.evaluate(() => { window.prompt = () => 'Test policy reason'; window.confirm = () => true; });
+    await adminPage.click('#btnMenuToggle'); await adminPage.click('#btnAdmin');
+    check(await adminPage.isVisible('#pageAdmin'), 'admin workspace: available after verified admin sign-in');
+    await adminPage.fill('#adminUserQuery', 'other-user'); await adminPage.click('#adminSearchButton');
+    await adminPage.waitForSelector('.admin-user');
+    check(await adminPage.locator('.admin-user').innerText().then(text => text.includes('other-user')),
+      'admin workspace: searches and displays account status');
+    await adminPage.click('[data-admin-action="view"]');
+    await adminPage.waitForSelector('.admin-record');
+    await adminPage.locator('.admin-record summary').first().click();
+    check(await adminPage.locator('#adminRecordList').innerText().then(text => text.includes('Private test note')),
+      'admin workspace: views the selected account records');
+    await adminPage.evaluate(() => {
+      window.__adminPicker = 0;
+      window.showSaveFilePicker = async () => { window.__adminPicker++; throw new DOMException('cancelled', 'AbortError'); };
+    });
+    await adminPage.click('#adminExportRecords');
+    await adminPage.waitForFunction(() => window.__adminPicker > 0 || !document.getElementById('fileNameModal').hidden);
+    check(adminExportCalls === 1, 'admin workspace: downloads selected account records through the protected export route');
+    if (await adminPage.isVisible('#fileNameModal')) await adminPage.click('#fileNameCancel');
+    await adminPage.click('[data-admin-action="suspend"]');
+    await adminPage.waitForSelector('[data-admin-action="reactivate"]');
+    check(adminSuspensionCalls === 1 && adminTarget.suspended_at !== null,
+      'admin workspace: suspends a standard account with a brief reason');
+    await adminPage.click('[data-admin-action="reactivate"]');
+    await adminPage.waitForSelector('[data-admin-action="suspend"]');
+    check(adminSuspensionCalls === 2 && adminTarget.suspended_at === null,
+      'admin workspace: reactivates a suspended account');
+    await adminPage.click('[data-admin-action="delete"]');
+    await adminPage.waitForFunction(() => document.querySelector('.admin-user').innerText.includes('Deletion scheduled'));
+    check(adminDeletionCalls === 1 && adminTarget.deletion_requested_at !== null,
+      'admin workspace: schedules deletion with the 30-day recovery period');
     await adminCtx.close(); }
 
   // ---------- schedule account deletion ----------
@@ -162,7 +258,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     }, auth);
     const deletionPage = await deletionCtx.newPage();
     await deletionPage.goto(base + '/');
-    await deletionPage.click('#btnSettings');
+    await deletionPage.click('#btnMenuToggle'); await deletionPage.click('#btnSettings');
     await deletionPage.click('#btnDeleteAccount');
     await deletionPage.fill('#deleteAccountPassword', 'secret123');
     await deletionPage.click('#deleteAccountOk');
@@ -205,7 +301,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   // ---------- signed in ----------
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await ctx.addInitScript(a => { try { if (!localStorage.getItem('mothmate.auth')) localStorage.setItem('mothmate.auth', JSON.stringify(a)); } catch {} }, auth);
-  const page = await ctx.newPage(); const errs = [];
+  const page = await ctx.newPage(); const errs = [], dialogMessages = [];
   await page.route('**/vendor/read-excel-file.min.js', route => route.fulfill({
     status: 200,
     contentType: 'application/javascript',
@@ -220,6 +316,17 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.locator('.skel-row').count() === 0, 'skeleton: gone once records have loaded');
   check(await page.locator('.row-checkbox').count() === 3, 'records: 3 rows shown');
   check(errs.length === 0, 'signed in: no script or CSP errors ' + JSON.stringify(errs));
+  await page.waitForFunction(() => window.document.getElementById('siteSyncStatus').textContent.includes('synced'));
+  check(siteSyncCalls > 0, 'sites: browser site list syncs to account sites after sign-in');
+  check(await page.isHidden('#btnAdmin'), 'navigation: admin workspace is hidden from standard accounts');
+  check(await page.locator('nav #btnSettings').count() === 0, 'navigation: Settings is outside the main navigation');
+  await page.click('#btnMenuToggle');
+  check(await page.locator('#headerMenu').isVisible() && await page.locator('#btnMenuToggle').getAttribute('aria-expanded') === 'true',
+    'navigation: hamburger opens the accessible manage menu');
+  await page.click('#btnManageSites');
+  check(await page.locator('#pageAdd').evaluate(el => el.classList.contains('active')) &&
+    await page.locator('#panelSites').isVisible(), 'navigation: Manage sites opens its panel from the hamburger');
+  await page.click('#btnCloseSites');
   const mapTileRequests = [];
   await page.route('https://tiles.openfreemap.org/**', async route => {
     mapTileRequests.push(route.request().url());
@@ -395,7 +502,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   const lightLockedBorder = await page.locator('#f-site').evaluate(el => getComputedStyle(el).borderTopColor);
   await page.locator('#f-site').evaluate(el => el.classList.remove('locked'));
   check(lightLockedBorder === 'rgb(122, 154, 58)', 'Add Record: locked fields keep their distinct light-theme border');
-  await page.click('#btnSettings');
+  await page.click('#btnMenuToggle'); await page.click('#btnSettings');
   const settingsSections = await page.locator('#pageSettings .settings-grid > section').evaluateAll(sections => sections.map(s => s.getAttribute('aria-labelledby')));
   check(settingsSections.join(',') === 'setLookH,setDefaultsH,setAccountH,setListsH,setDataH,setHelpH,setAboutH,setDangerH', 'settings: cards follow the proposed order with account deletion last');
   check(await page.locator('.settings-fields').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 2), 'settings: preference controls use two columns on desktop');
@@ -517,7 +624,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.keyboard.press('Alt+3');
 
   // delete several + Undo
-  page.on('dialog', d => d.accept());
+  page.on('dialog', d => { dialogMessages.push(d.message()); d.accept(); });
   await page.locator('.row-checkbox').nth(0).check(); await page.locator('.row-checkbox').nth(1).check();
   await page.click('#deleteSelected');
   await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some(el => /2 records deleted/.test(el.innerText)));
@@ -536,7 +643,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.locator('#confirmOk').dblclick({ force: true }).catch(() => {});
   await page.waitForTimeout(500);
   check(delCalls <= 1, 'single delete: a double click sends only one request (' + delCalls + ')');
-  await page.click('#btnSettings');
+  await page.click('#btnMenuToggle'); await page.click('#btnSettings');
   await page.click('#openDeletedRecords');
   await page.waitForSelector('.deleted-record-item');
   check(await page.locator('.deleted-record-item').count() === 1, 'recently deleted: shows the deleted record');
@@ -668,7 +775,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   const darkLockedBorder = await page.locator('#f-site').evaluate(el => getComputedStyle(el).borderTopColor);
   await page.locator('#f-site').evaluate(el => el.classList.remove('locked'));
   check(darkLockedBorder === 'rgb(173, 202, 114)', 'Add Record: locked fields keep their distinct dark-theme border');
-  await page.click('#btnSettings');
+  await page.click('#btnMenuToggle'); await page.click('#btnSettings');
   await page.locator('#pf-theme').focus(); await page.keyboard.press('Tab');
   const darkFocus = await page.evaluate(() => { const s = getComputedStyle(document.activeElement); return [s.outlineStyle, s.outlineWidth, s.outlineColor]; });
   check(darkFocus[0] === 'solid' && darkFocus[1] === '3px' && darkFocus[2] === 'rgb(110, 207, 147)', 'focus: keyboard ring uses the shared dark-theme style');
@@ -684,6 +791,78 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 }).catch(() => {});
   check(await theme() === 'light' && !(await dark()), 'theme: and returns to light when the device does');
   await page.selectOption('#pf-theme', 'auto');
+
+  // account-owned sites, explicitly requested geolocation, nearby-site choice, and atomic record creation
+  await page.click('#btnAdd');
+  await page.click('#btnClearForm');
+  await page.evaluate(() => Object.defineProperty(navigator, 'geolocation', {
+    configurable: true,
+    value: { getCurrentPosition(success, error) { error({ code: 1, PERMISSION_DENIED: 1 }); } }
+  }));
+  await page.click('#useMyLocation');
+  check(await page.locator('#locationStatus').innerText().then(text => text.includes('permission was denied')),
+    'location: permission denial is explained without a request to an external geolocation service');
+  await page.evaluate(() => Object.defineProperty(navigator, 'geolocation', {
+    configurable: true,
+    value: { getCurrentPosition(success) { success({ coords: { latitude: 51.5, longitude: -0.1, accuracy: 250 } }); } }
+  }));
+  await page.click('#useMyLocation');
+  await page.waitForFunction(() => document.getElementById('locationStatus').textContent.includes('accuracy about 250 m'));
+  await page.fill('#f-taxon', 'Acherontia test');
+  await page.fill('#f-date', '14/07/2026');
+  await page.fill('#f-site', 'New test site');
+  await page.fill('#f-recorder', 'A');
+  await page.fill('#f-determiner', 'A');
+  await page.click('#addForm button[type="submit"]');
+  await page.waitForFunction(() => document.getElementById('siteDecision').open);
+  await page.click('#siteDecisionAdd');
+  await page.waitForFunction(() => !document.getElementById('siteDecision').open &&
+    document.getElementById('addStatus').textContent === 'Record saved.');
+  const createdSite = siteDb.find(site => site.name === 'New test site');
+  check(dialogMessages.some(message => /accuracy is about 250 m/i.test(message)) &&
+    recordCreateCalls === 1 && createdSite &&
+    db.some(record => record.taxon === 'Acherontia test' && record.site_id === createdSite.id),
+  'site save: new site and record are created atomically after low-accuracy confirmation');
+
+  nearbySite = {
+    site_id: createdSite.id,
+    name: createdSite.name,
+    grid_reference: createdSite.grid_reference,
+    vice_county: createdSite.vice_county,
+    distance_m: 25
+  };
+  await page.click('#btnClearForm');
+  await page.fill('#f-taxon', 'Nearby site test');
+  await page.fill('#f-date', '15/07/2026');
+  await page.fill('#f-site', 'Different label');
+  await page.fill('#f-grid', createdSite.grid_reference);
+  await page.fill('#f-recorder', 'A');
+  await page.fill('#f-determiner', 'A');
+  await page.click('#addForm button[type="submit"]');
+  await page.waitForFunction(() => document.getElementById('siteDecision').open);
+  await page.click('#siteDecisionUse');
+  await page.waitForFunction(() => !document.getElementById('siteDecision').open &&
+    document.getElementById('addStatus').textContent === 'Record saved.');
+  check(recordCreateCalls === 2 &&
+    db.some(record => record.taxon === 'Nearby site test' && record.site_id === nearbySite.site_id && record.location === nearbySite.name),
+  'site save: nearby account site is linked to the new record');
+
+  nearbySite = null;
+  await page.click('#btnClearForm');
+  await page.fill('#f-taxon', 'Unassigned site test');
+  await page.fill('#f-date', '16/07/2026');
+  await page.fill('#f-site', 'Unassigned location');
+  await page.fill('#f-grid', createdSite.grid_reference);
+  await page.fill('#f-recorder', 'A');
+  await page.fill('#f-determiner', 'A');
+  await page.click('#addForm button[type="submit"]');
+  await page.waitForFunction(() => document.getElementById('siteDecision').open);
+  await page.click('#siteDecisionSkip');
+  await page.waitForFunction(() => !document.getElementById('siteDecision').open &&
+    document.getElementById('addStatus').textContent === 'Record saved.');
+  check(recordCreateCalls === 3 &&
+    db.some(record => record.taxon === 'Unassigned site test' && record.site_id === null),
+  'site save: record can be saved without creating or linking a site');
 
   // offline
   await ctx.setOffline(true);
@@ -712,7 +891,10 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
 
   // phone width, signed in
   await page.setViewportSize({ width: 375, height: 700 }); await page.reload(); await page.waitForSelector('#btnAll');
-  for (const b of ['#btnDashboard', '#btnAdd', '#btnImport', '#btnSettings', '#btnAll']) { await page.click(b); check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone width, ' + b + ': no sideways scrolling'); }
+  for (const b of ['#btnDashboard', '#btnAdd', '#btnImport', '#btnAll']) { await page.click(b); check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone width, ' + b + ': no sideways scrolling'); }
+  await page.click('#btnMenuToggle'); await page.click('#btnSettings');
+  check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone width, Settings: no sideways scrolling');
+  await page.click('#btnAll');
   check(await page.locator('.record-card').count() > 0 && await page.locator('.table-wrap').isHidden(), 'records: phone view uses readable cards instead of the wide table');
   await page.locator('#filter-gridref summary').click();
   const multiFilterMenuBox = await page.locator('#filter-gridref .multi-filter-menu').boundingBox();
@@ -745,7 +927,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await page.locator('#addHeading').innerText() === 'Edit biological record', 'edit record: mobile card opens the edit form');
   await page.click('#btnCancelEdit');
   check(await page.locator('#pageAll').evaluate(el => el.classList.contains('active')), 'edit record: mobile cancel returns to the records list');
-  await page.click('#btnSettings');
+  await page.click('#btnMenuToggle'); await page.click('#btnSettings');
   check(await page.locator('.settings-fields').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 1), 'settings: preference controls stack on mobile');
   const small = await page.evaluate(() => [...document.querySelectorAll('nav button, .toast button')].filter(b => b.offsetParent && b.getBoundingClientRect().height < 32).length);
   check(small === 0, 'phone width: main buttons are at least 32px tall');

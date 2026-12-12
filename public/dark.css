@@ -5,6 +5,12 @@ html[data-theme="dark"] h2 { color: #d4f4e1; }
 html[data-theme="dark"] .subtle { color: #caf2dc; }
 html[data-theme="dark"] .logo { background: #1c2920; }
 html[data-theme="dark"] nav button.active { border-bottom-color: #203126; }
+html[data-theme="dark"] .menu-toggle { border: 1px solid rgba(32,49,38,0.55); }
+html[data-theme="dark"] .header-menu { border: 1px solid #284631; background: #1c2920; color: #d4f4e1; }
+html[data-theme="dark"] .header-menu button { color: #d4f4e1; }
+html[data-theme="dark"] .header-menu button:hover,
+html[data-theme="dark"] .header-menu button:focus-visible { background: #15271d; }
+html[data-theme="dark"] .header-menu hr { border-top: 1px solid #284631; }
 html[data-theme="dark"] .stat-item { border-top: 3px solid #6ecf9a; background: rgba(20,40,28,0.7); }
 html[data-theme="dark"] .stat-item:nth-child(1) { border-top-color: #6ecf9a; }
 html[data-theme="dark"] .stat-item:nth-child(3) { border-top-color: #6ecf9a; }
@@ -81,6 +87,7 @@ html[data-theme="dark"] .record-card-details dt { color: #a8e4c3; }
 html[data-theme="dark"] .record-card-details dd { color: #caf2dc; }
 html[data-theme="dark"] .record-cards .empty-state { background: rgba(20,40,28,0.75); }
 html[data-theme="dark"] .modal { background: #1c2920; }
+html[data-theme="dark"] .deleted-record-item { background: #15271d; }
 html[data-theme="dark"] .bulk-edit-grid label { color: #d4f4e1; }
 html[data-theme="dark"] .bulk-edit-grid input,
 html[data-theme="dark"] .bulk-edit-grid select { border: 2px solid #6ecf93; background-color: #1c2920; color: #d4f4e1; }
@@ -145,6 +152,8 @@ html[data-theme="dark"] .combo-menu div { color: #d4f4e1; }
 html[data-theme="dark"] .combo-menu div.disabled { color: #a1ada5; }
 html[data-theme="dark"] .combo-menu div.active,
 html[data-theme="dark"] .combo-menu div:hover { background: #15271d; color: #d4f4e1; }
+html[data-theme="dark"] #siteMap { background: #1c221c; }
+html[data-theme="dark"] dialog.site-decision { border: 2px solid #6ecf99; background: #1c2920; color: #d4f4e1; }
 html[data-theme="dark"] :focus-visible { outline: 3px solid #6ecf99; }
 html[data-theme="dark"] .skip-link { background: #1c2920; color: #d4f4e1; }
 html[data-theme="dark"] .noscript-msg { background: #282316; border: 1px solid #564c30; color: #f3ebd0; }
@@ -202,10 +211,13 @@ html[data-theme="dark"] .field select:focus,
 html[data-theme="dark"] .record-filter-grid select:focus,
 html[data-theme="dark"] .sort-bar select:focus,
 html[data-theme="dark"] .dash-card select:focus { border-color: #6ecf93; }
+html[data-theme="dark"] .admin-user { border: 1px solid #254231; }
+html[data-theme="dark"] .admin-user-id { color: #b0ebcd; }
+html[data-theme="dark"] .admin-record { border: 1px solid #254231; }
 
 /* Buttons and chips that are dark green in the light theme become a clearer mid green on the dark page. */
 html[data-theme="dark"] .btn-primary, html[data-theme="dark"] .import-btn { background: #14803f; border-color: #14803f; color: #fff; }
-html[data-theme="dark"] .btn-primary:hover, html[data-theme="dark"] .import-btn:hover { background: #179a4c; }
+html[data-theme="dark"] .btn-primary:hover, html[data-theme="dark"] .import-btn:hover { background: #116d35; }
 html[data-theme="dark"] .lock-btn.on { background: #14803f; border-color: #6ecf93; color: #fff; }
 html[data-theme="dark"] .auth-tabs button.active { background: #14803f; color: #fff; }
 html[data-theme="dark"] .mc-col.now .mc-bar { background: #1fae5c; }

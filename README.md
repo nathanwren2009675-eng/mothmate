@@ -32,7 +32,7 @@ The app listens on port 3000. Supabase remains an external managed database; do 
 - Fill in every [BRACKETED] item in `public/privacy.html` and `public/terms.html`.
 
 ## Phase 2 account and record recovery
-- The versioned migration is `supabase/migrations/20261212214128_phase2_data_safety.sql`; `supabase-setup.sql` is its manual SQL Editor copy. Back up first, apply the database changes, then deploy the matching server and front-end code.
+- The versioned migration is `supabase/migrations/20261212214128_phase2_data_safety.sql`; `supabase-setup.sql` includes its manual SQL Editor copy and the Phase 5 schema. Back up first, apply the database changes, then deploy the matching server and front-end code.
 - Record deletion is recoverable for 30 days. Use **Recently deleted** to restore individual records; Undo restores the original record IDs.
 - Audit history keeps actor, timestamp, action and changed field names (not prior field contents) for up to one year, including after account deletion.
 - Account deletion is scheduled for 30 days. Sign in and choose **Restore my account** before the recovery period ends.
@@ -40,6 +40,13 @@ The app listens on port 3000. Supabase remains an external managed database; do 
 - The retention worker is disabled unless `ENABLE_DATA_RETENTION=true` is set in the server environment. Keep it disabled until the migration and deployment have been validated; when enabled, it purges expired record, audit, and account data.
 - The bundled UKSI list is a 2025-09-26 snapshot. A newer NHM resource (`UKSI 20260811a`) was identified, but its file could not be downloaded from this workspace (HTTP 403); no newer taxonomy has been substituted.
 - The dashboard site map uses a locally served MapLibre GL JS library and loads OpenFreeMap tiles only after the user chooses **Load site map**. Tile requests reveal the approximate viewed area; provider privacy and terms are linked beside the map.
+
+## Phase 5 account-owned sites
+- `supabase/migrations/20261212231500_account_sites_and_atomic_records.sql` adds owner-scoped sites, record links, a 100 m nearby-site lookup and an atomic record/site creation function. It also exposes a server-side aggregated site summary for the dashboard map. `supabase-setup.sql` contains the same SQL for the Supabase SQL Editor.
+- Browser-saved sites are merged into the signed-in account without replacing server values. Conflicts are kept as separate browser-only entries; local copies remain available in the browser until resolved.
+- **Use my location** requests geolocation only after a click. Location is converted to an OS grid reference; approximate device accuracy is shown, and poor accuracy requires confirmation before saving. New site and record creation share one database transaction. A record can still be saved without a site.
+- The Phase 5 migration and its SQL Editor copy were checked against an isolated PostgreSQL fixture, including atomic creation/retry, aggregation and cross-account site ownership. The fixture substituted local auth objects; this is not a Supabase integration test. The migration has not been applied to production. Render was still serving an older release at last verification, so do not assume these endpoints are live.
+- The Admin workspace is available only to email-code-verified admins. It can search accounts, view and export active records, suspend/reactivate standard accounts, and schedule deletion. Every admin action is server-authorized and access to records is logged as metadata; admin actions never store record contents in the audit log. Admin deletion uses the existing 30-day recovery window and cannot target the current/admin account.
 
 ## What is where
 - `server.js` the server. `public/` the pages (`index.html`, `app.js`, `theme.js`, `dark.css` ...). `data/` the moth checklist.

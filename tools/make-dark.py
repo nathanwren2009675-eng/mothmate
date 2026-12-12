@@ -18,7 +18,7 @@ LIME_RING = 'rgba(223,245,90,0.55)'
 EXTRA = """
 /* Buttons and chips that are dark green in the light theme become a clearer mid green on the dark page. */
 html[data-theme="dark"] .btn-primary, html[data-theme="dark"] .import-btn { background: #14803f; border-color: #14803f; color: #fff; }
-html[data-theme="dark"] .btn-primary:hover, html[data-theme="dark"] .import-btn:hover { background: #179a4c; }
+html[data-theme="dark"] .btn-primary:hover, html[data-theme="dark"] .import-btn:hover { background: #116d35; }
 html[data-theme="dark"] .lock-btn.on { background: #14803f; border-color: #6ecf93; color: #fff; }
 html[data-theme="dark"] .auth-tabs button.active { background: #14803f; color: #fff; }
 html[data-theme="dark"] .mc-col.now .mc-bar { background: #1fae5c; }

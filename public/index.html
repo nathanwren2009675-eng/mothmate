@@ -50,7 +50,7 @@ h2 { color: var(--green-dark); font-weight: 600; font-size: 20px; }
 .logo svg { width: 30px; height: 30px; }
 .site-title { font-size: 21px; font-weight: 700; color: #fff; line-height: 1.2; }
 .tagline { font-size: 13px; color: rgba(255,255,255,0.8); }
-nav { display: flex; gap: 24px; }
+nav { display: flex; gap: 24px; flex-wrap: wrap; }
 nav button {
   background: transparent;
   border: none;
@@ -63,6 +63,14 @@ nav button {
 }
 nav button:hover { color: #fff; }
 nav button.active { color: #fff; border-bottom-color: #fff; }
+.header-actions { position: absolute; top: 12px; right: 24px; display: flex; align-items: center; gap: 10px; }
+.menu-toggle { width: 40px; height: 38px; display: grid; place-items: center; border: 1px solid rgba(255,255,255,.55); border-radius: 9px; background: transparent; color: #fff; cursor: pointer; }
+.menu-toggle svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.header-menu { position: absolute; z-index: 100; top: 58px; right: 24px; width: min(250px, calc(100vw - 24px)); padding: 12px; border: 1px solid var(--green-pale); border-radius: 12px; background: #fff; color: var(--green-dark); box-shadow: 0 8px 24px rgba(5,46,21,.25); }
+.header-menu h2 { font-size: 13px; margin: 0 0 6px; text-transform: uppercase; letter-spacing: .08em; }
+.header-menu button { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--green-dark); text-align: left; font: inherit; cursor: pointer; }
+.header-menu button:hover, .header-menu button:focus-visible { background: var(--green-wash); }
+.header-menu hr { margin: 8px 0; border: 0; border-top: 1px solid var(--green-pale); }
 .page { display: none; padding: 16px 24px; }
 .page.active { display: block; }
 #pageDashboard.active { display: block; }
@@ -372,7 +380,7 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
 /* ===== sign-in gate + user bar + show-all ===== */
 [hidden] { display: none !important; }
 .top-header { position: relative; }
-.user-bar { position: absolute; top: 12px; right: 24px; display: flex; align-items: center; gap: 12px; font-size: 13px; color: rgba(255,255,255,0.85); }
+.user-bar { position: static; display: flex; align-items: center; gap: 12px; font-size: 13px; color: rgba(255,255,255,0.85); }
 .user-bar button { background: transparent; border: 1px solid rgba(255,255,255,0.5); color: #fff; font-size: 13px; font-weight: 600; padding: 4px 14px; border-radius: 16px; cursor: pointer; }
 .user-bar button:hover { background: rgba(255,255,255,0.15); }
 body.logged-out > *:not(#authGate) { display: none !important; }
@@ -402,7 +410,15 @@ body.logged-out #authGate { display: flex; }
 .show-latest-row { margin: 6px 0 8px; }
 .show-all-row { display: flex; align-items: center; gap: 14px; margin-top: 10px; flex-wrap: wrap; }
 .show-all-note { font-size: 13px; color: var(--green-mid); }
-@media (max-width: 700px) { .user-bar { position: static; padding: 0 0 12px; } }
+@media (max-width: 700px) {
+  .header-actions { top: 8px; right: 10px; gap: 6px; }
+  .header-menu { top: 52px; right: 10px; }
+  .user-bar { padding: 0; }
+  .user-bar span { display: none; }
+  .top-header { padding-left: 12px; padding-right: 12px; }
+  .brand { padding-right: 100px; }
+  nav { gap: 8px 16px; }
+}
 .chip:disabled, .cal-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .auth-check { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 4px 0 6px; line-height: 1.4; }
 .auth-check input { margin-top: 3px; }
@@ -443,6 +459,12 @@ body.logged-out #authGate { display: flex; }
 .site-map-card > p { max-width: 900px; }
 #siteMap { width: 100%; height: min(58vh, 480px); min-height: 280px; border-radius: 12px; overflow: hidden; background: #e8eee8; }
 #siteMapStatus { min-height: 1.5em; margin: 8px 0 0; }
+#siteMapSummary { margin: 10px 0 0 20px; }
+dialog.site-decision { width: min(680px, calc(100% - 24px)); max-height: calc(100% - 24px); margin: auto; padding: 18px; border: 2px solid var(--green-main); border-radius: 12px; background: #fff; color: var(--green-dark); }
+dialog.site-decision::backdrop { background: rgba(5, 25, 12, 0.62); }
+.site-decision h3 { margin-bottom: 4px; font-size: 16px; }
+.site-decision .form-grid { margin-top: 10px; }
+.site-decision .form-actions { margin-top: 10px; }
 @media (max-width: 700px) { #siteMap { height: 360px; min-height: 260px; } }
 .mc-val { white-space: nowrap; }
 
@@ -580,6 +602,20 @@ select, .field select, .record-filter-grid select, .sort-bar select, .dash-card 
 select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar select:focus, .dash-card select:focus {
   border-color: var(--header-bg);
 }
+.admin-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.admin-users { display: grid; gap: 10px; margin-top: 16px; }
+.admin-user { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px; border: 1px solid var(--green-line); border-radius: 12px; }
+.admin-user-id { display: block; margin-top: 4px; color: #1b6b42; font-size: 12px; overflow-wrap: anywhere; }
+.admin-records-head { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; }
+.admin-records { display: grid; gap: 8px; margin-top: 12px; }
+.admin-record { border: 1px solid var(--green-line); border-radius: 10px; padding: 10px 12px; }
+.admin-record summary { cursor: pointer; font-weight: 600; }
+.admin-record dl { display: grid; grid-template-columns: minmax(110px, 0.3fr) minmax(0, 1fr); gap: 4px 12px; margin: 12px 0 0; }
+.admin-record dt { font-weight: 600; }
+.admin-record dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .admin-search, .admin-user { grid-template-columns: minmax(0, 1fr); }
+}
 </style>
 </head>
 <body class="logged-out">
@@ -621,7 +657,12 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </div>
 
 <div class="top-header">
-  <div class="user-bar"><span id="userEmail"></span><button type="button" id="btnSignOut">Sign out</button></div>
+  <div class="header-actions">
+    <button type="button" id="btnMenuToggle" class="menu-toggle" aria-label="Open menu" aria-controls="headerMenu" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    </button>
+    <div class="user-bar"><span id="userEmail"></span><button type="button" id="btnSignOut">Sign out</button></div>
+  </div>
   <div class="brand">
     <div class="logo">
       <svg viewBox="0 0 48 48" aria-hidden="true">
@@ -643,8 +684,18 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <button id="btnAdd" aria-keyshortcuts="Alt+2" title="Alt+2">Add Record</button>
     <button id="btnAll" aria-keyshortcuts="Alt+3" title="Alt+3">All Records</button>
     <button id="btnImport" aria-keyshortcuts="Alt+4" title="Alt+4">Import Data</button>
-    <button id="btnSettings" aria-keyshortcuts="Alt+5" title="Alt+5">Settings</button>
   </nav>
+  <div id="headerMenu" class="header-menu" hidden>
+    <h2>Manage</h2>
+    <button type="button" id="btnManageSites">Manage sites</button>
+    <button type="button" id="btnManageMethods">Manage methods</button>
+    <button type="button" id="btnManageReferences">Manage references</button>
+    <button type="button" id="btnManagePresets">Manage presets</button>
+    <hr>
+    <button type="button" id="btnAdmin" hidden>Admin workspace</button>
+    <hr id="adminMenuDivider" hidden>
+    <button type="button" id="btnSettings" aria-keyshortcuts="Alt+5" title="Alt+5">Settings</button>
+  </div>
 </div>
 
 <main id="main" tabindex="-1">
@@ -682,13 +733,14 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <p class="subtle">Map rendering library: MapLibre GL JS, licensed under <a href="/licenses/maplibre-gl.txt">BSD-3-Clause</a>.</p>
     <p id="siteMapStatus" class="subtle" role="status" aria-live="polite">The map is not loaded. Choose “Load site map” to request map tiles.</p>
     <div id="siteMap" hidden aria-label="Map of recording sites"></div>
+    <ul id="siteMapSummary" class="subtle" aria-label="Recording site summary" hidden></ul>
   </section>
 </div>
 
 <div id="pageAdd" class="page">
   <h2 id="addHeading">New biological record</h2>
   <p class="subtle">Type a taxon, vernacular name or code and the other boxes fill in (use &uarr; &darr; and Enter to pick a suggestion). Click a padlock to keep that value for the next record, or use <strong>Lock all</strong> / <strong>Unlock all</strong>; <strong>Clear form</strong> unlocks everything.</p>
-  <p class="subtle"><button type="button" class="chip" id="btnManageSites">Manage sites</button> <button type="button" class="chip" id="btnManageMethods">Manage methods</button> <button type="button" class="chip" id="btnManageReferences">Manage references</button> <button type="button" class="chip" id="btnManagePresets">Manage presets</button> <button type="button" class="chip" id="btnLockAll" title="Lock every box that has a valid value, so it is kept for the next record">Lock all</button> <button type="button" class="chip" id="btnUnlockAll" title="Unlock every box (values are kept)">Unlock all</button></p>
+  <p class="subtle"><button type="button" class="chip" id="btnLockAll" title="Lock every box that has a valid value, so it is kept for the next record">Lock all</button> <button type="button" class="chip" id="btnUnlockAll" title="Unlock every box (values are kept)">Unlock all</button></p>
   <div class="preset-bar" id="presetBar" aria-label="Presets"></div>
   <div class="add-layout"><div class="add-main">
   <form id="addForm" autocomplete="off">
@@ -702,11 +754,11 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <div class="form-grid">
       <div class="field span-3 req">
         <label for="f-taxon">Taxon</label>
-        <input id="f-taxon" name="taxon" placeholder="e.g. Noctua pronuba" required autocomplete="off">
+        <input id="f-taxon" name="taxon" required autocomplete="off">
       </div>
       <div class="field span-2">
         <label for="f-common">Vernacular name</label>
-        <input id="f-common" name="common" placeholder="e.g. Large Yellow Underwing" autocomplete="off">
+        <input id="f-common" name="common" autocomplete="off">
       </div>
       <div class="field span-1">
         <label for="f-qty">Quantity</label>
@@ -725,7 +777,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
           </span>
         </div>
         <div class="date-wrap">
-          <input id="f-date" name="date" type="text" placeholder="dd/mm/yyyy, 21 Dec 2025, Dec 2025..." required>
+          <input id="f-date" name="date" type="text" required>
           <button type="button" class="cal-btn" id="calBtn" aria-label="Pick a date">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="4.5" width="18" height="16" rx="2.5"/>
@@ -753,15 +805,17 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       </div>
       <div class="field span-2">
         <label for="f-reference">Reference</label>
-        <input id="f-reference" name="reference" data-list="dl-reference" placeholder="e.g. a book, guide or website" autocomplete="off">
+        <input id="f-reference" name="reference" data-list="dl-reference" placeholder="Reference title or URL" autocomplete="off">
       </div>
       <div class="field span-2">
         <label for="f-site">Site name</label>
-        <input id="f-site" name="location" data-list="dl-site" placeholder="e.g. Back garden, Ware">
+        <input id="f-site" name="location" data-list="dl-site">
       </div>
       <div class="field span-2">
         <label for="f-grid">Grid reference</label>
-        <input id="f-grid" name="grid_reference" placeholder="e.g. TL345142">
+        <input id="f-grid" name="grid_reference">
+        <button type="button" class="btn-ghost" id="useMyLocation">Use my location</button>
+        <div id="locationStatus" class="grid-msg" role="status" aria-live="polite"></div>
       </div>
       <div class="field span-2">
         <label for="f-vc">Vice county</label>
@@ -796,6 +850,19 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <button type="button" class="btn-primary" id="dupSave">Save</button>
       <button type="button" class="btn-secondary" id="dupDontSave">Don't Save</button>
     </div>
+    <dialog id="siteDecision" class="site-decision" aria-labelledby="siteDecisionTitle">
+      <h3 id="siteDecisionTitle">Choose a recording site</h3>
+      <p id="siteDecisionStatus" class="subtle" role="status" aria-live="polite"></p>
+      <div class="form-grid">
+        <div class="field span-3"><label for="siteDecisionName">New site name</label><input id="siteDecisionName" maxlength="120"></div>
+        <div class="field span-3"><label for="siteDecisionGrid">Grid reference</label><input id="siteDecisionGrid" autocomplete="off"></div>
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn-primary" id="siteDecisionAdd">Add as new site</button>
+        <button type="button" class="btn-secondary" id="siteDecisionUse" hidden>Use nearby site</button>
+        <button type="button" class="btn-ghost" id="siteDecisionSkip">Not now — save without a site</button>
+      </div>
+    </dialog>
     <div id="suggestList" class="suggest-list" role="listbox" hidden></div>
     <datalist id="dl-reference"></datalist>
     <datalist id="dl-method"></datalist>
@@ -808,12 +875,14 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 
   <div id="panelSites" class="manage-panel" style="display:none">
     <h3>Your sites</h3>
-    <p class="subtle">Add a site once, then pick its name in Add Record and the grid reference and vice county fill in. In the grid reference box you can type a reference or paste a Google Maps link (drop a pin, tap Share, copy the link); it is converted to an OS grid reference and the vice county fills in from it.</p>
+    <p class="subtle">Sites belong to your account and are synced when you sign in. Pick a saved site in Add Record to fill in its grid reference and vice county. You can enter an OS grid reference or paste a Google Maps link; coordinates are converted to an OS grid reference.</p>
     <div class="form-grid" style="margin-top:8px">
-      <div class="field span-2"><label for="site-name">Site name</label><input id="site-name" placeholder="e.g. Back garden, Ware"></div>
-      <div class="field span-2"><label for="site-grid">Grid reference</label><input id="site-grid" placeholder="TL345142 or a Google Maps link" autocomplete="off"><div class="grid-msg" id="site-grid-msg"></div></div>
+      <div class="field span-2"><label for="site-name">Site name</label><input id="site-name"></div>
+      <div class="field span-2"><label for="site-grid">Grid reference</label><input id="site-grid" placeholder="OS grid reference or Google Maps link" autocomplete="off"><div class="grid-msg" id="site-grid-msg"></div></div>
       <div class="field span-2"><label for="site-vc">Vice county</label><input id="site-vc" placeholder="Fills in from the grid reference" autocomplete="off"><div class="grid-msg" id="site-vc-msg"></div></div>
     </div>
+    <p id="siteSyncStatus" class="status" role="status" aria-live="polite"></p>
+    <p id="siteSaveStatus" class="status" role="status" aria-live="polite"></p>
     <button type="button" class="btn-secondary" id="btnAddSite" style="margin-top:8px">Add / update site</button>
     <button type="button" class="btn-ghost" id="btnCancelSiteEdit" hidden>Cancel edit</button>
     <ul id="siteList" class="manage-list"></ul>
@@ -1047,7 +1116,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 
     <section class="set-card" aria-labelledby="setListsH">
       <h3 id="setListsH">Your lists</h3>
-      <p class="subtle">The names that appear in suggestion menus. They are kept in this browser only, so back them up below.</p>
+      <p class="subtle">Sites are stored with your account. Methods, references and presets are stored in this browser; back them up before changing computers.</p>
       <div class="set-actions">
         <button type="button" class="chip" data-manage="btnManageSites" data-panel="panelSites">Manage sites</button>
         <button type="button" class="chip" data-manage="btnManageMethods" data-panel="panelMethods">Manage methods</button>
@@ -1081,7 +1150,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <details><summary>Recording plants and other wildlife</summary><p>Pick <strong>Plants</strong> or <strong>Other wildlife</strong> above the form. Names are looked up on the NBN Atlas, the life stages change to suit plants, and the moth-only links and sex box are hidden. Everything else works the same.</p></details>
       <details><summary>Finding records</summary><ul><li>Use the labeled filters on <strong>All Records</strong> to combine a date, name, site, method or other field.</li><li>Dates accept 21/12/25, 21 Dec 2025 or Dec 2025. Date ranges include years (2018-2019) or months (March-June, across all years).</li><li>Use * as a wildcard in the name filters, for example shark*.</li><li>Select records and choose <strong>Edit Selected Records</strong> to apply the fields you fill in to every selected record. Leave other fields blank to keep them unchanged.</li></ul></details>
       <details><summary>Keyboard shortcuts</summary><p>Press <strong>Alt+1</strong> to <strong>Alt+5</strong> to jump to Dashboard, Add Record, All Records, Import Data and Settings.</p></details>
-      <details><summary>Where is my data kept?</summary><p>Records are stored securely against your account. Sites, methods, references, presets and these settings are stored in this browser, so use <strong>Back up my lists</strong> before changing computers.</p></details>
+      <details><summary>Where is my data kept?</summary><p>Records and sites are stored securely against your account. Methods, references, presets and these settings are stored in this browser, so use <strong>Back up my lists</strong> before changing computers.</p></details>
     </section>
 
     <section class="set-card wide" aria-labelledby="setAboutH">
@@ -1095,6 +1164,32 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <div class="set-actions"><button type="button" class="btn-danger" id="btnDeleteAccount">Delete my account</button></div>
     </section>
   </div>
+</div>
+<div id="pageAdmin" class="page">
+  <h2>Admin workspace</h2>
+  <p class="subtle">This area requires a verified admin sign-in. Account actions are limited to standard accounts. Account deletion keeps the existing 30-day recovery period.</p>
+  <section class="set-card wide" aria-labelledby="adminSearchHeading">
+    <h3 id="adminSearchHeading">Find an account</h3>
+    <form id="adminUserSearchForm" class="admin-search">
+      <div class="field"><label for="adminUserQuery">Username or account ID</label><input id="adminUserQuery" autocomplete="off" maxlength="36" required></div>
+      <button type="submit" class="btn-primary" id="adminSearchButton">Search accounts</button>
+    </form>
+    <p class="status" id="adminSearchStatus" role="status" aria-live="polite"></p>
+    <div id="adminUsers" class="admin-users" aria-live="polite"></div>
+  </section>
+  <section class="set-card wide" id="adminRecordsPanel" aria-labelledby="adminRecordsHeading" hidden>
+    <div class="admin-records-head">
+      <h3 id="adminRecordsHeading">Account records</h3>
+      <button type="button" class="btn-secondary" id="adminExportRecords">Download all active records</button>
+    </div>
+    <p class="subtle" id="adminRecordSummary"></p>
+    <div class="admin-records" id="adminRecordList"></div>
+    <div class="set-actions">
+      <button type="button" class="btn-secondary" id="adminRecordsPrevious">Previous</button>
+      <button type="button" class="btn-secondary" id="adminRecordsNext">Next</button>
+    </div>
+    <p class="status" id="adminRecordStatus" role="status" aria-live="polite"></p>
+  </section>
 </div>
 </main>
 

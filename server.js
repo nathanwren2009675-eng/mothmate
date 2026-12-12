@@ -50,7 +50,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+  res.setHeader('Permissions-Policy', "camera=(), microphone=(), geolocation=(self), payment=(), usb=()");
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('X-DNS-Prefetch-Control', 'off');
@@ -192,6 +192,7 @@ function rateLimit(max, windowMs) {
   };
 }
 const authLimiter = rateLimit(15, 15 * 60 * 1000);
+const adminLimiter = rateLimit(180, 15 * 60 * 1000);
 // Counts events per key (e.g. an email address) in a time window. Returns true while the key is still under the limit.
 function makeCounter(max, windowMs) {
   const hits = new Map();
@@ -225,7 +226,7 @@ const SITE_URL = process.env.SITE_URL || '';   // where the email-confirmation l
 
 async function getAccountProfile(userId) {
   const { data, error } = await dataDb.from('profiles')
-    .select('id, username, role, deletion_requested_at')
+    .select('id, username, role, deletion_requested_at, suspended_at')
     .eq('id', userId)
     .maybeSingle();
   if (error) throw error;
@@ -236,6 +237,7 @@ function publicUser(u, profile) {
     id: u.id,
     email: u.email,
     username: profile ? profile.username : '',
+    role: profile ? profile.role : 'user',
     deletion_requested_at: profile ? profile.deletion_requested_at : null
   };
 }
@@ -465,6 +467,7 @@ async function authenticate(req, res, next, allowPendingDeletion) {
     if (error || !data || !data.user) return res.status(401).json({ error: 'Please sign in.' });
     const profile = await getAccountProfile(data.user.id);
     if (!profile) return res.status(403).json({ error: 'Account setup is incomplete.' });
+    if (profile.suspended_at) return res.status(403).json({ error: 'This account is suspended.', code: 'ACCOUNT_SUSPENDED' });
     if (profile.deletion_requested_at && !allowPendingDeletion) {
       return res.status(403).json({
         error: 'This account is scheduled for deletion. Sign in to restore it.',
@@ -674,6 +677,37 @@ const GROUPS = ['Moths', 'Plants', 'Other wildlife'];
 const LONG_FIELDS = new Set(['comment', 'source']);
 const MAX_BATCH = 500000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ADMIN_RECORD_COLUMNS = ['id', 'record_uuid', ...TEXT_FIELDS, 'quantity'].join(',');
+const SITE_GRID_REF_RE = /^[A-HJ-Z]{2}(?:\d{2}|\d{4}|\d{6}|\d{8}|\d{10})$/i;
+function cleanSiteInput(raw, userId) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'Invalid site details.' };
+  const name = String(raw.name || '').replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 120);
+  const gridReference = String(raw.grid_reference || '').replace(/\s+/g, '').toUpperCase();
+  const viceCounty = String(raw.vice_county || '').replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 80);
+  const hasLatitude = raw.latitude !== null && raw.latitude !== undefined && raw.latitude !== '';
+  const hasLongitude = raw.longitude !== null && raw.longitude !== undefined && raw.longitude !== '';
+  const latitude = hasLatitude ? Number(raw.latitude) : null;
+  const longitude = hasLongitude ? Number(raw.longitude) : null;
+  if (!name) return { error: 'Enter a site name.' };
+  if (gridReference && !SITE_GRID_REF_RE.test(gridReference)) return { error: 'Enter a valid OS grid reference.' };
+  if (hasLatitude !== hasLongitude || (hasLatitude && (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      latitude < 49.8 || latitude > 61 || longitude < -8.8 || longitude > 1.8))) {
+    return { error: 'Enter valid coordinates for Great Britain.' };
+  }
+  if ((!gridReference && hasLatitude) || (gridReference && hasLatitude && !SITE_GRID_REF_RE.test(gridReference))) {
+    return { error: 'Coordinates must belong to a valid grid reference.' };
+  }
+  return {
+    value: {
+      user_id: userId,
+      name,
+      grid_reference: gridReference || null,
+      vice_county: viceCounty,
+      latitude,
+      longitude
+    }
+  };
+}
 function normalizeRecordId(id) {
   if (Number.isSafeInteger(id) && id > 0) return String(id);
   return typeof id === 'string' && /^\d{1,64}$/.test(id) ? id : null;
@@ -703,6 +737,214 @@ function serverRecordKey(r) {
   ].map(clean).join('|');
 }
 const validIds = ids => Array.isArray(ids) && ids.length > 0 && ids.length <= 1000 && ids.every(i => typeof i === 'string' && i.length <= 64);
+
+app.get('/api/sites', requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await dataDb.from('sites')
+      .select('id,name,grid_reference,vice_county,latitude,longitude')
+      .eq('user_id', req.user.id)
+      .order('name')
+      .limit(5000);
+    if (error) throw error;
+    res.json({ sites: data || [] });
+  } catch (err) {
+    console.error('Sites load failed:', err);
+    res.status(500).json({ error: 'Could not load your sites.' });
+  }
+});
+
+app.post('/api/sites/sync', requireAuth, async (req, res) => {
+  try {
+    const input = req.body && req.body.sites;
+    if (!Array.isArray(input) || input.length > 1000) return res.status(400).json({ error: 'Invalid local site list.' });
+    const rows = [];
+    const invalid = [];
+    const names = new Set();
+    for (const raw of input) {
+      const result = cleanSiteInput(raw, req.user.id);
+      if (result.error) {
+        if (raw && typeof raw.name === 'string') invalid.push(raw.name.slice(0, 120));
+        continue;
+      }
+      const key = result.value.name.toLowerCase();
+      if (names.has(key)) continue;
+      names.add(key);
+      rows.push(result.value);
+    }
+    if (rows.length) {
+      const { error } = await dataDb.from('sites').upsert(rows, {
+        onConflict: 'user_id,name_key',
+        ignoreDuplicates: true
+      });
+      if (error) throw error;
+    }
+    const { data, error } = await dataDb.from('sites')
+      .select('id,name,grid_reference,vice_county,latitude,longitude')
+      .eq('user_id', req.user.id)
+      .order('name')
+      .limit(5000);
+    if (error) throw error;
+    const remoteByName = new Map((data || []).map(site => [site.name.toLowerCase(), site]));
+    const conflicts = rows.filter(site => {
+      const remote = remoteByName.get(site.name.toLowerCase());
+      return remote && (
+        (remote.grid_reference || '').toUpperCase() !== (site.grid_reference || '').toUpperCase() ||
+        (remote.vice_county || '').trim().toLowerCase() !== (site.vice_county || '').trim().toLowerCase()
+      );
+    }).map(site => site.name);
+    res.json({ sites: data || [], conflicts, invalid });
+  } catch (err) {
+    console.error('Legacy site merge failed:', err);
+    res.status(500).json({ error: 'Could not merge the saved sites. Your local copy has been kept.' });
+  }
+});
+
+app.post('/api/sites', requireAuth, async (req, res) => {
+  try {
+    const result = cleanSiteInput(req.body, req.user.id);
+    if (result.error) return res.status(400).json({ error: result.error });
+    const { data, error } = await dataDb.from('sites')
+      .insert(result.value)
+      .select('id,name,grid_reference,vice_county,latitude,longitude')
+      .single();
+    if (error && error.code === '23505') return res.status(409).json({ error: 'A site with that name already exists.' });
+    if (error) throw error;
+    res.status(201).json({ site: data });
+  } catch (err) {
+    console.error('Site create failed:', err);
+    res.status(500).json({ error: 'Could not save the site.' });
+  }
+});
+
+app.patch('/api/sites/:siteId', requireAuth, async (req, res) => {
+  try {
+    if (!UUID_RE.test(req.params.siteId)) return res.status(400).json({ error: 'Invalid site ID.' });
+    const result = cleanSiteInput(req.body, req.user.id);
+    if (result.error) return res.status(400).json({ error: result.error });
+    const { data, error } = await dataDb.from('sites')
+      .update({
+        name: result.value.name,
+        grid_reference: result.value.grid_reference,
+        vice_county: result.value.vice_county,
+        latitude: result.value.latitude,
+        longitude: result.value.longitude,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', req.params.siteId)
+      .eq('user_id', req.user.id)
+      .select('id,name,grid_reference,vice_county,latitude,longitude')
+      .maybeSingle();
+    if (error && error.code === '23505') return res.status(409).json({ error: 'A site with that name already exists.' });
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: 'Site not found.' });
+    res.json({ site: data });
+  } catch (err) {
+    console.error('Site update failed:', err);
+    res.status(500).json({ error: 'Could not update the site.' });
+  }
+});
+
+app.delete('/api/sites/:siteId', requireAuth, async (req, res) => {
+  try {
+    if (!UUID_RE.test(req.params.siteId)) return res.status(400).json({ error: 'Invalid site ID.' });
+    const { data, error } = await dataDb.from('sites')
+      .delete()
+      .eq('id', req.params.siteId)
+      .eq('user_id', req.user.id)
+      .select('id')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: 'Site not found.' });
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Site removal failed:', err);
+    res.status(500).json({ error: 'Could not remove the site.' });
+  }
+});
+
+app.post('/api/sites/nearest', requireAuth, async (req, res) => {
+  try {
+    const latitude = Number(req.body && req.body.latitude);
+    const longitude = Number(req.body && req.body.longitude);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        latitude < 49.8 || latitude > 61 || longitude < -8.8 || longitude > 1.8) {
+      return res.status(400).json({ error: 'Enter valid coordinates for Great Britain.' });
+    }
+    const { data, error } = await dataDb.rpc('find_nearby_user_site', {
+      p_user_id: req.user.id,
+      p_latitude: latitude,
+      p_longitude: longitude,
+      p_radius_m: 100
+    });
+    if (error) throw error;
+    res.json({ threshold_m: 100, nearest: Array.isArray(data) ? data[0] || null : null });
+  } catch (err) {
+    console.error('Nearest site lookup failed:', err);
+    res.status(500).json({ error: 'Could not check nearby sites.' });
+  }
+});
+
+app.get('/api/dashboard/sites', requireAuth, async (req, res) => {
+  try {
+    const group = typeof req.query.group === 'string' ? req.query.group : '';
+    const yearValue = typeof req.query.year === 'string' ? req.query.year : '';
+    const year = yearValue && /^\d{4}$/.test(yearValue) ? Number(yearValue) : null;
+    if (group && !GROUPS.includes(group)) return res.status(400).json({ error: 'Invalid recording group.' });
+    if (yearValue && (!year || year < 1800 || year > 2200)) return res.status(400).json({ error: 'Invalid year.' });
+    const { data, error } = await dataDb.rpc('aggregate_user_sites', {
+      p_user_id: req.user.id,
+      p_record_group: group || null,
+      p_year: year
+    });
+    if (error) throw error;
+    res.json({ sites: data || [] });
+  } catch (err) {
+    console.error('Dashboard site aggregation failed:', err);
+    res.status(500).json({ error: 'Could not load the site summary.' });
+  }
+});
+
+app.post('/api/records/create', requireAuth, async (req, res) => {
+  try {
+    const body = req.body || {};
+    if (!body.record || typeof body.record !== 'object' || Array.isArray(body.record)) {
+      return res.status(400).json({ error: 'Record details are required.' });
+    }
+    const siteId = body.siteId === undefined || body.siteId === null ? null : body.siteId;
+    if (siteId !== null && (typeof siteId !== 'string' || !UUID_RE.test(siteId))) {
+      return res.status(400).json({ error: 'Invalid site ID.' });
+    }
+    if (siteId !== null && body.newSite) return res.status(400).json({ error: 'Choose an existing site or create a new one.' });
+    let newSite = null;
+    if (body.newSite !== undefined && body.newSite !== null) {
+      const result = cleanSiteInput(body.newSite, req.user.id);
+      if (result.error || !result.value.grid_reference || result.value.latitude === null) {
+        return res.status(400).json({ error: result.error || 'A new site needs a grid reference and coordinates.' });
+      }
+      newSite = result.value;
+    }
+    const record = cleanRecord(body.record, req.user.id);
+    const requestedUuid = body.requestId || body.record.record_uuid;
+    if (requestedUuid !== undefined && (typeof requestedUuid !== 'string' || !UUID_RE.test(requestedUuid))) {
+      return res.status(400).json({ error: 'Invalid record ID.' });
+    }
+    record.record_uuid = requestedUuid || crypto.randomUUID();
+    const { data, error } = await dataDb.rpc('create_record_with_site', {
+      p_user_id: req.user.id,
+      p_record: record,
+      p_site_id: siteId,
+      p_new_site: newSite
+    });
+    if (error) throw error;
+    const saved = Array.isArray(data) ? data[0] : data;
+    if (!saved) throw new Error('The save operation returned no record.');
+    dropLoadCache(req.user.id);
+    res.status(201).json({ success: true, record: saved });
+  } catch (err) {
+    console.error('Single record create failed:', err);
+    res.status(500).json({ error: 'Could not save the record and site. Your form has been kept.' });
+  }
+});
 
 // Load this user's records only.
 // Fast path: the pages of 1000 are fetched several at a time, and the finished answer is kept for a few minutes
@@ -747,6 +989,144 @@ async function fetchAllRecords(uid) {
   pages.forEach(p => { for (const r of p) all.push(r); });
   return all;
 }
+async function writeAdminAudit(actorId, targetUserId, action) {
+  const { error } = await dataDb.from('admin_audit').insert({
+    actor_id: actorId,
+    target_user_id: targetUserId,
+    action
+  });
+  if (error) throw error;
+}
+
+app.get('/api/admin/users', adminLimiter, requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const queryText = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const isId = UUID_RE.test(queryText);
+    if ((!isId && !/^[A-Za-z0-9_.-]{2,20}$/.test(queryText)) || queryText.length > 36) {
+      return res.status(400).json({ error: 'Search by username or account ID.' });
+    }
+    let query = dataDb.from('profiles')
+      .select('id,username,role,deletion_requested_at,suspended_at,suspension_reason');
+    query = isId ? query.eq('id', queryText) : query.ilike('username', `%${queryText}%`);
+    const { data, error } = await query.order('username', { ascending: true }).limit(50);
+    if (error) throw error;
+    await writeAdminAudit(req.user.id, null, 'account_search');
+    res.json({ users: data || [] });
+  } catch (err) {
+    console.error('Admin account search failed:', err);
+    res.status(500).json({ error: 'Could not search accounts.' });
+  }
+});
+
+app.patch('/api/admin/users/:userId/suspension', adminLimiter, requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const targetUserId = req.params.userId;
+    const { suspended, reason } = req.body || {};
+    if (!UUID_RE.test(targetUserId) || typeof suspended !== 'boolean') {
+      return res.status(400).json({ error: 'Invalid account action.' });
+    }
+    if (targetUserId === req.user.id) return res.status(400).json({ error: 'You cannot suspend your own account.' });
+    const cleanReason = typeof reason === 'string'
+      ? reason.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 200)
+      : '';
+    if (suspended && !cleanReason) return res.status(400).json({ error: 'Enter a brief reason for suspension.' });
+    const { data, error } = await dataDb.rpc('admin_set_user_suspension', {
+      p_actor_id: req.user.id,
+      p_target_user_id: targetUserId,
+      p_suspended: suspended,
+      p_reason: cleanReason
+    });
+    if (error) {
+      if (error.code === 'P0001') return res.status(409).json({ error: 'That account cannot be changed.' });
+      throw error;
+    }
+    dropLoadCache(targetUserId);
+    res.json({ success: true, suspended_at: data });
+  } catch (err) {
+    console.error('Admin account suspension failed:', err);
+    res.status(500).json({ error: 'Could not update that account.' });
+  }
+});
+
+app.post('/api/admin/users/:userId/delete', adminLimiter, requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const targetUserId = req.params.userId;
+    if (!UUID_RE.test(targetUserId)) return res.status(400).json({ error: 'Invalid account ID.' });
+    if (targetUserId === req.user.id) return res.status(400).json({ error: 'You cannot schedule your own account for deletion here.' });
+    const { data, error } = await dataDb.rpc('admin_schedule_account_deletion', {
+      p_actor_id: req.user.id,
+      p_target_user_id: targetUserId
+    });
+    if (error) {
+      if (error.code === 'P0001') return res.status(409).json({ error: 'That account cannot be scheduled for deletion.' });
+      throw error;
+    }
+    dropLoadCache(targetUserId);
+    res.json({
+      success: true,
+      deletion_requested_at: data,
+      permanent_deletion_at: new Date(new Date(data).getTime() + 30 * 24 * 60 * 60 * 1000).toISOString()
+    });
+  } catch (err) {
+    console.error('Admin account deletion scheduling failed:', err);
+    res.status(500).json({ error: 'Could not schedule that account for deletion.' });
+  }
+});
+
+app.get('/api/admin/users/:userId/records', adminLimiter, requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const targetUserId = req.params.userId;
+    const offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
+    const limit = req.query.limit === undefined ? 50 : Number(req.query.limit);
+    if (!UUID_RE.test(targetUserId) || !Number.isSafeInteger(offset) || offset < 0 ||
+        offset > MAX_BATCH || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      return res.status(400).json({ error: 'Invalid records page.' });
+    }
+    const { data: profile, error: profileError } = await dataDb.from('profiles')
+      .select('id')
+      .eq('id', targetUserId)
+      .maybeSingle();
+    if (profileError) throw profileError;
+    if (!profile) return res.status(404).json({ error: 'Account not found.' });
+    const { data, error, count } = await dataDb.from('records')
+      .select(ADMIN_RECORD_COLUMNS, { count: 'exact' })
+      .eq('user_id', targetUserId)
+      .is('deleted_at', null)
+      .order('id', { ascending: true })
+      .range(offset, offset + limit - 1);
+    if (error) throw error;
+    await writeAdminAudit(req.user.id, targetUserId, 'account_records_viewed');
+    res.json({ records: data || [], count: count || 0, offset, limit });
+  } catch (err) {
+    console.error('Admin record view failed:', err);
+    res.status(500).json({ error: "Could not load that account's records." });
+  }
+});
+
+app.get('/api/admin/users/:userId/export', adminLimiter, requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const targetUserId = req.params.userId;
+    if (!UUID_RE.test(targetUserId)) return res.status(400).json({ error: 'Invalid account ID.' });
+    const { data: profile, error: profileError } = await dataDb.from('profiles')
+      .select('id')
+      .eq('id', targetUserId)
+      .maybeSingle();
+    if (profileError) throw profileError;
+    if (!profile) return res.status(404).json({ error: 'Account not found.' });
+    const records = await fetchAllRecords(targetUserId);
+    await writeAdminAudit(req.user.id, targetUserId, 'account_records_exported');
+    res.json({
+      count: records.length,
+      records: records.map(record => Object.fromEntries(
+        ADMIN_RECORD_COLUMNS.split(',').map(field => [field, record[field]])
+      ))
+    });
+  } catch (err) {
+    console.error('Admin record export failed:', err);
+    res.status(500).json({ error: "Could not export that account's records." });
+  }
+});
+
 app.get('/api/load', requireAuth, async (req, res) => {
   try {
     const uid = req.user.id;

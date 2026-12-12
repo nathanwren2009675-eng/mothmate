@@ -37,16 +37,19 @@ const scan = () => {   // contrast of every piece of visible text against the co
 (async () => {
   await new Promise(r => server.listen(0, r)); const base = 'http://localhost:' + server.address().port;
   const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
-  const auth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me' } };
+  const auth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me', role: 'admin' } };
   const report = {};
   for (const theme of ['light', 'dark']) {
     for (const signedIn of [false, true]) {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'light' });
       await ctx.addInitScript(([a, t, si]) => { try { localStorage.setItem('mothmate.theme', t); if (si) localStorage.setItem('mothmate.auth', JSON.stringify(a)); } catch {} }, [auth, theme, signedIn]);
       const page = await ctx.newPage(); await page.goto(base + '/'); await page.waitForTimeout(500);
-      const shots = signedIn ? [['dashboard', '#btnDashboard'], ['add', '#btnAdd'], ['all', '#btnAll'], ['import', '#btnImport'], ['settings', '#btnSettings']] : [['signin', null]];
+      const shots = signedIn ? [['dashboard', '#btnDashboard'], ['add', '#btnAdd'], ['all', '#btnAll'], ['import', '#btnImport'], ['admin', '#btnAdmin'], ['settings', '#btnSettings']] : [['signin', null]];
       for (const [name, btn] of shots) {
-        if (btn) { await page.click(btn); await page.waitForTimeout(350); }
+        if (btn) {
+          if (btn === '#btnSettings' || btn === '#btnAdmin') await page.click('#btnMenuToggle');
+          await page.click(btn); await page.waitForTimeout(350);
+        }
         await page.screenshot({ path: `${OUT}/${theme}-${name}.png`, fullPage: true });
         report[`${theme}/${name}`] = await page.evaluate(scan);
       }
@@ -65,6 +68,11 @@ const scan = () => {   // contrast of every piece of visible text against the co
     const page = await ctx.newPage(); await page.goto(base + '/privacy'); await page.screenshot({ path: `${OUT}/${theme}-privacy.png` }); report[`${theme}/privacy`] = await page.evaluate(scan); await ctx.close();
   }
   await browser.close(); server.close();
-  for (const k of Object.keys(report)) { const rows = report[k]; console.log(`${k}: ${rows.length} low-contrast text items`); }
+  let contrastFailures = 0;
+  for (const k of Object.keys(report)) {
+    const rows = report[k]; console.log(`${k}: ${rows.length} low-contrast text items`);
+    contrastFailures += rows.length;
+  }
   fs.writeFileSync(OUT + '/contrast.json', JSON.stringify(report, null, 1));
+  if (contrastFailures) process.exitCode = 1;
 })().catch(e => { console.error('CRASH', e); process.exit(1); });
