@@ -1,25 +1,55 @@
-# MothMate backups (Supabase free tier — no automatic backups)
+# MothMate backups
 
-Supabase free projects have **no automatic backups**. Run this yourself
-before every schema change, and at least weekly.
+Supabase free projects have **no automatic backups**, so MothMate makes its own.
 
-## Create a backup
+## What a backup contains
+
+Every row in the public schema (records, profiles, sites, version history, audits,
+revoked sessions), gzipped, with per-table row counts in the header.
+
+It does **not** contain Supabase Auth users or password hashes: those stay in Supabase.
+Recreating a project therefore needs the auth users exported separately from the
+Supabase dashboard (Authentication > Users > Export), or a Supabase support request.
+
+## Make one
+
     bash backups/backup.sh
-Writes `backups/mothmate-YYYYMMDD-HHMMSS.sql.gz` (gzip, owner-only).
-Contains **all public data** (profiles, records, sites, audits).
-Never commit backups/ to git; never share these files.
 
-## Restore-test (do this once per backup you rely on)
-1. Create empty test database, apply schema (migrations + supabase-setup.sql), then:
-       gunzip -c backups/mothmate-YYYYMMDD-HHMMSS.sql.gz | psql <test-db>
-2. Verify:  SELECT count(*) FROM public.records;  -- expect 238452 (2026-12-13)
-3. Drop the test database.
+Needs `SUPABASE_DB_URL` in `.env` and PostgreSQL 17 client tools (`PGBIN` if not on PATH).
+Takes about a minute at 234k records, writes `backups/mothmate-YYYYmmdd-HHMMSS.sql.gz`
+(owner-only), checks the archive is valid gzip, and deletes dumps older than 90 days.
+
+## Prove one restores
+
+    bash backups/restore-test.sh            # newest dump
+    bash backups/restore-test.sh backups/mothmate-YYYYmmdd-HHMMSS.sql.gz
+
+Starts a throwaway PostgreSQL 17 cluster in /tmp, applies `supabase/restore-stubs.sql`
+and `supabase/schema.sql`, loads the dump, then checks per-table counts against the
+header, records without an owner, duplicate `record_uuid`, and foreign keys. It prints
+`RESTORE VERIFIED` and exits 0 on success. Nothing touches production.
+
+**Verified 2026-12-13:** 7 tables, 233,615 records, all checks passed.
+
+## Automatic daily backup
+
+`.github/workflows/backup.yml` runs the backup plus the restore test daily at 03:17 UTC
+and keeps each dump as a 90-day artifact. Add the `SUPABASE_DB_URL` repository secret,
+then run the workflow once by hand to confirm it.
 
 ## Retention
-Keep 90 days, then delete expired files yourself. The live DB separately
-purges soft-deleted records after 30 days and audit rows after 1 year.
 
-## Notes
-- Auth users/password hashes (Supabase `auth` schema) are NOT in this export;
-  recreating the project means re-creating auth users (`profiles.id` references them).
-- A backup that has never been restore-tested is not a backup.
+- Local dumps: 90 days (pruned by `backup.sh`).
+- GitHub artifacts: 90 days (`retention-days: 90`).
+- Monthly: download one artifact and run `restore-test.sh` on it, so a backup that has
+  never been restored is never relied on.
+- The live database separately purges soft-deleted records and version history after
+  30 days, and audit rows after 1 year.
+
+## Restoring production after a disaster
+
+1. Create the replacement Supabase project; note its `SUPABASE_DB_URL`.
+2. Run `supabase/restore-stubs.sql` and `supabase/schema.sql`, or the migrations in order.
+3. Recreate the auth users, then `gunzip -c <dump> | psql "$SUPABASE_DB_URL"`.
+4. Re-enrol admin TOTP: authenticator factors live in Auth, not in the dump.
+5. Point `SUPABASE_URL`, the keys and `SUPABASE_DB_URL` in `.env` at the new project, redeploy.

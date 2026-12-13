@@ -12,10 +12,16 @@
 Then open http://localhost:3000   (Ctrl+C in the terminal stops it).
 
 ## Tests
-    npm test
-    npm run test:e2e
+    npm test                    # unit tests, no network
+    npm run test:features       # 14 API checks: import, versioning, isolation (needs .env)
+    npm run test:browser        # 8 click-through checks in Chromium (needs .env + a running server)
+    npm run test:e2e             # full front-end suite against a mock API (no .env needed)
     npm run test:shots
     npm run test:performance
+
+`test:features` and `test:browser` create throwaway accounts (`probe_…`), exercise the
+real routes, then delete them with their records. Point them elsewhere with `BASE=`.
+Start the server first (`node server.js`); both default to `http://127.0.0.1:3000`.
 
 The browser suites need Playwright: `npm install`, `npx playwright install chromium`. The performance test uses synthetic records and a local mock; it does not contact Supabase.
 
@@ -34,7 +40,7 @@ The app listens on port 3000. Supabase remains an external managed database; do 
 ## Phase 2 account and record recovery
 - The versioned migration is `supabase/migrations/20261212214128_phase2_data_safety.sql`; `supabase-setup.sql` includes its manual SQL Editor copy and the Phase 5 schema. Back up first, apply the database changes, then deploy the matching server and front-end code.
 - Record deletion is recoverable for 30 days. Use **Recently deleted** to restore individual records; Undo restores the original record IDs.
-- Audit history keeps actor, timestamp, action and changed field names (not prior field contents) for up to one year, including after account deletion.
+- Audit history keeps actor, timestamp, action and changed field names (not prior field contents) for up to one year, including after account deletion. Prior *values* live in the separate, owner-only `record_versions` table (see *Phase 7*).
 - Account deletion is scheduled for 30 days. Sign in and choose **Restore my account** before the recovery period ends.
 - Admins must be explicitly assigned the `admin` profile role after the migration is applied and the account exists. In the Supabase SQL Editor, replace the placeholder and run `UPDATE public.profiles AS p SET role = 'admin' FROM auth.users AS u WHERE p.id = u.id AND lower(u.email) = lower('ACCOUNT_EMAIL_HERE');`; confirm exactly one row changed. There is no route in the app that creates the first admin.
 - Admin sign-in uses an authenticator app (TOTP), not email: password, then a 6-digit code. Admins are asked to enrol the first time they sign in; after that the code is required on every sign-in. Sensitive actions ask for a fresh code within a 5-minute window. See *Phase 6* below.
@@ -46,7 +52,7 @@ The app listens on port 3000. Supabase remains an external managed database; do 
 - `supabase/migrations/20261212231500_account_sites_and_atomic_records.sql` adds owner-scoped sites, record links, a 100 m nearby-site lookup and an atomic record/site creation function. It also exposes a server-side aggregated site summary for the dashboard map. `supabase-setup.sql` contains the same SQL for the Supabase SQL Editor.
 - Browser-saved sites are merged into the signed-in account without replacing server values. Conflicts are kept as separate browser-only entries; local copies remain available in the browser until resolved.
 - **Use my location** requests geolocation only after a click. Location is converted to an OS grid reference; approximate device accuracy is shown, and poor accuracy requires confirmation before saving. New site and record creation share one database transaction. A record can still be saved without a site.
-- The Phase 5 migration and its SQL Editor copy passed an isolated PostgreSQL fixture, including atomic creation/retry, aggregation, cross-account site ownership, and admin RPC checks. It was then applied transactionally to production after a verified private database backup; the production record count remained 238,452.
+- The Phase 5 migration and its SQL Editor copy passed an isolated PostgreSQL fixture, including atomic creation/retry, aggregation, cross-account site ownership, and admin RPC checks. It was then applied transactionally to production after a verified private database backup.
 - The Admin workspace is available only to admins with a verified authenticator code for the current session. It can search accounts, view and export active records (including site coordinates and grid references), suspend/reactivate accounts, promote/demote, send a password reset, revoke sessions, and schedule deletion. Every admin action is server-authorized and logged as metadata (actor, target, action, field names/IDs or counts — never record contents or credentials). There is no admin route that edits or deletes a user's records. Admin deletion uses the existing 30-day recovery window, and the last admin cannot be demoted or deleted.
 
 ## Phase 6 multi-user isolation, authenticator MFA and admin controls
@@ -57,9 +63,37 @@ The app listens on port 3000. Supabase remains an external managed database; do 
 - **Backups.** Take a verified `pg_dump` before schema or data changes (see `backups/`). Backups contain private data, so they are stored outside the public repository and copies older than the retention period should be destroyed; a deleted account can otherwise persist inside an old dump. The 30-day window is therefore applied to the live database, and old backups must not be restored after a purge except to recover from a wider failure.
 - **Admin limits.** Admins cannot see passwords, tokens or MFA secrets; cannot edit or delete individual records; cannot change their own role; and cannot demote or delete the last remaining admin (enforced by a deferred constraint trigger, so two simultaneous demotions cannot leave zero admins).
 - **Email.** Admin sign-in does not use email. Admin-triggered password resets do: they go through Supabase's built-in sender, which is rate-limited and currently returns `sent=false` for ordinary addresses. Connect a custom SMTP provider in Supabase Auth before relying on reset mail; every attempt is logged either way.
-- **Tests.** `test/security.js` creates throwaway accounts and exercises the real HTTP routes: cross-account reads/edits/deletes, bulk updates, cache isolation, privilege escalation, admin view/export logging, re-confirmation, suspension, promotion/demotion, the last-admin race, session revocation, password-reset logging, and the 30-day deletion/recovery/purge. `npm test` covers unit tests. `npm run test:e2e` predates the authenticator flow and has not been updated.
+- **Bulk delete.** Deleting a selection asks you to type the number of records before the button enables, so a mis-click cannot clear a large selection.
+- **Tests.** `test/security.js` creates throwaway accounts and exercises the real HTTP routes: cross-account reads/edits/deletes, bulk updates, cache isolation, privilege escalation, admin view/export logging, re-confirmation, suspension, promotion/demotion, the last-admin race, session revocation, password-reset logging, and the 30-day deletion/recovery/purge. `npm test` covers unit tests. `npm run test:e2e` runs the full front end against a mock API and covers the authenticator sign-in and enrolment screens. `npm run test:features` and `npm run test:browser` use the real server and database with throwaway accounts.
+
+## Phase 7 version history, atomic imports and migrations
+- Migration: `supabase/migrations/20261213210000_version_history_and_migration_tracking.sql` (rollback in `supabase/migrations/down/`). Also appended to `supabase-setup.sql`; safe to re-run.
+- **Version history.** Every edit, soft delete and restore stores the *previous* row in `record_versions` (values, not just field names). Only the owning account can read it, through `GET /api/records/:recordUuid/versions`; restoring one writes a new version, so the restore itself can be undone. History is kept for one year and is removed when the record is purged or the account is deleted. In the app: **History** on a record row (or under *More details* on a phone) shows earlier versions with a **Restore these values** button.
+- **Safe edits.** The edit form sends the version it was opened with. If the record changed in another tab or device first, the save is refused with a clear message instead of overwriting (`409`). A new record still needs a recorder and a determiner; an imported record that never had one can be edited and saved without inventing a name.
+- **Atomic imports.** One import request is now written by `import_records()` in a single transaction: every new row lands or none does. A retry is safe because `record_uuid` is unique and clashes are skipped. The browser still sends large files in chunks of 25,000, so a failure at chunk 3 leaves the first two chunks saved and reports the error — the import can be repeated and only the missing rows are added.
+- **Migration tracking.** `public.schema_migrations` lists applied versions. `supabase/schema.sql` is a full public-schema dump for a fresh database, and `supabase-setup.sql` remains the SQL Editor copy that can be pasted onto an existing project.
+- **Backups and restore.** `bash backups/backup.sh` writes a verified `pg_dump`; `bash backups/restore-test.sh` rebuilds it in a throwaway PostgreSQL 17 cluster and checks row counts, orphaned records, duplicate IDs and foreign keys. A daily GitHub Actions job is in `.github/workflows/backup.yml` (needs a `SUPABASE_DB_URL` repository secret; not yet run on GitHub).
+- **Monitoring.** Requests slower than 1.5 s (`SLOW_REQUEST_MS`) and any 5xx response log one line with method, path, status, duration and account id — never bodies, tokens or coordinates.
+
+## Baseline measurements (13 Dec 2026)
+Run `node test/benchmark.js` with `BENCH_RECORDS=125000`. It creates a throwaway account with a realistic spread of records, measures the real routes and the real page, writes `benchmark/baseline.json`, then deletes the account. Results from this machine (local server, remote Supabase database):
+
+| Measure | Result |
+|---|---|
+| `/api/load` cold, first request for a 125,000-record account | 14.2 s, 68.5 MB JSON |
+| `/api/load` warm (server cache) | 1.4 s, still 68.5 MB |
+| Sign-in to a usable page | 0.9 s |
+| Records visible after sign-in | 3.2 s (about 78 MB of JS heap) |
+| Species lookup API (`/api/species-search?q=noc`) | 0.7–1.5 s |
+| Autocomplete first suggestions in the page | 0.8 s, 1 request, 12 items |
+| Filtering within loaded records | 0.4 s for 125,000 rows |
+| Recently-deleted list | 0.6 s |
+| Dashboard totals | instant once records are loaded (computed in the browser) |
+
+The dominant cost is the single `/api/load` response that ships every record to the browser on every sign-in. The page then keeps all of them in memory and renders only a slice.
 
 ## What is where
 - `server.js` the server. `public/` the pages (`index.html`, `app.js`, `theme.js`, `dark.css` ...). `data/` the moth checklist.
+- `supabase/schema.sql` the full public schema (no data), `supabase/restore-stubs.sql` the Supabase-managed objects a plain PostgreSQL restore needs, `supabase/migrations/` the versioned changes with `down/` rollbacks.
 - `CLAUDE.md` notes for working on the project. `AUDIT_REPORT.md` what was checked and changed.
 - `test/` and `tools/` are optional (checks and the dark-theme generator).

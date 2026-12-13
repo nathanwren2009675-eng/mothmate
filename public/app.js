@@ -294,7 +294,6 @@ async function authFetch(url, opts = {}) {
     if (mfaQr) mfaQr.innerHTML = '';
     if (mfaSecret) mfaSecret.textContent = '';
   };
-  document.getElementById('adminOtpResend').hidden = true;   // no email codes any more
   mfaForm.onsubmit = async e => {
     e.preventDefault();
     if (!mfaChallengeId) { mfaStatus.className = 'status error'; mfaStatus.textContent = 'That sign-in expired. Please sign in again.'; return; }
@@ -413,6 +412,7 @@ let allRecords = [];
 let recordsLoading = false;
 let recordsLoadFailed = false;   // true after a failed first load, so the table keeps showing the error and Try again button   // true while the first load runs, so the table shows placeholders instead of "no records"
 let editingRecordId = null;
+let editingRecordVersion = null;   // the version the edit form was opened with
 function skeletonRows() {
   return Array.from({ length: 8 }, () => '<tr class="skel-row" aria-hidden="true"><td colspan="99"><div class="skel-line"></div></td></tr>').join('') +
     '<tr><td colspan="99" class="sr-only" role="status">Loading your records...</td></tr>';
@@ -638,13 +638,20 @@ async function deleteRecord(id) {
   return await res.json();
 }
 
-async function updateRecord(id, record) {
+async function updateRecord(id, record, expectedVersion) {
+  const payload = { ...record };
+  if (Number.isInteger(expectedVersion)) payload.expectedVersion = expectedVersion;
   const res = await authFetch('/api/records/' + encodeURIComponent(id), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(record)
+    body: JSON.stringify(payload)
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 409) {
+    const err = new Error(data.error || 'This record changed elsewhere. Reload it and try again.');
+    err.conflict = true;
+    throw err;
+  }
   if (!res.ok || data.success === false) throw new Error(data.error || ('Server error: ' + res.status));
   return data;
 }
@@ -1474,6 +1481,10 @@ function renderRecordCard(r) {
         ${detail('Taxon', r.taxon)}
         ${detail('Comment', r.comment, true)}
       </dl>
+      ${r.record_uuid ? `<div class="record-history" data-uuid="${escapeHtml(r.record_uuid)}">
+        <button type="button" class="btn-secondary history-load">Version history</button>
+        <div class="record-history-list" hidden></div>
+      </div>` : ''}
     </details>
   </article>`;
 }
@@ -1559,6 +1570,7 @@ function renderAllRecords() {
       <td class="c-comment">${escapeHtml(r.comment)}</td>
       <td class="c-actions">
         <button class="row-edit" data-id="${id}">Edit</button>
+        ${r.record_uuid ? `<button class="row-history" data-uuid="${escapeHtml(r.record_uuid)}" data-title="${escapeHtml((r.common || r.taxon || 'Record') + ' · ' + (r.date || ''))}">History</button>` : ''}
         <button class="row-del" data-id="${id}">Delete</button>
       </td>
     </tr>`;
@@ -1671,9 +1683,107 @@ bulkEditForm.onsubmit = async e => {
   }
 };
 
+// ---- version history (previous values kept by the database) -----------------------
+function historyItemHtml(v, uuid) {
+  const values = v.values || {};
+  const bits = [
+    values.taxon ? escapeHtml(values.taxon) : '',
+    values.date ? escapeHtml(values.date) : '',
+    values.quantity ? 'Qty ' + escapeHtml(String(values.quantity)) : '',
+    values.location ? escapeHtml(values.location) : ''
+  ].filter(Boolean).join(' · ');
+  const label = v.action === 'deleted' ? 'Before deletion'
+    : v.action === 'restored' ? 'Before restore' : 'Before edit';
+  return `<div class="history-item">
+    <div class="history-item-head"><span>${label}, version ${escapeHtml(String(v.version))}</span>
+      <time datetime="${escapeHtml(v.created_at)}">${escapeHtml(new Date(v.created_at).toLocaleString())}</time></div>
+    <div class="history-values">${bits || 'No values recorded'}</div>
+    <button type="button" class="btn-secondary history-revert" data-version-id="${escapeHtml(String(v.id))}" data-uuid="${escapeHtml(uuid)}">Restore these values</button>
+  </div>`;
+}
+
+function bindHistoryButtons(container) {
+  container.querySelectorAll('.history-revert').forEach(btn => { btn.onclick = () => revertVersion(btn); });
+}
+
+async function fillVersionList(container, uuid) {
+  container.innerHTML = '<p class="history-empty">Loading...</p>';
+  const res = await authFetch('/api/records/' + encodeURIComponent(uuid) + '/versions');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Could not load version history.');
+  const versions = data.versions || [];
+  container.innerHTML = versions.length
+    ? versions.map(v => historyItemHtml(v, uuid)).join('')
+    : '<p class="history-empty">No earlier versions yet. Versions are kept for one year.</p>';
+  bindHistoryButtons(container);
+  return versions.length;
+}
+
+async function showVersionHistory(button) {
+  const box = button.closest('.record-history');
+  const list = box.querySelector('.record-history-list');
+  if (!list.hidden) {
+    list.hidden = true;
+    button.textContent = 'Version history';
+    return;
+  }
+  button.disabled = true;
+  list.hidden = false;
+  try {
+    await fillVersionList(list, box.dataset.uuid);
+    button.textContent = 'Hide version history';
+  } catch (err) {
+    list.innerHTML = `<p class="history-empty" role="alert">${escapeHtml(err.message)}</p>`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+const historyModal = document.getElementById('historyModal');
+async function openHistoryModal(uuid, title) {
+  const list = document.getElementById('historyModalList');
+  document.getElementById('historySubtitle').textContent = title || '';
+  historyModal.hidden = false;
+  try { await fillVersionList(list, uuid); }
+  catch (err) { list.innerHTML = `<p class="history-empty" role="alert">${escapeHtml(err.message)}</p>`; }
+  document.getElementById('historyClose').focus();
+}
+document.getElementById('historyClose').onclick = () => { historyModal.hidden = true; };
+
+async function revertVersion(button) {
+  const uuid = button.dataset.uuid;
+  const record = allRecords.find(r => String(r.record_uuid) === String(uuid));
+  if (!confirm('Restore the values from this version? The current values stay in version history, so you can undo this.')) return;
+  button.disabled = true;
+  try {
+    const res = await authFetch('/api/records/' + encodeURIComponent(uuid) + '/versions/' +
+      encodeURIComponent(button.dataset.versionId) + '/revert', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(record && Number.isInteger(record.version) ? { expectedVersion: record.version } : {})
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) throw new Error(data.error || 'Could not restore that version.');
+    toast('Version restored.');
+    await loadAllRecords();
+    if (!historyModal.hidden) await fillVersionList(document.getElementById('historyModalList'), uuid);
+  } catch (err) {
+    button.disabled = false;
+    toast(err.message, { type: 'error' });
+  }
+}
+
 function attachRowListeners() {
   document.querySelectorAll('.row-edit').forEach(btn => {
     btn.onclick = () => startEditRecord(btn.dataset.id);
+  });
+
+  document.querySelectorAll('.row-history').forEach(btn => {
+    btn.onclick = () => openHistoryModal(btn.dataset.uuid, btn.dataset.title);
+  });
+
+  document.querySelectorAll('.history-load').forEach(btn => {
+    btn.onclick = () => showVersionHistory(btn);
   });
 
   document.querySelectorAll('.row-checkbox').forEach(cb => {
@@ -2055,6 +2165,14 @@ function setRecordEditMode(editing) {
   addForm.querySelector('button[type="submit"]').textContent = editing ? 'Save changes' : 'Save record';
   document.getElementById('btnClearForm').hidden = editing;
   document.getElementById('btnCancelEdit').hidden = !editing;
+  // Recorder and determiner are required on a new record. When editing a record that was
+  // imported without one, it stays optional: otherwise the browser would block the save
+  // and the only way through would be to invent a name.
+  const original = editingRecordId === null ? null
+    : allRecords.find(r => String(r.id) === String(editingRecordId));
+  for (const name of ['recorder', 'determiner']) {
+    formControl(name).required = !(original && !String(original[name] || '').trim());
+  }
 }
 
 function startEditRecord(id) {
@@ -2065,6 +2183,7 @@ function startEditRecord(id) {
   }
   addForm.reset();
   editingRecordId = String(record.id);
+  editingRecordVersion = Number.isInteger(record.version) ? record.version : null;
   locked = {};
   siteAutoLocked = false;
   setGroup(record.record_group || 'Moths');
@@ -2084,6 +2203,7 @@ function startEditRecord(id) {
 
 document.getElementById('btnCancelEdit').onclick = () => {
   editingRecordId = null;
+  editingRecordVersion = null;
   addForm.reset();
   setRecordEditMode(false);
   document.getElementById('btnAll').click();
@@ -2197,6 +2317,7 @@ addForm.addEventListener('input', (e) => {
 // Clear form: unlock every box and put every box back to its starting value
 addForm.addEventListener('reset', () => {
   editingRecordId = null;
+  editingRecordVersion = null;
   setRecordEditMode(false);
   Object.keys(locked).forEach(n => delete locked[n]);
   siteAutoLocked = false;
@@ -3257,7 +3378,12 @@ addForm.onsubmit = async (e) => {
   status.className = 'status';
 
   const val = name => form.elements.namedItem(name).value.trim();
-  const missing = [['recorder', 'Recorder'], ['determiner', 'Determiner']].filter(([n]) => !val(n));
+  // A record that was imported without a recorder or determiner must still be editable:
+  // only ask for those fields when the record had them, so saving never invents a name.
+  const original = editingRecordId === null ? null
+    : allRecords.find(r => String(r.id) === String(editingRecordId));
+  const missing = [['recorder', 'Recorder'], ['determiner', 'Determiner']].filter(([n]) =>
+    !val(n) && !(original && !String(original[n] || '').trim()));
   if (missing.length) {
     status.textContent = missing.map(m => m[1]).join(' and ') + (missing.length > 1 ? ' are' : ' is') + ' required.' +
       (missing.some(([n]) => Object.prototype.hasOwnProperty.call(locked, n)) ? ' A locked box cannot be edited: click its padlock to unlock it.' : '');
@@ -3309,11 +3435,13 @@ async function saveSubmittedRecord(record) {
   status.textContent = 'Saving changes...';
   status.className = 'status';
   try {
-    await updateRecord(id, record);
-    const updated = { ...allRecords.find(r => String(r.id) === id), ...record, id };
+    const result = await updateRecord(id, record, editingRecordVersion);
+    const current = allRecords.find(r => String(r.id) === id) || {};
+    const updated = { ...current, ...record, id, version: result.version ?? current.version };
     allRecords = allRecords.map(r => String(r.id) === id ? updated : r);
     selectedRecords.delete(id);
     editingRecordId = null;
+    editingRecordVersion = null;
     addForm.reset();
     setRecordEditMode(false);
     updateDashboard();
@@ -3324,6 +3452,10 @@ async function saveSubmittedRecord(record) {
   } catch (err) {
     status.textContent = 'Could not update: ' + err.message;
     status.className = 'status error';
+    if (err.conflict) {
+      // someone changed this record first; reload so the form is based on current values
+      loadAllRecords().catch(() => {});
+    }
   } finally {
     submit.disabled = false;
   }
@@ -3718,15 +3850,52 @@ document.getElementById('selectAll').onchange = document.getElementById('selectA
   renderAllRecords();
 };
 
-// Delete selected
-document.getElementById('deleteSelected').onclick = async (e) => {
-  const btn = e.currentTarget;
-  if (btn.disabled) return;
-  if (!confirm(`Delete ${selectedRecords.size} record(s)? You will be able to undo this for a few seconds.`)) return;
+// Delete selected. A typed count stands in for a plain confirm(): a stray click (or a
+// mis-aimed keyboard shortcut) cannot clear a large selection.
+const bulkDeleteModal = document.getElementById('bulkDeleteModal');
+const bulkDeleteInput = document.getElementById('bulkDeleteCount');
+const bulkDeleteGo = document.getElementById('bulkDeleteConfirm');
+let pendingBulkDelete = 0;
+
+function closeBulkDelete() {
+  bulkDeleteModal.hidden = true;
+  bulkDeleteInput.value = '';
+  bulkDeleteGo.disabled = true;
+  pendingBulkDelete = 0;
+}
+
+document.getElementById('deleteSelected').onclick = () => {
+  const count = selectedRecords.size;
+  if (!count) return;
+  const noun = count === 1 ? 'record' : 'records';
+  pendingBulkDelete = count;
+  document.getElementById('bulkDeleteMessage').textContent =
+    `You have selected ${count} ${noun}. You will be able to undo this for a few seconds.`;
+  document.getElementById('bulkDeleteDetail').textContent = `Type ${count} in the box to confirm.`;
+  bulkDeleteInput.value = '';
+  bulkDeleteGo.disabled = true;
+  bulkDeleteModal.hidden = false;
+  bulkDeleteInput.focus();
+};
+bulkDeleteInput.oninput = () => {
+  bulkDeleteGo.disabled = bulkDeleteInput.value.trim() !== String(pendingBulkDelete);
+};
+bulkDeleteInput.onkeydown = (e) => {
+  if (e.key === 'Enter' && !bulkDeleteGo.disabled) bulkDeleteGo.click();
+  if (e.key === 'Escape') closeBulkDelete();
+};
+document.getElementById('bulkDeleteCancel').onclick = closeBulkDelete;
+bulkDeleteGo.onclick = async () => {
+  if (bulkDeleteGo.disabled || bulkDeleteInput.value.trim() !== String(pendingBulkDelete)) return;
+  bulkDeleteGo.disabled = true;
+  closeBulkDelete();
+  await deleteSelectedRecords();
+};
+
+async function deleteSelectedRecords() {
   const status = document.getElementById('deleteStatus');
   status.textContent = 'Deleting...';
   status.className = 'status';
-  btn.disabled = true;
   const removed = allRecords.filter(r => selectedRecords.has(String(r.id)));   // kept so Undo can put them back
 
   try {
@@ -3740,10 +3909,8 @@ document.getElementById('deleteSelected').onclick = async (e) => {
     status.textContent = 'Delete failed: ' + err.message;
     status.className = 'status error';
     toast('Delete failed: ' + err.message, { type: 'error' });
-  } finally {
-    btn.disabled = false;
   }
-};
+}
 
 // Confirm single delete
 document.getElementById('confirmCancel').onclick = () => {

@@ -26,6 +26,24 @@ const clientOpts = { auth: { persistSession: false, autoRefreshToken: false, det
 const dataDb = createClient(supabaseUrl, serviceKey, clientOpts);
 const authDb = createClient(supabaseUrl, anonKey, clientOpts);
 
+// ---- request timing and failure logging -------------------------------------------
+// One compact line per slow or failed request. No query strings, bodies, tokens or
+// coordinates: only method, path, status, duration and the account id (never the name).
+const SLOW_REQUEST_MS = Number(process.env.SLOW_REQUEST_MS) || 1500;
+app.use((req, res, next) => {
+  const started = process.hrtime.bigint();
+  res.on('finish', () => {
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    const slow = ms >= SLOW_REQUEST_MS && req.path !== '/healthz';
+    const failed = res.statusCode >= 500;
+    if (!slow && !failed) return;
+    const line = `${failed ? 'FAILED' : 'SLOW'} ${req.method} ${req.path} ${res.statusCode} ${ms.toFixed(0)}ms` +
+      (req.user ? ` user=${req.user.id}` : '');
+    if (failed) console.error(line); else console.warn(line);
+  });
+  next();
+});
+
 // ---- basic hardening --------------------------------------------------------
 app.disable('x-powered-by');
 // Behind a proxy or load balancer (most hosts) set TRUST_PROXY=1 in .env, so rate limits and the https check see the real visitor.
@@ -1687,23 +1705,90 @@ app.post('/api/records/restore-many', requireAuth, async (req, res) => {
   }
 });
 
-app.get('/api/records/:recordUuid/history', requireAuth, async (req, res) => {
+// ---- version history: previous values, readable by the owning account only --------
+// The audit log records field names; this table keeps the values so an edit can be undone.
+const SNAPSHOT_FIELDS = [...TEXT_FIELDS, 'quantity', 'site_id'];
+function publicSnapshot(snapshot) {
+  const out = {};
+  for (const field of SNAPSHOT_FIELDS) if (snapshot && snapshot[field] !== undefined) out[field] = snapshot[field];
+  return out;
+}
+
+app.get('/api/records/:recordUuid/versions', requireAuth, async (req, res) => {
   try {
     const { recordUuid } = req.params;
     if (!UUID_RE.test(recordUuid)) return res.status(400).json({ error: 'Invalid record ID.' });
-    const cutoff = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString();
-    const { data, error } = await dataDb.from('record_audit')
-      .select('action, version, changed_fields, created_at')
+    const { data, error } = await dataDb.from('record_versions')
+      .select('id, version, action, created_at, snapshot')
       .eq('user_id', req.user.id)
       .eq('record_uuid', recordUuid)
-      .gte('created_at', cutoff)
       .order('created_at', { ascending: false })
-      .limit(100);
+      .limit(50);
     if (error) throw error;
-    res.json({ history: data || [] });
+    res.json({
+      versions: (data || []).map(v => ({
+        id: v.id, version: v.version, action: v.action, created_at: v.created_at,
+        values: publicSnapshot(v.snapshot)
+      }))
+    });
   } catch (err) {
-    console.error('Record history load failed:', err);
-    res.status(500).json({ error: 'Could not load record history.' });
+    console.error('Version history load failed:', err);
+    res.status(500).json({ error: 'Could not load version history.' });
+  }
+});
+
+// Put a record back to the values captured in one snapshot. Field values only:
+// a deleted record is brought back with the normal restore action, not from here.
+app.post('/api/records/:recordUuid/versions/:versionId/revert', requireAuth, async (req, res) => {
+  try {
+    const { recordUuid } = req.params;
+    const versionId = Number(req.params.versionId);
+    if (!UUID_RE.test(recordUuid) || !Number.isInteger(versionId) || versionId <= 0) {
+      return res.status(400).json({ error: 'Invalid version.' });
+    }
+    const { data: snapshotRow, error: versionErr } = await dataDb.from('record_versions')
+      .select('id, snapshot, version')
+      .eq('id', versionId)
+      .eq('user_id', req.user.id)
+      .eq('record_uuid', recordUuid)
+      .maybeSingle();
+    if (versionErr) throw versionErr;
+    if (!snapshotRow) return res.status(404).json({ error: 'That version is no longer available.' });
+
+    const values = publicSnapshot(snapshotRow.snapshot);
+    if (!Object.keys(values).length) return res.status(400).json({ error: 'That version has no recoverable values.' });
+
+    // A site may have been deleted since; drop it rather than reviving someone else's site id.
+    if (values.site_id) {
+      const { data: site, error: siteErr } = await dataDb.from('sites')
+        .select('id').eq('id', values.site_id).eq('user_id', req.user.id).maybeSingle();
+      if (siteErr) throw siteErr;
+      if (!site) delete values.site_id;
+    }
+
+    const updates = cleanRecord(values, req.user.id);
+    delete updates.user_id;
+    const expectedVersion = Number.isInteger(req.body && req.body.expectedVersion)
+      ? req.body.expectedVersion : null;
+    let query = dataDb.from('records')
+      .update(updates)
+      .eq('user_id', req.user.id)
+      .eq('record_uuid', recordUuid)
+      .is('deleted_at', null);
+    if (expectedVersion !== null) query = query.eq('version', expectedVersion);
+    const { data, error } = await query.select('id, version').maybeSingle();
+    if (error) throw error;
+    if (!data) {
+      return res.status(409).json({
+        conflict: true,
+        error: 'This record changed since the version list was loaded. Reload it and try again.'
+      });
+    }
+    dropLoadCache(req.user.id);
+    res.json({ success: true, version: data.version });
+  } catch (err) {
+    console.error('Version revert failed:', err);
+    res.status(500).json({ error: 'Could not restore that version.' });
   }
 });
 
@@ -1784,17 +1869,34 @@ app.patch('/api/records/:id', requireAuth, async (req, res) => {
 
     const updates = cleanRecord(input, req.user.id);
     delete updates.user_id;
-    const { data, error } = await dataDb.from('records')
+    // Optional optimistic concurrency: the browser sends the version it was showing.
+    // A mismatch means another tab (or a restored old version) changed the record first.
+    const expectedVersion = Number.isInteger(input.expectedVersion) && input.expectedVersion > 0
+      ? input.expectedVersion : null;
+    let query = dataDb.from('records')
       .update(updates)
       .eq('id', id)
       .eq('user_id', req.user.id)
-      .is('deleted_at', null)
-      .select('id')
-      .maybeSingle();
+      .is('deleted_at', null);
+    if (expectedVersion !== null) query = query.eq('version', expectedVersion);
+    const { data, error } = await query.select('id, version').maybeSingle();
     if (error) throw error;
-    if (!data) return res.status(404).json({ success: false, error: 'Record not found' });
+    if (!data) {
+      if (expectedVersion !== null) {
+        const { data: current, error: currentErr } = await dataDb.from('records')
+          .select('version').eq('id', id).eq('user_id', req.user.id).is('deleted_at', null).maybeSingle();
+        if (currentErr) throw currentErr;
+        if (current) {
+          return res.status(409).json({
+            success: false, conflict: true, version: current.version,
+            error: 'This record changed elsewhere. Reload it and make your change again.'
+          });
+        }
+      }
+      return res.status(404).json({ success: false, error: 'Record not found' });
+    }
     dropLoadCache(req.user.id);
-    res.json({ success: true });
+    res.json({ success: true, version: data.version });
   } catch (err) {
     console.error('Update record error:', err);
     res.status(500).json({ success: false, error: 'Could not update record.' });
@@ -1840,34 +1942,22 @@ app.post('/api/records/batch', requireAuth, oneImportAtATime, bigJson, async (re
       seen.add(key);
       rows.push(row);
     });
+    // One database transaction for the whole request: either every new row is stored or
+    // none is, so a crash or a bad row can never leave a half-saved import that the
+    // browser would report as complete. Repeating the same request is safe because
+    // record_uuid is unique and clashes are skipped, not duplicated.
     let saved = 0;
-    const batchSize = 1000, concurrency = 3;    // bigger inserts, a few at the same time
-    const batches = [];
-    for (let i = 0; i < rows.length; i += batchSize) batches.push(rows.slice(i, i + batchSize));
-    let next = 0;
-    const worker = async () => {
-      while (next < batches.length) {
-        const batch = batches[next++];
-        const { error } = await dataDb.from('records').insert(batch);
-        if (!error) { saved += batch.length; continue; }
-        if (error.code !== '23505') throw error;
-
-        // A unique-constraint clash somewhere in this batch: retry row by row so that
-        // only the clashing rows are skipped, not the whole batch.
-        for (const row of batch) {
-          const { error: rowError } = await dataDb.from('records').insert(row);
-          if (!rowError) saved++;
-          else if (rowError.code === '23505') skipped++;
-          else throw rowError;
-        }
-      }
-    };
-    try {
-      await Promise.all(Array.from({ length: Math.min(concurrency, batches.length) }, worker));
-    } finally {
+    if (rows.length) {
+      const { data: stored, error: importError } = await dataDb.rpc('import_records', {
+        p_user_id: req.user.id,
+        p_actor_id: req.user.id,
+        p_rows: rows
+      });
       dropLoadCache(req.user.id);
+      if (importError) throw importError;
+      saved = Number(stored) || 0;
     }
-    res.json({ success: true, saved, skipped });
+    res.json({ success: true, saved, skipped: skipped + (rows.length - saved) });
   } catch (err) {
     console.error('Batch error:', err);
     res.status(500).json({ success: false, error: 'Could not save records.' });
@@ -1994,9 +2084,6 @@ function parseRecorderFormat(dataRows, lower) {
     version: cell(r, iVersion), raw: r
   })).filter(r => r.name);
 
-  const langCounts = {};
-  recs.forEach(r => { langCounts[r.lang || '(blank)'] = (langCounts[r.lang || '(blank)'] || 0) + 1; });
-  console.log('ABH (taxon-list format) LANGUAGE values:', JSON.stringify(langCounts));
 
   const byKey = new Map(recs.filter(r => r.key).map(r => [r.key, r]));
   const isLatin = r => r.lang.startsWith('l');
@@ -2034,9 +2121,8 @@ function parseRecorderFormat(dataRows, lower) {
   }
 
   const list = [...entries.values()];
-  console.log(`ABH (taxon-list format): ${recs.filter(isLatin).length} Latin rows, ${recs.filter(isEnglish).length} English rows, ` +
-              `${list.length} species entries, ${linkedEnglish} with a vernacular name, ${list.filter(e => e.code).length} with a code`);
-  console.log('ABH sample entries:', JSON.stringify(list.slice(0, 3)));
+  console.log(`ABH (taxon-list format): ${list.length} species entries, ` +
+              `${linkedEnglish} with a vernacular name, ${list.filter(e => e.code).length} with a code`);
   if (!linkedEnglish) {
     const sampleOf = f => recs.filter(f).slice(0, 2).map(r => r.raw.join(' | '));
     console.warn('ABH: no vernacular names could be linked. Sample English rows:', JSON.stringify(sampleOf(isEnglish)));
@@ -2102,12 +2188,7 @@ function loadAbhList() {
       code: cell(r, iCode)
     })).filter(r => r.taxon);
 
-    const colName = i => (i === -1 ? '(none found)' : `"${headers[i]}"`);
-    console.log(`ABH checklist loaded: ${abhList.length} taxa`);
-    console.log(`ABH columns used -> taxon: ${iTaxon !== -1 ? colName(iTaxon) : `"${headers[iGenus]}" + "${headers[iEpithet]}"`}, vernacular: ${colName(iVern)}, code: ${colName(iCode)}`);
-    console.log('ABH all columns:', headers.join(' | '));
-    console.log('ABH first row:', JSON.stringify(abhList[0]));
-    console.log(`ABH rows with a vernacular name: ${abhList.filter(r => r.vernacular).length}, with a code: ${abhList.filter(r => r.code).length}`);
+    console.log(`ABH checklist loaded: ${abhList.length} taxa, ${abhList.filter(r => r.vernacular).length} with a vernacular name, ${abhList.filter(r => r.code).length} with a code`);
     if (iVern === -1) console.warn('ABH: no vernacular-name column found - set ABH_COL_VERNACULAR in .env to its exact header.');
     if (iCode === -1) console.warn('ABH: no code column found - set ABH_COL_CODE in .env to its exact header.');
   } catch (err) {

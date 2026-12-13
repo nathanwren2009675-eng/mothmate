@@ -8,7 +8,9 @@
     "test": "node test/unit.js",
     "test:e2e": "node test/e2e.js",
     "test:shots": "node test/shots.js",
-    "test:performance": "node test/performance.js"
+    "test:performance": "node test/performance.js",
+    "test:features": "node test/features.js",
+    "test:browser": "node test/browser.js"
   },
   "engines": {
     "node": ">=22"
@@ -26,6 +28,7 @@
     "read-excel-file": "^9.3.25"
   },
   "devDependencies": {
+    "pg": "^8.23.1",
     "playwright": "^1.65.2"
   }
 }

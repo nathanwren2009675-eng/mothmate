@@ -270,6 +270,13 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
   padding: 4px 14px; border-radius: 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
 }
 .row-edit:hover { background: #d4f8e4; }
+.row-history {
+  background: transparent; color: var(--green-mid); border: 1px solid #b8f0d0;
+  padding: 4px 12px; border-radius: 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
+.row-history:hover { background: #eafbf1; }
+html[data-theme="dark"] .row-history { color: #a8e4c3; border-color: #2c6b48; }
+html[data-theme="dark"] .row-history:hover { background: #0d3a24; }
 .record-card-actions { display: flex; gap: 5px; }
 .records-table tbody tr.row-selected { background: #d4f8e4; }
 .record-cards { display: none; }
@@ -289,6 +296,13 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
 .record-card-details dt { color: var(--green-soft); font-size: 11px; font-weight: 700; text-transform: uppercase; }
 .record-card-details dd { margin: 2px 0 0; color: var(--green-mid); font-size: 13px; overflow-wrap: anywhere; }
 .record-card-details .wide { grid-column: 1 / -1; }
+.record-history { margin-top: 12px; border-top: 1px dashed #b8f0d0; padding-top: 10px; }
+.record-history-list { display: grid; gap: 8px; margin-top: 8px; }
+.history-item { background: rgba(255,255,255,0.8); border: 1px solid #cdeedb; border-radius: 10px; padding: 8px 10px; font-size: 12.5px; }
+.history-item-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; color: var(--green-soft); font-weight: 600; }
+.history-values { color: var(--green-mid); margin: 4px 0 6px; overflow-wrap: anywhere; }
+.history-item .btn-secondary { padding: 3px 10px; font-size: 12px; }
+.history-empty { margin: 8px 0 0; color: var(--green-soft); font-size: 12.5px; }
 .record-cards .empty-state { background: rgba(255,255,255,0.75); border-radius: 14px; }
 .modal-overlay {
   position: fixed; inset: 0; background: rgba(5, 46, 21, 0.55);
@@ -314,6 +328,12 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
 .modal h3 { color: var(--green-dark); font-size: 19px; margin-bottom: 8px; }
 .modal p { color: var(--green-mid); font-size: 14.5px; }
 .modal-detail { margin-top: 12px; padding: 10px 14px; background: var(--green-wash); border-radius: 10px; font-size: 13.5px; color: var(--green-dark); }
+.confirm-field { display: block; margin-top: 14px; font-size: 13px; font-weight: 600; color: var(--green-dark); }
+.confirm-field input {
+  width: 100%; height: 42px; margin-top: 6px; padding: 7px 12px;
+  border: 2px solid var(--header-bg); border-radius: 10px; background: #fff; color: var(--green-dark); font-size: 16px;
+}
+.confirm-field input:focus { outline: 3px solid var(--green-dark); outline-offset: 2px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 22px; }
 .dropzone {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
@@ -648,7 +668,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <div class="auth-field"><label for="adminOtpCode">Authenticator code</label><input id="adminOtpCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></div>
       <button type="submit" class="btn-primary" id="adminOtpSubmit">Verify code and sign in</button>
       <div class="set-actions">
-        <button type="button" class="btn-secondary" id="adminOtpResend">Resend sign-in email</button>
         <button type="button" class="btn-ghost" id="adminOtpBack">Back to sign in</button>
       </div>
       <p id="adminOtpStatus" class="status" role="alert"></p>
@@ -1277,6 +1296,21 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
   </div>
 </div>
 
+<div class="modal-overlay" id="bulkDeleteModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="bulkDeleteTitle">
+    <h3 id="bulkDeleteTitle">Delete selected records?</h3>
+    <p id="bulkDeleteMessage"></p>
+    <div class="modal-detail" id="bulkDeleteDetail"></div>
+    <label class="confirm-field" for="bulkDeleteCount">Type the number of records to confirm
+      <input id="bulkDeleteCount" type="text" inputmode="numeric" autocomplete="off">
+    </label>
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary" id="bulkDeleteCancel">Cancel</button>
+      <button type="button" class="btn-danger" id="bulkDeleteConfirm" disabled>Delete records</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="fileNameModal" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fileNameTitle">
     <h3 id="fileNameTitle">Name your download</h3>
@@ -1306,6 +1340,16 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
   </div>
 </div>
 
+<div class="modal-overlay" id="historyModal" hidden>
+  <div class="modal deleted-records-modal" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+    <h2 id="historyTitle">Version history</h2>
+    <p class="modal-detail" id="historySubtitle"></p>
+    <div class="record-history-list" id="historyModalList"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary" id="historyClose">Close</button>
+    </div>
+  </div>
+</div>
 <div class="modal-overlay" id="deletedRecordsModal" hidden>
   <div class="modal deleted-records-modal" role="dialog" aria-modal="true" aria-labelledby="deletedRecordsTitle">
     <h3 id="deletedRecordsTitle">Recently deleted records</h3>
@@ -1337,6 +1381,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=18"></script>
+<script src="/app.js?v=20"></script>
 </body>
 </html>

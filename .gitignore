@@ -3,3 +3,11 @@ node_modules/
 *.log
 .DS_Store
 backups/*.sql.gz
+
+# initial Next.js/CRA build output (unused)
+.next/
+out/
+benchmark/*.json
+.freecode-source-ready
+.freecode/
+artifacts/*.zip

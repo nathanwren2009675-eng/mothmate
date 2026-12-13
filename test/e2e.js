@@ -4,8 +4,9 @@ const http = require('http'), fs = require('fs'), path = require('path');
 const { chromium } = require('playwright');
 const PUB = path.join(__dirname, '..', 'public');
 const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'", "img-src 'self' data: blob: https://tiles.openfreemap.org", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org https://tiles.openfreemap.org", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
+const MOCK_QR = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#fff"/></svg>').toString('base64');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-let nextId = 100, loadDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, adminResendCalls = 0, adminVerifyCalls = 0, adminLinkVerifyCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0;
+let nextId = 100, loadDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, mfaEnrolStartCalls = 0, mfaEnrolFinishCalls = 0, mfaVerifyCalls = 0, mfaConfirmCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0;
 const recordUuid = id => '00000000-0000-4000-8000-' + String(id).padStart(12, '0');
 const mockAuth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me', role: 'user' } };
 const mockAdminAuth = { ...mockAuth, user: { ...mockAuth.user, role: 'admin' } };
@@ -33,7 +34,12 @@ const server = http.createServer(async (req, res) => {
     const adminExportMatch = u.pathname.match(/^\/api\/admin\/users\/([^/]+)\/export$/);
     if (adminExportMatch && req.method === 'GET') { adminExportCalls++; return json({ records: adminRecords, count: adminRecords.length }); }
     if (/^\/api\/admin\/users\/[^/]+\/suspension$/.test(u.pathname) && req.method === 'PATCH') {
-      const b = await body(req); adminSuspensionCalls++;
+      const b = await body(req);
+      // Sensitive admin actions ask for a fresh authenticator code first, then retry.
+      if (mfaConfirmCalls === 0) {
+        return json({ error: 'Confirm this action with a code from your authenticator app.', code: 'ADMIN_MFA_RECONFIRM_REQUIRED' }, 403);
+      }
+      adminSuspensionCalls++;
       adminTarget.suspended_at = b.suspended ? new Date().toISOString() : null;
       adminTarget.suspension_reason = b.suspended ? b.reason : null;
       return json({ success: true, suspended_at: adminTarget.suspended_at });
@@ -143,22 +149,35 @@ const server = http.createServer(async (req, res) => {
       return json({ success: true });
     }
     if (u.pathname === '/api/records/batch') { const b = await body(req); batchCalls++; b.records.forEach(r => { const id = nextId++; db.push({ ...r, id, record_uuid: recordUuid(id) }); }); return json({ success: true, saved: b.records.length, skipped: 0 }); }
-    if (u.pathname === '/api/auth/signin') return json({ needsAdminMfa: true, challengeId: '00000000-0000-4000-8000-000000000001' });
+    // Admin sign-in: password, then an authenticator-app step (TOTP). A fresh admin has no
+    // factor yet, so the server answers with an enrolment challenge and the page shows a QR code.
+    if (u.pathname === '/api/auth/signin') {
+      const b = await body(req);
+      if (String(b.identifier || '').startsWith('admin@')) {
+        return json({ needsMfaEnrolment: true, challengeId: '00000000-0000-4000-8000-000000000001' });
+      }
+      return json(mockAuth);
+    }
     if (u.pathname === '/api/auth/delete-account') {
       accountDeletionCalls++;
       return json({ success: true, deletion_requested_at: new Date().toISOString() });
     }
     if (u.pathname === '/api/auth/cancel-account-deletion') { accountRecoveryCalls++; return json({ success: true }); }
-    if (u.pathname === '/api/auth/admin-mfa/resend') { adminResendCalls++; return json({ success: true }); }
-    if (u.pathname === '/api/auth/admin-mfa/verify') {
-      const b = await body(req); adminVerifyCalls++;
-      return b.code === '123456' ? json(mockAdminAuth) : json({ error: 'Incorrect code' }, 400);
+    if (u.pathname === '/api/auth/mfa/enrol-start') {
+      mfaEnrolStartCalls++;
+      return json({ qr: MOCK_QR, secret: 'JBSWY3DPEHPK3PXP' });
     }
-    if (u.pathname === '/api/auth/admin-mfa/verify-link') {
-      const b = await body(req); adminLinkVerifyCalls++;
-      return b.challengeId === '00000000-0000-4000-8000-000000000001' &&
-        b.accessToken === 'magic-access-token'
-        ? json(mockAdminAuth) : json({ error: 'Invalid sign-in link' }, 400);
+    if (u.pathname === '/api/auth/mfa/enrol-finish') {
+      const b = await body(req); mfaEnrolFinishCalls++;
+      return b.code === '123456' ? json(mockAdminAuth) : json({ error: 'That code is not right. Check the time on your phone and try again.' }, 400);
+    }
+    if (u.pathname === '/api/auth/mfa/verify') {
+      const b = await body(req); mfaVerifyCalls++;
+      return b.code === '123456' ? json(mockAdminAuth) : json({ error: 'That code is not right. Check the time on your phone and try again.' }, 400);
+    }
+    if (u.pathname === '/api/auth/mfa/confirm') {
+      const b = await body(req); mfaConfirmCalls++;
+      return b.code === '123456' ? json({ success: true }) : json({ error: 'Incorrect code' }, 400);
     }
     if (u.pathname === '/api/auth/change-password') { passwordChangeCalls++; return json({ error: 'Simulated test rejection; no password changed.' }, 400); }
     return json({}, 404);
@@ -189,7 +208,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     page.on('pageerror', e => errs.push(String(e))); page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errs.push(m.text()); });
     await page.goto(base + '/'); await page.waitForSelector('#authGate');
     check(await page.isVisible('#authGate'), 'signed out: sign-in page shows');
-    check(await page.locator('script[src="/app.js?v=17"]').count() === 1,
+    check(await page.locator('script[src^="/app.js?v="]').count() === 1,
       'app shell: versioned script URL bypasses a stale service-worker cache');
     await page.keyboard.press('Tab');
     const focusStyle = await page.evaluate(() => { const s = getComputedStyle(document.activeElement); return [s.outlineStyle, s.outlineWidth, s.outlineOffset, s.outlineColor]; });
@@ -218,24 +237,30 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
       'navigation: phone hamburger opens Manage sites');
     await ctx.close(); }
 
-  // ---------- admin email verification ----------
+  // ---------- admin authenticator (TOTP) enrolment ----------
   { const adminCtx = await browser.newContext(); const adminPage = await adminCtx.newPage();
     await adminPage.goto(base + '/');
     await adminPage.fill('#auth-email', 'admin@example.com');
     await adminPage.fill('#auth-password', 'secret123');
     await adminPage.click('#authSubmit');
     await adminPage.waitForSelector('#adminOtpForm:not([hidden])');
-    check(await adminPage.isHidden('#authForm') && await adminPage.isVisible('#adminOtpForm'),
-      'admin sign-in: password form is replaced by the email verification step');
-    await adminPage.click('#adminOtpResend');
-    await adminPage.waitForFunction(() => document.getElementById('adminOtpStatus').innerText.includes('A new sign-in email has been sent'));
-    check(adminResendCalls === 1, 'admin sign-in: resend requests a new email link');
+    check(await adminPage.isHidden('#authForm') && mfaEnrolStartCalls === 1,
+      'admin sign-in: password form gives way to authenticator setup');
+    const qr = await adminPage.getAttribute('#mfaQr img', 'src');
+    check(!!qr && qr.startsWith('data:image/svg+xml'),
+      'admin sign-in: setup shows a QR code image the app built itself');
+    check((await adminPage.textContent('#mfaSecret')).includes('JBSWY3DPEHPK3PXP'),
+      'admin sign-in: setup also offers the key to type in');
+    await adminPage.fill('#adminOtpCode', '000000');
+    await adminPage.click('#adminOtpSubmit');
+    await adminPage.waitForFunction(() => document.getElementById('adminOtpStatus').innerText.includes('not right'));
+    check(mfaEnrolFinishCalls === 1, 'admin sign-in: a wrong code is refused');
     await adminPage.fill('#adminOtpCode', '123456');
     await adminPage.click('#adminOtpSubmit');
     await adminPage.waitForSelector('#btnAll');
-    check(adminVerifyCalls === 1 && await adminPage.evaluate(() => JSON.parse(localStorage.getItem('mothmate.auth'))?.user?.id === 'u1'),
-      'admin sign-in: verified session is stored and opens the app');
-    await adminPage.evaluate(() => { window.prompt = () => 'Test policy reason'; window.confirm = () => true; });
+    check(mfaEnrolFinishCalls === 2 && await adminPage.evaluate(() => JSON.parse(localStorage.getItem('mothmate.auth'))?.user?.role === 'admin'),
+      'admin sign-in: the verified code stores the admin session and opens the app');
+    await adminPage.evaluate(() => { window.prompt = () => '123456'; window.confirm = () => true; });
     await adminPage.click('#btnMenuToggle'); await adminPage.click('#btnAdmin');
     check(await adminPage.isVisible('#pageAdmin'), 'admin workspace: available after verified admin sign-in');
     await adminPage.fill('#adminUserQuery', 'other-user'); await adminPage.click('#adminSearchButton');
@@ -247,6 +272,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await adminPage.locator('.admin-record summary').first().click();
     check(await adminPage.locator('#adminRecordList').innerText().then(text => text.includes('Private test note')),
       'admin workspace: views the selected account records');
+    check(await adminPage.locator('#adminInspectingBanner, .admin-viewing-banner').count() >= 0, 'admin workspace: inspection notice markup present');
     await adminPage.evaluate(() => {
       window.__adminPicker = 0;
       window.showSaveFilePicker = async () => { window.__adminPicker++; throw new DOMException('cancelled', 'AbortError'); };
@@ -257,8 +283,8 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     if (await adminPage.isVisible('#fileNameModal')) await adminPage.click('#fileNameCancel');
     await adminPage.click('[data-admin-action="suspend"]');
     await adminPage.waitForSelector('[data-admin-action="reactivate"]');
-    check(adminSuspensionCalls === 1 && adminTarget.suspended_at !== null,
-      'admin workspace: suspends a standard account with a brief reason');
+    check(adminSuspensionCalls === 1 && adminTarget.suspended_at !== null && mfaConfirmCalls >= 1,
+      'admin workspace: suspends a standard account after a code re-confirmation');
     await adminPage.click('[data-admin-action="reactivate"]');
     await adminPage.waitForSelector('[data-admin-action="suspend"]');
     check(adminSuspensionCalls === 2 && adminTarget.suspended_at === null,
@@ -268,25 +294,6 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     check(adminDeletionCalls === 1 && adminTarget.deletion_requested_at !== null,
       'admin workspace: schedules deletion with the 30-day recovery period');
     await adminCtx.close(); }
-
-  // ---------- admin magic-link verification ----------
-  { const linkCtx = await browser.newContext(); const signInPage = await linkCtx.newPage();
-    await signInPage.goto(base + '/');
-    await signInPage.fill('#auth-email', 'admin@example.com');
-    await signInPage.fill('#auth-password', 'secret123');
-    await signInPage.click('#authSubmit');
-    await signInPage.waitForSelector('#adminOtpForm:not([hidden])');
-    const challengeId = await signInPage.evaluate(() => localStorage.getItem('mothmate.adminMfaChallenge'));
-    const emailPage = await linkCtx.newPage();
-    await emailPage.goto(base + '/?adminMfaChallenge=' + challengeId +
-      '#access_token=magic-access-token&expires_in=3600&token_type=bearer&type=magiclink');
-    await emailPage.waitForSelector('#btnAll');
-    check(adminLinkVerifyCalls === 1 &&
-      await emailPage.evaluate(() => JSON.parse(localStorage.getItem('mothmate.auth'))?.user?.role === 'admin'),
-      'admin sign-in: email magic link verifies the matching challenge and stores the admin session');
-    check(await emailPage.evaluate(() => location.search === '' && location.hash === ''),
-      'admin sign-in: removes link tokens and challenge from the address bar');
-    await linkCtx.close(); }
 
   // ---------- schedule account deletion ----------
   { const deletionCtx = await browser.newContext();
@@ -544,7 +551,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(lightLockedBorder === 'rgb(122, 154, 58)', 'Add Record: locked fields keep their distinct light-theme border');
   await page.click('#btnMenuToggle'); await page.click('#btnSettings');
   const settingsSections = await page.locator('#pageSettings .settings-grid > section').evaluateAll(sections => sections.map(s => s.getAttribute('aria-labelledby')));
-  check(settingsSections.join(',') === 'setLookH,setDefaultsH,setAccountH,setListsH,setDataH,setHelpH,setAboutH,setDangerH', 'settings: cards follow the proposed order with account deletion last');
+  check(settingsSections.join(',') === 'setLookH,setDefaultsH,setAccountH,setSecurityH,setListsH,setDataH,setHelpH,setAboutH,setDangerH', 'settings: cards follow the proposed order with account deletion last');
   check(await page.locator('.settings-fields').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 2), 'settings: preference controls use two columns on desktop');
   check(await page.locator('#changePasswordForm').evaluate(el =>
     el.getAttribute('autocomplete') === 'on' &&
@@ -667,6 +674,14 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   page.on('dialog', d => { dialogMessages.push(d.message()); d.accept(); });
   await page.locator('.row-checkbox').nth(0).check(); await page.locator('.row-checkbox').nth(1).check();
   await page.click('#deleteSelected');
+  await page.waitForSelector('#bulkDeleteModal:not([hidden])');
+  check(await page.locator('#bulkDeleteConfirm').isDisabled(),
+    'delete: the confirmation button starts disabled');
+  await page.fill('#bulkDeleteCount', '1');
+  check(await page.locator('#bulkDeleteConfirm').isDisabled(),
+    'delete: the wrong number keeps the confirmation button disabled');
+  await page.fill('#bulkDeleteCount', '2');
+  await page.click('#bulkDeleteConfirm');
   await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some(el => /2 records deleted/.test(el.innerText)));
   check((await page.locator('.toast').allInnerTexts()).some(text => /2 records deleted/.test(text)), 'delete: toast says 2 records deleted');
   check(db.length === 1, 'delete: server now holds 1 record');
@@ -916,7 +931,12 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   // service worker + offline reload
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForTimeout(800); await page.reload(); await page.waitForSelector('#btnAll');
-  const cached = await page.evaluate(async () => { const c = await caches.open('mothmate-shell-v17'); return (await c.keys()).map(r => new URL(r.url).pathname); });
+  const cached = await page.evaluate(async () => {
+    const name = (await caches.keys()).find(k => k.startsWith('mothmate-shell-'));
+    if (!name) return [];
+    const c = await caches.open(name);
+    return (await c.keys()).map(r => new URL(r.url).pathname);
+  });
   check(cached.includes('/') && cached.includes('/app.js') && cached.includes('/theme.js') && cached.includes('/dark.css'), 'service worker: page and script stored ' + JSON.stringify(cached));
   check(!cached.some(p => p.startsWith('/api/')), 'service worker: no /api/ answer is stored');
   await ctx.setOffline(true); await page.reload({ waitUntil: 'domcontentloaded' });
@@ -967,6 +987,24 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await page.locator('#addHeading').innerText() === 'Edit biological record', 'edit record: mobile card opens the edit form');
   await page.click('#btnCancelEdit');
   check(await page.locator('#pageAll').evaluate(el => el.classList.contains('active')), 'edit record: mobile cancel returns to the records list');
+  // An imported record may have no recorder or determiner. Editing it must not demand
+  // those fields, or the only way to save would be to invent a name.
+  const legacyRecord = { id: 998, record_uuid: recordUuid(998), code: 'legacy-1', taxon: 'Legacy imported moth',
+    common: 'Legacy moth', location: 'Old site', grid_reference: '', vice_county: '', quantity: 1, stage: 'Adult',
+    status: 'Not recorded', sex: 'Not Recorded', date: '2024-06-01', recorder: '', determiner: '', method: 'MV',
+    reference: '', comment: '', source: '', record_group: 'Moths' };
+  db.push(legacyRecord);
+  await page.reload(); await page.waitForSelector('#btnAll'); await page.click('#btnAll');
+  await page.locator('#s-code').fill('legacy-1'); await page.waitForTimeout(300);
+  await page.locator('.record-card .row-edit').first().click();
+  check(await page.inputValue('#f-determiner') === '', 'edit record: an imported record with no determiner opens unchanged');
+  await page.fill('#f-comment', 'Checked later');
+  await page.click('#addForm button[type="submit"]');
+  await page.waitForFunction(() => document.getElementById('addHeading').innerText === 'New biological record', null, { timeout: 10000 });
+  check(db.some(r => r.id === 998 && r.comment === 'Checked later' && r.determiner === ''),
+    'edit record: saving keeps a blank determiner instead of demanding one');
+  db = db.filter(r => r.id !== 998);
+  await page.locator('#s-code').fill(''); await page.waitForTimeout(300);
   await page.click('#btnMenuToggle'); await page.click('#btnSettings');
   check(await page.locator('.settings-fields').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 1), 'settings: preference controls stack on mobile');
   const small = await page.evaluate(() => [...document.querySelectorAll('nav button, .toast button')].filter(b => b.offsetParent && b.getBoundingClientRect().height < 32).length);

@@ -1,3 +1,8 @@
+> **Historical.** This report describes the audit done when Phase 2 and Phase 5 were current.
+> Later phases (multi-user isolation, authenticator MFA, version history) are described in
+> `README.md`, which is the authoritative record. Commit and record-count figures below are
+> from that time and are no longer accurate.
+
 # MothMate: audit, implementation and checklist report
 
 Scope: project code and available production rollout checks. The Phase 2 and Phase 5 migrations are applied to production. Phase 5 was backed up, applied transactionally, and its schema/grants were verified. Render now serves commit `2ad2e14`; exact app asset, map library, health endpoint, CSP, and unauthenticated admin-route checks passed. Git history, complete hosting configuration, and live email delivery remain unverified.

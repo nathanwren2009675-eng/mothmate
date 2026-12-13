@@ -1,10 +1,51 @@
 #!/usr/bin/env bash
-# MothMate manual backup (Supabase free tier: no automatic backups).
-# Exports every public table via the service-role client to a restorable SQL file.
-# Uses SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY from .env (never printed).
-# Output: backups/mothmate-YYYYmmdd-HHMMSS.sql  (data only; schema is in
-# supabase/migrations/ + supabase-setup.sql). Restore: see backups/README.md
+# MothMate backup: a verified, restorable gzipped SQL dump of the public schema,
+# with per-table row counts in the header. Keeps the newest 90 daily files.
+#
+#   bash backups/backup.sh
+#
+# Uses SUPABASE_DB_URL from .env (never printed). Needs PostgreSQL 17 client tools
+# (pg_dump, psql); set PGBIN if they are not on PATH.
+# Restore and verify with:  bash backups/restore-test.sh [file]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
-node backups/export-data.js
+
+[ -f .env ] || { echo "No .env found next to server.js." >&2; exit 1; }
+set -a; . ./.env; set +a
+[ -n "${SUPABASE_DB_URL:-}" ] || { echo "SUPABASE_DB_URL is not set in .env; it is needed for a full dump." >&2; exit 1; }
+
+PGBIN="${PGBIN:-/usr/lib/postgresql/17/bin}"
+[ -x "$PGBIN/pg_dump" ] || PGBIN="$(dirname "$(command -v pg_dump)")"
+command -v "$PGBIN/pg_dump" >/dev/null || { echo "pg_dump 17 not found (set PGBIN)." >&2; exit 1; }
+
+stamp="$(date -u +%Y%m%d%H%M%S)"
+file="backups/mothmate-${stamp}.sql.gz"
+tmp="$(mktemp /tmp/mothmate-dump.XXXXXX.sql)"
+trap 'rm -f "$tmp"' EXIT
+
+counts_sql="SELECT format('-- %s: %s rows', tablename,
+  (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM public.%I', tablename), false, true, '')))[1]::text)
+  FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename"
+
+# Dump to a file first: pg_dump is noticeably faster and less prone to network stalls
+# than streaming straight into gzip.
+"$PGBIN/pg_dump" "$SUPABASE_DB_URL" --data-only --schema=public --no-owner --no-privileges -f "$tmp"
+
+{
+  echo "-- MOTHMATE_BACKUP v3 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "-- Restore: apply supabase/restore-stubs.sql, supabase/schema.sql, then this file."
+  echo "-- WARNING: contains all records and account data. Keep private."
+  echo "-- Auth users/password hashes are NOT included; they stay in Supabase Auth."
+  "$PGBIN/psql" "$SUPABASE_DB_URL" -tAc "$counts_sql"
+  echo "-- Data follows (pg_dump --data-only, public schema)."
+  cat "$tmp"
+} | gzip -9 > "$file"
+
+gzip -t "$file" || { echo "Backup failed: $file is not a valid gzip archive." >&2; rm -f "$file"; exit 1; }
+echo "Verified gzip archive: $file ($(du -h "$file" | cut -f1))"
+
+# Retention: 90 days of daily files. Older dumps are deleted; nothing else is touched.
+find backups -maxdepth 1 -name 'mothmate-*.sql.gz' -type f -mtime +90 -print -delete \
+  | sed 's/^/Expired (older than 90 days): /'
+echo "Kept: $(find backups -maxdepth 1 -name 'mothmate-*.sql.gz' | wc -l) backup file(s)."

@@ -131,8 +131,8 @@ async function cleanup() {
     const { data: afterDel } = await db.from('records').select('deleted_at').eq('id', recA.id).single();
     check('delete of another account record is refused', afterDel.deleted_at === null && (del.data || {}).deleted !== true);
 
-    const hist = await call(`/api/records/${recA.record_uuid}/history`, { token: b.access_token });
-    check('history of another account record returns nothing', hist.status === 200 && !JSON.stringify(hist.data || {}).includes('Noctua'));
+    const hist = await call(`/api/records/${recA.record_uuid}/versions`, { token: b.access_token });
+    check('version history of another account record returns nothing', hist.status === 200 && (hist.data.versions || []).length === 0);
 
     await call(`/api/sites/${siteA.id}`, { method: 'PATCH', token: b.access_token, body: { name: 'stolen' } });
     const { data: siteAfter } = await db.from('sites').select('name').eq('id', siteA.id).single();
