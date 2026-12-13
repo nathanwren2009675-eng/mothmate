@@ -2,7 +2,7 @@
 
 ## First time (or on a new computer)
 1. Install Node.js 22 or newer from nodejs.org.
-2. Check `.env` (it sits next to `server.js`). It needs your three Supabase lines. If it is missing, copy `.env.example` to `.env` and fill them in.
+2. Create `.env` next to `server.js` (it is never committed). It needs three lines: `SUPABASE_URL=`, `SUPABASE_ANON_KEY=` and `SUPABASE_SERVICE_ROLE_KEY=` from your Supabase project settings. Optional: `SUPABASE_DB_URL=` for backups.
 3. The UK Species Inventory snapshot is `data/abh_moth_list.csv`; source, licence and snapshot metadata are in `data/taxonomy-source.json`. Update it only from the authoritative NHM dataset and retain stable taxon keys.
 4. In Supabase > SQL Editor, paste and run `supabase-setup.sql` (safe to re-run). Back up the database first; apply schema changes before deploying matching server code.
 5. In a terminal in this folder, run once:  `npm install`   (downloads the packages into `node_modules`, which is not included in the zip)
