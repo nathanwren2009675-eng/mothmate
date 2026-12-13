@@ -157,7 +157,7 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === '/api/auth/admin-mfa/verify-link') {
       const b = await body(req); adminLinkVerifyCalls++;
       return b.challengeId === '00000000-0000-4000-8000-000000000001' &&
-        b.accessToken === 'magic-access-token' && b.refreshToken === 'magic-refresh-token'
+        b.accessToken === 'magic-access-token'
         ? json(mockAdminAuth) : json({ error: 'Invalid sign-in link' }, 400);
     }
     if (u.pathname === '/api/auth/change-password') { passwordChangeCalls++; return json({ error: 'Simulated test rejection; no password changed.' }, 400); }
@@ -189,7 +189,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     page.on('pageerror', e => errs.push(String(e))); page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errs.push(m.text()); });
     await page.goto(base + '/'); await page.waitForSelector('#authGate');
     check(await page.isVisible('#authGate'), 'signed out: sign-in page shows');
-    check(await page.locator('script[src="/app.js?v=16"]').count() === 1,
+    check(await page.locator('script[src="/app.js?v=17"]').count() === 1,
       'app shell: versioned script URL bypasses a stale service-worker cache');
     await page.keyboard.press('Tab');
     const focusStyle = await page.evaluate(() => { const s = getComputedStyle(document.activeElement); return [s.outlineStyle, s.outlineWidth, s.outlineOffset, s.outlineColor]; });
@@ -279,7 +279,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     const challengeId = await signInPage.evaluate(() => localStorage.getItem('mothmate.adminMfaChallenge'));
     const emailPage = await linkCtx.newPage();
     await emailPage.goto(base + '/?adminMfaChallenge=' + challengeId +
-      '#access_token=magic-access-token&refresh_token=magic-refresh-token&expires_in=3600&token_type=bearer&type=magiclink');
+      '#access_token=magic-access-token&expires_in=3600&token_type=bearer&type=magiclink');
     await emailPage.waitForSelector('#btnAll');
     check(adminLinkVerifyCalls === 1 &&
       await emailPage.evaluate(() => JSON.parse(localStorage.getItem('mothmate.auth'))?.user?.role === 'admin'),
@@ -916,7 +916,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   // service worker + offline reload
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForTimeout(800); await page.reload(); await page.waitForSelector('#btnAll');
-  const cached = await page.evaluate(async () => { const c = await caches.open('mothmate-shell-v16'); return (await c.keys()).map(r => new URL(r.url).pathname); });
+  const cached = await page.evaluate(async () => { const c = await caches.open('mothmate-shell-v17'); return (await c.keys()).map(r => new URL(r.url).pathname); });
   check(cached.includes('/') && cached.includes('/app.js') && cached.includes('/theme.js') && cached.includes('/dark.css'), 'service worker: page and script stored ' + JSON.stringify(cached));
   check(!cached.some(p => p.startsWith('/api/')), 'service worker: no /api/ answer is stored');
   await ctx.setOffline(true); await page.reload({ waitUntil: 'domcontentloaded' });

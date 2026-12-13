@@ -30,7 +30,7 @@ clearExpiredLocalAccountData();
 
 // the link in a password-reset email comes back as  .../#access_token=...&type=recovery
 let recoveryToken = null, recoveryProblem = false;
-let adminMfaLinkToken = null, adminMfaLinkRefreshToken = null, adminMfaLinkChallenge = null, adminMfaLinkProblem = false;
+let adminMfaLinkToken = null, adminMfaLinkChallenge = null, adminMfaLinkProblem = false;
 const ADMIN_MFA_CHALLENGE_KEY = 'mothmate.adminMfaChallenge';
 try {
   const pageUrl = new URL(location.href);
@@ -46,8 +46,7 @@ try {
     clearAuth();                                   // whoever was signed in here is signed out
   } else if (hp.get('type') === 'magiclink') {
     adminMfaLinkToken = hp.get('access_token');
-    adminMfaLinkRefreshToken = hp.get('refresh_token');
-    if (!adminMfaLinkToken || !adminMfaLinkRefreshToken) adminMfaLinkProblem = true;
+    if (!adminMfaLinkToken) adminMfaLinkProblem = true;
     clearAuth();
   } else if (hp.get('error') && /otp|expired|access_denied/i.test(hp.get('error_code') + ' ' + hp.get('error'))) {
     if (adminMfaLinkChallenge) adminMfaLinkProblem = true;
@@ -323,8 +322,7 @@ async function authFetch(url, opts = {}) {
     } else {
       postJSON('/api/auth/admin-mfa/verify-link', {
         challengeId: adminChallengeId,
-        accessToken: adminMfaLinkToken,
-        refreshToken: adminMfaLinkRefreshToken
+        accessToken: adminMfaLinkToken
       }).then(data => {
         try { localStorage.removeItem(ADMIN_MFA_CHALLENGE_KEY); } catch (storageErr) {
           console.warn('Could not clear the pending admin sign-in:', storageErr);

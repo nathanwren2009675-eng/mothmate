@@ -263,7 +263,7 @@ function adminMfaRedirectUrl(challengeId) {
   redirect.searchParams.set('adminMfaChallenge', challengeId);
   return redirect.toString();
 }
-async function completeAdminMfaChallenge(challengeId, challenge, session) {
+async function completeAdminMfaChallenge(challengeId, challenge, session, revokePreVerificationSession = true) {
   const profile = await getAccountProfile(challenge.userId);
   if (!profile || profile.role !== 'admin') {
     adminMfaChallenges.delete(challengeId);
@@ -284,8 +284,10 @@ async function completeAdminMfaChallenge(challengeId, challenge, session) {
   }, { onConflict: 'session_id' });
   if (saveErr) throw saveErr;
 
-  const { error: revokeErr } = await dataDb.auth.admin.signOut(challenge.passwordSession.access_token, 'local');
-  if (revokeErr) console.error('Pre-verification session cleanup failed:', revokeErr.message);
+  if (revokePreVerificationSession) {
+    const { error: revokeErr } = await dataDb.auth.admin.signOut(challenge.passwordSession.access_token, 'local');
+    if (revokeErr) console.error('Pre-verification session cleanup failed:', revokeErr.message);
+  }
   adminMfaChallenges.delete(challengeId);
   return { payload };
 }
@@ -435,10 +437,9 @@ app.post('/api/auth/admin-mfa/verify', authLimiter, async (req, res) => {
 
 app.post('/api/auth/admin-mfa/verify-link', authLimiter, async (req, res) => {
   try {
-    const { challengeId, accessToken, refreshToken } = req.body || {};
+    const { challengeId, accessToken } = req.body || {};
     if (typeof challengeId !== 'string' || !/^[0-9a-f-]{36}$/i.test(challengeId) ||
-        typeof accessToken !== 'string' || accessToken.length < 20 || accessToken.length > 8192 ||
-        typeof refreshToken !== 'string' || refreshToken.length < 16 || refreshToken.length > 4096) {
+        typeof accessToken !== 'string' || accessToken.length < 20 || accessToken.length > 8192) {
       return res.status(400).json({ error: 'That admin sign-in link is invalid. Sign in again to request a new one.' });
     }
     pruneAdminMfaChallenges();
@@ -450,17 +451,14 @@ app.post('/api/auth/admin-mfa/verify-link', authLimiter, async (req, res) => {
     challenge.attempts++;
 
     const linkAuthDb = createClient(supabaseUrl, anonKey, clientOpts);
-    const { data, error } = await linkAuthDb.auth.setSession({
-      access_token: accessToken,
-      refresh_token: refreshToken
-    });
-    if (error || !data || !data.session || !data.session.user ||
-        data.session.user.id !== challenge.userId) {
+    const { data, error } = await linkAuthDb.auth.getUser(accessToken);
+    if (error || !data || !data.user || data.user.id !== challenge.userId) {
       if (challenge.attempts >= 5) adminMfaChallenges.delete(challengeId);
       return res.status(400).json({ error: 'That admin sign-in link is invalid, expired, or belongs to another account.' });
     }
 
-    const result = await completeAdminMfaChallenge(challengeId, challenge, data.session);
+    // The verified link proves email access; keep the pending password session as the user's final session.
+    const result = await completeAdminMfaChallenge(challengeId, challenge, challenge.passwordSession, false);
     if (result.error) return res.status(result.status).json({ error: result.error });
     res.json(result.payload);
   } catch (err) {
