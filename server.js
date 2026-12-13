@@ -257,6 +257,38 @@ function pruneAdminMfaChallenges() {
     if (now >= challenge.expiresAt) adminMfaChallenges.delete(id);
   }
 }
+function adminMfaRedirectUrl(challengeId) {
+  if (!SITE_URL) return undefined;
+  const redirect = new URL('/', SITE_URL);
+  redirect.searchParams.set('adminMfaChallenge', challengeId);
+  return redirect.toString();
+}
+async function completeAdminMfaChallenge(challengeId, challenge, session) {
+  const profile = await getAccountProfile(challenge.userId);
+  if (!profile || profile.role !== 'admin') {
+    adminMfaChallenges.delete(challengeId);
+    return { status: 403, error: 'Admin access is no longer enabled.' };
+  }
+  const { data: claimData, error: claimsErr } = await dataDb.auth.getClaims(session.access_token);
+  const sessionId = claimData && claimData.claims && claimData.claims.session_id;
+  if (claimsErr || typeof sessionId !== 'string' || !/^[0-9a-f-]{36}$/i.test(sessionId)) {
+    console.error('Admin session verification failed:', claimsErr ? claimsErr.message : 'missing session id');
+    return { status: 401, error: 'Please sign in again.' };
+  }
+  const payload = await sessionPayload(session, profile);
+  const { error: saveErr } = await dataDb.from('admin_mfa_sessions').upsert({
+    session_id: sessionId,
+    user_id: challenge.userId,
+    verified_at: new Date().toISOString(),
+    expires_at: new Date(Date.now() + ADMIN_MFA_SESSION_TTL_MS).toISOString()
+  }, { onConflict: 'session_id' });
+  if (saveErr) throw saveErr;
+
+  const { error: revokeErr } = await dataDb.auth.admin.signOut(challenge.passwordSession.access_token, 'local');
+  if (revokeErr) console.error('Pre-verification session cleanup failed:', revokeErr.message);
+  adminMfaChallenges.delete(challengeId);
+  return { payload };
+}
 
 // Create an account (email + username + password)
 app.post('/api/auth/signup', authLimiter, async (req, res) => {
@@ -331,15 +363,7 @@ app.post('/api/auth/signin', authLimiter, async (req, res) => {
     if (!profile) return res.status(401).json(BAD);
     if (profile.role === 'admin') {
       if (!data.user.email || !adminMfaEmailLimiter(data.user.email.toLowerCase())) {
-        return res.status(429).json({ error: 'Too many verification codes requested. Please try again later.' });
-      }
-      const { error: otpErr } = await authDb.auth.signInWithOtp({
-        email: data.user.email,
-        options: { shouldCreateUser: false }
-      });
-      if (otpErr) {
-        console.error('Admin verification email failed:', otpErr.message);
-        return res.status(503).json({ error: 'Could not send the admin verification code. Please try again later.' });
+        return res.status(429).json({ error: 'Too many admin sign-in emails requested. Please try again later.' });
       }
       pruneAdminMfaChallenges();
       while (adminMfaChallenges.size >= 1000) {
@@ -353,6 +377,20 @@ app.post('/api/auth/signin', authLimiter, async (req, res) => {
         attempts: 0,
         expiresAt: Date.now() + ADMIN_MFA_CHALLENGE_TTL_MS
       });
+      const options = { shouldCreateUser: false };
+      const emailRedirectTo = adminMfaRedirectUrl(challengeId);
+      if (emailRedirectTo) options.emailRedirectTo = emailRedirectTo;
+      const { error: otpErr } = await authDb.auth.signInWithOtp({
+        email: data.user.email,
+        options
+      });
+      if (otpErr) {
+        adminMfaChallenges.delete(challengeId);
+        console.error('Admin verification email failed:', otpErr.message);
+        const { error: revokeErr } = await dataDb.auth.admin.signOut(data.session.access_token, 'local');
+        if (revokeErr) console.error('Pre-verification session cleanup failed:', revokeErr.message);
+        return res.status(503).json({ error: 'Could not send the admin sign-in email. Please try again later.' });
+      }
       return res.json({ needsAdminMfa: true, challengeId });
     }
     res.json(await sessionPayload(data.session, profile));
@@ -386,32 +424,48 @@ app.post('/api/auth/admin-mfa/verify', authLimiter, async (req, res) => {
       return res.status(400).json({ error: 'The verification code is incorrect or expired.' });
     }
 
-    const profile = await getAccountProfile(challenge.userId);
-    if (!profile || profile.role !== 'admin') {
-      adminMfaChallenges.delete(challengeId);
-      return res.status(403).json({ error: 'Admin access is no longer enabled.' });
-    }
-    const { data: claimData, error: claimsErr } = await dataDb.auth.getClaims(data.session.access_token);
-    const sessionId = claimData && claimData.claims && claimData.claims.session_id;
-    if (claimsErr || typeof sessionId !== 'string' || !/^[0-9a-f-]{36}$/i.test(sessionId)) {
-      console.error('Admin session verification failed:', claimsErr ? claimsErr.message : 'missing session id');
-      return res.status(401).json({ error: 'Please sign in again.' });
-    }
-    const { error: saveErr } = await dataDb.from('admin_mfa_sessions').upsert({
-      session_id: sessionId,
-      user_id: challenge.userId,
-      verified_at: new Date().toISOString(),
-      expires_at: new Date(Date.now() + ADMIN_MFA_SESSION_TTL_MS).toISOString()
-    }, { onConflict: 'session_id' });
-    if (saveErr) throw saveErr;
-
-    const { error: revokeErr } = await dataDb.auth.admin.signOut(challenge.passwordSession.access_token, 'local');
-    if (revokeErr) console.error('Pre-verification session cleanup failed:', revokeErr.message);
-    adminMfaChallenges.delete(challengeId);
-    res.json(await sessionPayload(data.session, profile));
+    const result = await completeAdminMfaChallenge(challengeId, challenge, data.session);
+    if (result.error) return res.status(result.status).json({ error: result.error });
+    res.json(result.payload);
   } catch (err) {
     console.error('Admin verification failed:', err);
     res.status(500).json({ error: 'Could not verify the code. Please try again.' });
+  }
+});
+
+app.post('/api/auth/admin-mfa/verify-link', authLimiter, async (req, res) => {
+  try {
+    const { challengeId, accessToken, refreshToken } = req.body || {};
+    if (typeof challengeId !== 'string' || !/^[0-9a-f-]{36}$/i.test(challengeId) ||
+        typeof accessToken !== 'string' || accessToken.length < 20 || accessToken.length > 8192 ||
+        typeof refreshToken !== 'string' || refreshToken.length < 16 || refreshToken.length > 4096) {
+      return res.status(400).json({ error: 'That admin sign-in link is invalid. Sign in again to request a new one.' });
+    }
+    pruneAdminMfaChallenges();
+    const challenge = adminMfaChallenges.get(challengeId);
+    if (!challenge || challenge.attempts >= 5) {
+      adminMfaChallenges.delete(challengeId);
+      return res.status(400).json({ error: 'That admin sign-in request expired. Sign in again to request a new link.' });
+    }
+    challenge.attempts++;
+
+    const linkAuthDb = createClient(supabaseUrl, anonKey, clientOpts);
+    const { data, error } = await linkAuthDb.auth.setSession({
+      access_token: accessToken,
+      refresh_token: refreshToken
+    });
+    if (error || !data || !data.session || !data.session.user ||
+        data.session.user.id !== challenge.userId) {
+      if (challenge.attempts >= 5) adminMfaChallenges.delete(challengeId);
+      return res.status(400).json({ error: 'That admin sign-in link is invalid, expired, or belongs to another account.' });
+    }
+
+    const result = await completeAdminMfaChallenge(challengeId, challenge, data.session);
+    if (result.error) return res.status(result.status).json({ error: result.error });
+    res.json(result.payload);
+  } catch (err) {
+    console.error('Admin sign-in link verification failed:', err);
+    res.status(500).json({ error: 'Could not verify the admin sign-in link. Please try again.' });
   }
 });
 
@@ -419,21 +473,24 @@ app.post('/api/auth/admin-mfa/resend', authLimiter, async (req, res) => {
   try {
     const { challengeId } = req.body || {};
     if (typeof challengeId !== 'string' || !/^[0-9a-f-]{36}$/i.test(challengeId)) {
-      return res.status(400).json({ error: 'Sign in again to request a new code.' });
+      return res.status(400).json({ error: 'Sign in again to request a new email.' });
     }
     pruneAdminMfaChallenges();
     const challenge = adminMfaChallenges.get(challengeId);
     if (!challenge) return res.status(400).json({ error: 'That verification request expired. Sign in again.' });
     if (!adminMfaEmailLimiter(challenge.email.toLowerCase())) {
-      return res.status(429).json({ error: 'Too many verification codes requested. Please try again later.' });
+      return res.status(429).json({ error: 'Too many admin sign-in emails requested. Please try again later.' });
     }
+    const options = { shouldCreateUser: false };
+    const emailRedirectTo = adminMfaRedirectUrl(challengeId);
+    if (emailRedirectTo) options.emailRedirectTo = emailRedirectTo;
     const { error } = await authDb.auth.signInWithOtp({
       email: challenge.email,
-      options: { shouldCreateUser: false }
+      options
     });
     if (error) {
       console.error('Admin verification resend failed:', error.message);
-      return res.status(503).json({ error: 'Could not send another code. Please try again later.' });
+      return res.status(503).json({ error: 'Could not send another admin sign-in email. Please try again later.' });
     }
     challenge.attempts = 0;
     challenge.expiresAt = Date.now() + ADMIN_MFA_CHALLENGE_TTL_MS;
@@ -657,7 +714,7 @@ async function requireAdmin(req, res, next) {
       .gt('expires_at', new Date().toISOString())
       .maybeSingle();
     if (proofErr) throw proofErr;
-    if (!proof) return res.status(403).json({ error: 'Verify the email code by signing in again.', code: 'ADMIN_MFA_REQUIRED' });
+    if (!proof) return res.status(403).json({ error: 'Complete admin email verification by signing in again.', code: 'ADMIN_MFA_REQUIRED' });
     req.adminSessionId = sessionId;
     next();
   } catch (err) {

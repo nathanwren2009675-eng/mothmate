@@ -642,11 +642,11 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <p id="authStatus" class="status" role="alert"></p>
     </form>
     <form id="adminOtpForm" hidden>
-      <p class="auth-hint">Enter the code sent to the email address on your admin account.</p>
+      <p class="auth-hint">Open the sign-in link sent to your admin email in this browser. If your email also includes a code, enter it below.</p>
       <div class="auth-field"><label for="adminOtpCode">Email verification code</label><input id="adminOtpCode" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required></div>
-      <button type="submit" class="btn-primary" id="adminOtpSubmit">Verify and sign in</button>
+      <button type="submit" class="btn-primary" id="adminOtpSubmit">Verify code and sign in</button>
       <div class="set-actions">
-        <button type="button" class="btn-secondary" id="adminOtpResend">Send a new code</button>
+        <button type="button" class="btn-secondary" id="adminOtpResend">Resend sign-in email</button>
         <button type="button" class="btn-ghost" id="adminOtpBack">Back to sign in</button>
       </div>
       <p id="adminOtpStatus" class="status" role="alert"></p>

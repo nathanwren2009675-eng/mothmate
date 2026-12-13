@@ -5,7 +5,7 @@ const { chromium } = require('playwright');
 const PUB = path.join(__dirname, '..', 'public');
 const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'", "img-src 'self' data: blob: https://tiles.openfreemap.org", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org https://tiles.openfreemap.org", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-let nextId = 100, loadDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, adminResendCalls = 0, adminVerifyCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0;
+let nextId = 100, loadDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, adminResendCalls = 0, adminVerifyCalls = 0, adminLinkVerifyCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0;
 const recordUuid = id => '00000000-0000-4000-8000-' + String(id).padStart(12, '0');
 const mockAuth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me', role: 'user' } };
 const mockAdminAuth = { ...mockAuth, user: { ...mockAuth.user, role: 'admin' } };
@@ -154,6 +154,12 @@ const server = http.createServer(async (req, res) => {
       const b = await body(req); adminVerifyCalls++;
       return b.code === '123456' ? json(mockAdminAuth) : json({ error: 'Incorrect code' }, 400);
     }
+    if (u.pathname === '/api/auth/admin-mfa/verify-link') {
+      const b = await body(req); adminLinkVerifyCalls++;
+      return b.challengeId === '00000000-0000-4000-8000-000000000001' &&
+        b.accessToken === 'magic-access-token' && b.refreshToken === 'magic-refresh-token'
+        ? json(mockAdminAuth) : json({ error: 'Invalid sign-in link' }, 400);
+    }
     if (u.pathname === '/api/auth/change-password') { passwordChangeCalls++; return json({ error: 'Simulated test rejection; no password changed.' }, 400); }
     return json({}, 404);
   }
@@ -197,6 +203,19 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     check(await page.getAttribute('#auth-password', 'type') === 'password', 'password: Hide button hides it again');
     await ctx.close(); }
 
+  // ---------- signed-in phone navigation ----------
+  { const ctx = await browser.newContext({ viewport: { width: 375, height: 700 } }); const page = await ctx.newPage();
+    await page.addInitScript(userAuth => localStorage.setItem('mothmate.auth', JSON.stringify(userAuth)), mockAuth);
+    await page.goto(base + '/');
+    await page.waitForSelector('#btnMenuToggle');
+    await page.click('#btnMenuToggle');
+    check(await page.isVisible('#headerMenu') && await page.getAttribute('#btnMenuToggle', 'aria-expanded') === 'true',
+      'navigation: hamburger opens the manage menu on a phone');
+    await page.click('#btnManageSites');
+    check(await page.locator('#pageAdd').evaluate(el => el.classList.contains('active')),
+      'navigation: phone hamburger opens Manage sites');
+    await ctx.close(); }
+
   // ---------- admin email verification ----------
   { const adminCtx = await browser.newContext(); const adminPage = await adminCtx.newPage();
     await adminPage.goto(base + '/');
@@ -205,10 +224,10 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await adminPage.click('#authSubmit');
     await adminPage.waitForSelector('#adminOtpForm:not([hidden])');
     check(await adminPage.isHidden('#authForm') && await adminPage.isVisible('#adminOtpForm'),
-      'admin sign-in: password form is replaced by the verification-code form');
+      'admin sign-in: password form is replaced by the email verification step');
     await adminPage.click('#adminOtpResend');
-    await adminPage.waitForFunction(() => document.getElementById('adminOtpStatus').innerText.includes('A new code has been sent'));
-    check(adminResendCalls === 1, 'admin sign-in: resend requests a new email code');
+    await adminPage.waitForFunction(() => document.getElementById('adminOtpStatus').innerText.includes('A new sign-in email has been sent'));
+    check(adminResendCalls === 1, 'admin sign-in: resend requests a new email link');
     await adminPage.fill('#adminOtpCode', '123456');
     await adminPage.click('#adminOtpSubmit');
     await adminPage.waitForSelector('#btnAll');
@@ -247,6 +266,25 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     check(adminDeletionCalls === 1 && adminTarget.deletion_requested_at !== null,
       'admin workspace: schedules deletion with the 30-day recovery period');
     await adminCtx.close(); }
+
+  // ---------- admin magic-link verification ----------
+  { const linkCtx = await browser.newContext(); const signInPage = await linkCtx.newPage();
+    await signInPage.goto(base + '/');
+    await signInPage.fill('#auth-email', 'admin@example.com');
+    await signInPage.fill('#auth-password', 'secret123');
+    await signInPage.click('#authSubmit');
+    await signInPage.waitForSelector('#adminOtpForm:not([hidden])');
+    const challengeId = await signInPage.evaluate(() => localStorage.getItem('mothmate.adminMfaChallenge'));
+    const emailPage = await linkCtx.newPage();
+    await emailPage.goto(base + '/?adminMfaChallenge=' + challengeId +
+      '#access_token=magic-access-token&refresh_token=magic-refresh-token&expires_in=3600&token_type=bearer&type=magiclink');
+    await emailPage.waitForSelector('#btnAll');
+    check(adminLinkVerifyCalls === 1 &&
+      await emailPage.evaluate(() => JSON.parse(localStorage.getItem('mothmate.auth'))?.user?.role === 'admin'),
+      'admin sign-in: email magic link verifies the matching challenge and stores the admin session');
+    check(await emailPage.evaluate(() => location.search === '' && location.hash === ''),
+      'admin sign-in: removes link tokens and challenge from the address bar');
+    await linkCtx.close(); }
 
   // ---------- schedule account deletion ----------
   { const deletionCtx = await browser.newContext();
@@ -876,7 +914,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   // service worker + offline reload
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForTimeout(800); await page.reload(); await page.waitForSelector('#btnAll');
-  const cached = await page.evaluate(async () => { const c = await caches.open('mothmate-shell-v14'); return (await c.keys()).map(r => new URL(r.url).pathname); });
+  const cached = await page.evaluate(async () => { const c = await caches.open('mothmate-shell-v15'); return (await c.keys()).map(r => new URL(r.url).pathname); });
   check(cached.includes('/') && cached.includes('/app.js') && cached.includes('/theme.js') && cached.includes('/dark.css'), 'service worker: page and script stored ' + JSON.stringify(cached));
   check(!cached.some(p => p.startsWith('/api/')), 'service worker: no /api/ answer is stored');
   await ctx.setOffline(true); await page.reload({ waitUntil: 'domcontentloaded' });

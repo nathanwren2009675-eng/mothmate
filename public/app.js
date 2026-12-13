@@ -30,13 +30,33 @@ clearExpiredLocalAccountData();
 
 // the link in a password-reset email comes back as  .../#access_token=...&type=recovery
 let recoveryToken = null, recoveryProblem = false;
+let adminMfaLinkToken = null, adminMfaLinkRefreshToken = null, adminMfaLinkChallenge = null, adminMfaLinkProblem = false;
+const ADMIN_MFA_CHALLENGE_KEY = 'mothmate.adminMfaChallenge';
 try {
-  const hp = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const pageUrl = new URL(location.href);
+  const hp = new URLSearchParams(pageUrl.hash.replace(/^#/, ''));
+  let savedChallenge = '';
+  try { savedChallenge = localStorage.getItem(ADMIN_MFA_CHALLENGE_KEY) || ''; } catch (storageErr) {
+    console.warn('Could not read the pending admin sign-in:', storageErr);
+  }
+  adminMfaLinkChallenge = pageUrl.searchParams.get('adminMfaChallenge') || savedChallenge;
+  if (!/^[0-9a-f-]{36}$/i.test(adminMfaLinkChallenge || '')) adminMfaLinkChallenge = null;
   if (hp.get('type') === 'recovery' && hp.get('access_token')) {
     recoveryToken = hp.get('access_token');
     clearAuth();                                   // whoever was signed in here is signed out
+  } else if (hp.get('type') === 'magiclink') {
+    adminMfaLinkToken = hp.get('access_token');
+    adminMfaLinkRefreshToken = hp.get('refresh_token');
+    if (!adminMfaLinkToken || !adminMfaLinkRefreshToken) adminMfaLinkProblem = true;
+    clearAuth();
   } else if (hp.get('error') && /otp|expired|access_denied/i.test(hp.get('error_code') + ' ' + hp.get('error'))) {
-    recoveryProblem = true;
+    if (adminMfaLinkChallenge) adminMfaLinkProblem = true;
+    else recoveryProblem = true;
+  }
+  if (adminMfaLinkToken || adminMfaLinkProblem) {
+    pageUrl.hash = '';
+    pageUrl.searchParams.delete('adminMfaChallenge');
+    history.replaceState(null, '', pageUrl.pathname + pageUrl.search);
   }
   if (recoveryToken || recoveryProblem) history.replaceState(null, '', location.pathname + location.search);   // keep the token out of the address bar
 } catch (e) {}
@@ -242,8 +262,13 @@ async function authFetch(url, opts = {}) {
   let adminChallengeId = null;
   const adminOtpCode = document.getElementById('adminOtpCode');
   const adminOtpStatus = document.getElementById('adminOtpStatus');
+  adminChallengeId = adminMfaLinkChallenge;
   document.getElementById('adminOtpBack').onclick = () => {
     adminChallengeId = null;
+    adminMfaLinkChallenge = null;
+    try { localStorage.removeItem(ADMIN_MFA_CHALLENGE_KEY); } catch (storageErr) {
+      console.warn('Could not clear the pending admin sign-in:', storageErr);
+    }
     adminOtpCode.value = '';
     adminOtpForm.hidden = true;
     form.hidden = false;
@@ -255,7 +280,7 @@ async function authFetch(url, opts = {}) {
     button.disabled = true; adminOtpStatus.className = 'status'; adminOtpStatus.textContent = 'Sending...';
     try {
       await postJSON('/api/auth/admin-mfa/resend', { challengeId: adminChallengeId });
-      adminOtpStatus.className = 'status success'; adminOtpStatus.textContent = 'A new code has been sent.';
+      adminOtpStatus.className = 'status success'; adminOtpStatus.textContent = 'A new sign-in email has been sent.';
     } catch (err) {
       adminOtpStatus.className = 'status error'; adminOtpStatus.textContent = err.message;
     } finally { button.disabled = false; }
@@ -269,12 +294,49 @@ async function authFetch(url, opts = {}) {
     button.disabled = true; adminOtpStatus.className = 'status'; adminOtpStatus.textContent = 'Verifying...';
     try {
       const data = await postJSON('/api/auth/admin-mfa/verify', { challengeId: adminChallengeId, code });
+      try { localStorage.removeItem(ADMIN_MFA_CHALLENGE_KEY); } catch (storageErr) {
+        console.warn('Could not clear the pending admin sign-in:', storageErr);
+      }
       storeAuth(data);
       location.reload();
     } catch (err) {
       adminOtpStatus.className = 'status error'; adminOtpStatus.textContent = err.message;
     } finally { button.disabled = false; }
   };
+
+  if (adminChallengeId) {
+    form.hidden = true;
+    adminOtpForm.hidden = false;
+    adminOtpStatus.className = adminMfaLinkProblem ? 'status error' : 'status';
+    adminOtpStatus.textContent = adminMfaLinkProblem
+      ? 'That sign-in link expired or was already used. Send a new link or enter the code if your email included one.'
+      : 'Open the sign-in link from your email in this browser. If your email also includes a code, enter it below.';
+  }
+  if (adminMfaLinkToken) {
+    form.hidden = true;
+    adminOtpForm.hidden = false;
+    adminOtpStatus.className = 'status';
+    adminOtpStatus.textContent = 'Verifying your sign-in link...';
+    if (!adminChallengeId) {
+      adminOtpStatus.className = 'status error';
+      adminOtpStatus.textContent = 'This link has no matching admin sign-in request. Sign in again in the same browser.';
+    } else {
+      postJSON('/api/auth/admin-mfa/verify-link', {
+        challengeId: adminChallengeId,
+        accessToken: adminMfaLinkToken,
+        refreshToken: adminMfaLinkRefreshToken
+      }).then(data => {
+        try { localStorage.removeItem(ADMIN_MFA_CHALLENGE_KEY); } catch (storageErr) {
+          console.warn('Could not clear the pending admin sign-in:', storageErr);
+        }
+        storeAuth(data);
+        location.reload();
+      }).catch(err => {
+        adminOtpStatus.className = 'status error';
+        adminOtpStatus.textContent = err.message;
+      });
+    }
+  }
 
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -332,11 +394,14 @@ async function authFetch(url, opts = {}) {
       }
       if (data.needsAdminMfa) {
         adminChallengeId = data.challengeId;
+        try { localStorage.setItem(ADMIN_MFA_CHALLENGE_KEY, adminChallengeId); } catch (storageErr) {
+          console.warn('Could not save the pending admin sign-in:', storageErr);
+        }
         form.hidden = true;
         adminOtpForm.hidden = false;
         adminOtpStatus.className = 'status success';
-        adminOtpStatus.textContent = 'A verification code has been sent. It expires in 10 minutes.';
-        adminOtpCode.focus();
+        adminOtpStatus.textContent = 'A sign-in link has been sent. Open it in this browser within 10 minutes. If your email also includes a code, enter it below.';
+        if (!adminMfaLinkToken) adminOtpCode.focus();
         return;
       }
       storeAuth(data);
