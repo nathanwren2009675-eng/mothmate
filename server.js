@@ -48,7 +48,12 @@ app.use((req, res, next) => {
   }
   if (cameByHttps) res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
+  // Freecode cloud preview embeds the app in an iframe on *.freecode.build; allow only that host there.
+  // Everywhere else (including production) framing stays denied.
+  const host = String(req.headers.host || '');
+  const isPreviewHost = /\.freecode\.build(?::\d+)?$/.test(host) || process.env.FREECODE_PREVIEW_HOST === host;
+  if (!isPreviewHost) res.setHeader('X-Frame-Options', 'DENY');
+  // in preview, omit X-Frame-Options and rely on frame-ancestors below (preview host is session-gated)
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Permissions-Policy', "camera=(), microphone=(), geolocation=(self), payment=(), usb=()");
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
@@ -59,7 +64,7 @@ app.use((req, res, next) => {
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'",
     "img-src 'self' data: blob: https://tiles.openfreemap.org", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org https://tiles.openfreemap.org", "object-src 'none'",
-    "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"
+    "base-uri 'self'", "form-action 'self'", isPreviewHost ? "frame-ancestors 'self' https://*.freecode.build https://freecode.sh https://*.freecode.sh" : "frame-ancestors 'none'"
   ].concat(IS_PROD ? ['upgrade-insecure-requests'] : []).join('; '));
   if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');   // private data is never cached
   next();
@@ -1361,8 +1366,9 @@ app.patch('/api/records/bulk-update', requireAuth, async (req, res) => {
 
 app.patch('/api/records/:id', requireAuth, async (req, res) => {
   try {
-    const { id } = req.params;
-    if (!id || id.length > 64 || id.trim() !== id) return res.status(400).json({ success: false, error: 'Invalid id' });
+    const recordId = normalizeRecordId(req.params.id);
+    if (!recordId) return res.status(400).json({ success: false, error: 'Invalid id' });
+    const id = recordId;
     const input = req.body;
     if (!input || typeof input !== 'object' || Array.isArray(input) ||
         !Object.keys(input).some(field => TEXT_FIELDS.includes(field) || field === 'quantity')) {
@@ -1406,7 +1412,18 @@ app.post('/api/records/batch', requireAuth, oneImportAtATime, bigJson, async (re
     if (records.length > MAX_BATCH) {
       return res.status(400).json({ success: false, error: `Too many records in one upload (max ${MAX_BATCH}).` });
     }
-    const submitted = records.map(r => cleanRecord(r, req.user.id));
+    const submitted = records.map((r, i) => {
+      const row = cleanRecord(r, req.user.id);
+      // Stable, safe-to-repeat identity: keep a client-supplied UUID when valid,
+      // otherwise mint one now (instead of a DB default) so a retry of the same
+      // import in this request's lifetime collides on record_uuid and is skipped
+      // as already-present rather than duplicated. Duplicates within the upload
+      // itself are still collapsed by serverRecordKey below.
+      const requested = r && typeof r === 'object' ? (r.record_uuid || r.requestId) : null;
+      row.record_uuid = (typeof requested === 'string' && UUID_RE.test(requested))
+        ? requested : crypto.randomUUID();
+      return row;
+    });
     const seen = new Set();
     let skipped = 0;
     const rows = [];

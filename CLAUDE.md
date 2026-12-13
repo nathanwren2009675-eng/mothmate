@@ -3,7 +3,7 @@
 Private biological recording app (moths, plants, other wildlife). Node/Express server + one-page app, Supabase for sign-in and data.
 
 ## Run and test
-- `npm install`, then `npm start` (http://localhost:3000). Needs `.env` (copy `.env.example`) and `data/abh_moth_list.csv`.
+- `npm install`, then `node server.js` (http://localhost:3000). Needs `.env` (copy `.env.example`) and `data/abh_moth_list.csv`.
 - `npm test` runs the unit tests (wildcard matcher, reset-token check, per-email counter).
 - `test/e2e.js` drives the page in headless Chromium against a mock API (needs `npm i -D playwright` and `npx playwright install chromium`; set `CHROME_PATH` to use a browser you already have). It covers auth, records, styling, Settings, themes, and offline behavior.
 - `test/shots.js` screenshots every screen in light and dark and lists any text with too little contrast (target: none).

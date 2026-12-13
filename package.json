@@ -5,7 +5,6 @@
   "description": "MothMate: private biological recording",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
     "test": "node test/unit.js",
     "test:e2e": "node test/e2e.js",
     "test:shots": "node test/shots.js",

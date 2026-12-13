@@ -8,7 +8,7 @@
 5. In a terminal in this folder, run once:  `npm install`   (downloads the packages into `node_modules`, which is not included in the zip)
 
 ## Every time
-    npm start
+    node server.js
 Then open http://localhost:3000   (Ctrl+C in the terminal stops it).
 
 ## Tests
