@@ -258,81 +258,79 @@ async function authFetch(url, opts = {}) {
     return data;
   }
 
-  let adminChallengeId = null;
-  const adminOtpCode = document.getElementById('adminOtpCode');
-  const adminOtpStatus = document.getElementById('adminOtpStatus');
-  adminChallengeId = adminMfaLinkChallenge;
-  document.getElementById('adminOtpBack').onclick = () => {
-    adminChallengeId = null;
-    adminMfaLinkChallenge = null;
-    try { localStorage.removeItem(ADMIN_MFA_CHALLENGE_KEY); } catch (storageErr) {
-      console.warn('Could not clear the pending admin sign-in:', storageErr);
+  // Two-step sign-in: password, then a 6-digit code from an authenticator app.
+  // The server holds the half-finished session; this page only sees a challenge id.
+  let mfaChallengeId = null;
+  let mfaMode = 'login';   // 'login' or 'enrol'
+  const mfaForm = document.getElementById('adminOtpForm');
+  const mfaCode = document.getElementById('adminOtpCode');
+  const mfaStatus = document.getElementById('adminOtpStatus');
+  const mfaQr = document.getElementById('mfaQr');
+  const mfaSecret = document.getElementById('mfaSecret');
+  const mfaSubmit = document.getElementById('adminOtpSubmit');
+
+  function showMfa(mode) {
+    mfaMode = mode;
+    form.hidden = true;
+    mfaForm.hidden = false;
+    mfaCode.value = '';
+    mfaStatus.className = 'status';
+    if (mode === 'login') {
+      mfaStatus.textContent = 'Open your authenticator app and enter the 6-digit code for MothMate.';
+      mfaSubmit.textContent = 'Verify code and sign in';
+      mfaCode.focus();
+    } else {
+      mfaStatus.textContent = 'Admins need an authenticator app. Scan the code with Google Authenticator, 1Password, Authy or similar, then enter the 6-digit code it shows.';
+      mfaSubmit.textContent = 'Turn on authenticator';
     }
-    adminOtpCode.value = '';
-    adminOtpForm.hidden = true;
+  }
+  document.getElementById('adminOtpBack').onclick = () => {
+    mfaChallengeId = null;
+    mfaCode.value = '';
+    mfaForm.hidden = true;
     form.hidden = false;
     pw.value = '';
     status.textContent = '';
+    if (mfaQr) mfaQr.innerHTML = '';
+    if (mfaSecret) mfaSecret.textContent = '';
   };
-  document.getElementById('adminOtpResend').onclick = async () => {
-    const button = document.getElementById('adminOtpResend');
-    button.disabled = true; adminOtpStatus.className = 'status'; adminOtpStatus.textContent = 'Sending...';
-    try {
-      await postJSON('/api/auth/admin-mfa/resend', { challengeId: adminChallengeId });
-      adminOtpStatus.className = 'status success'; adminOtpStatus.textContent = 'A new sign-in email has been sent.';
-    } catch (err) {
-      adminOtpStatus.className = 'status error'; adminOtpStatus.textContent = err.message;
-    } finally { button.disabled = false; }
-  };
-  adminOtpForm.onsubmit = async e => {
+  document.getElementById('adminOtpResend').hidden = true;   // no email codes any more
+  mfaForm.onsubmit = async e => {
     e.preventDefault();
-    if (!adminChallengeId) return;
-    const button = document.getElementById('adminOtpSubmit');
-    const code = adminOtpCode.value.trim();
-    if (!/^\d{4,10}$/.test(code)) { adminOtpStatus.className = 'status error'; adminOtpStatus.textContent = 'Enter the verification code from your email.'; return; }
-    button.disabled = true; adminOtpStatus.className = 'status'; adminOtpStatus.textContent = 'Verifying...';
+    if (!mfaChallengeId) { mfaStatus.className = 'status error'; mfaStatus.textContent = 'That sign-in expired. Please sign in again.'; return; }
+    const code = mfaCode.value.trim();
+    if (!/^\d{6}$/.test(code)) { mfaStatus.className = 'status error'; mfaStatus.textContent = 'Enter the 6-digit code from your authenticator app.'; return; }
+    mfaSubmit.disabled = true;
+    mfaStatus.className = 'status'; mfaStatus.textContent = 'Checking the code...';
     try {
-      const data = await postJSON('/api/auth/admin-mfa/verify', { challengeId: adminChallengeId, code });
-      try { localStorage.removeItem(ADMIN_MFA_CHALLENGE_KEY); } catch (storageErr) {
-        console.warn('Could not clear the pending admin sign-in:', storageErr);
-      }
+      const data = mfaMode === 'enrol'
+        ? await postJSON('/api/auth/mfa/enrol-finish', { challengeId: mfaChallengeId, code })
+        : await postJSON('/api/auth/mfa/verify', { challengeId: mfaChallengeId, code });
       storeAuth(data);
       location.reload();
     } catch (err) {
-      adminOtpStatus.className = 'status error'; adminOtpStatus.textContent = err.message;
-    } finally { button.disabled = false; }
+      mfaStatus.className = 'status error'; mfaStatus.textContent = err.message;
+    } finally { mfaSubmit.disabled = false; }
   };
 
-  if (adminChallengeId) {
-    form.hidden = true;
-    adminOtpForm.hidden = false;
-    adminOtpStatus.className = adminMfaLinkProblem ? 'status error' : 'status';
-    adminOtpStatus.textContent = adminMfaLinkProblem
-      ? 'That sign-in link expired or was already used. Send a new link or enter the code if your email included one.'
-      : 'Open the sign-in link from your email in this browser. If your email also includes a code, enter it below.';
-  }
-  if (adminMfaLinkToken) {
-    form.hidden = true;
-    adminOtpForm.hidden = false;
-    adminOtpStatus.className = 'status';
-    adminOtpStatus.textContent = 'Verifying your sign-in link...';
-    if (!adminChallengeId) {
-      adminOtpStatus.className = 'status error';
-      adminOtpStatus.textContent = 'This link has no matching admin sign-in request. Sign in again in the same browser.';
-    } else {
-      postJSON('/api/auth/admin-mfa/verify-link', {
-        challengeId: adminChallengeId,
-        accessToken: adminMfaLinkToken
-      }).then(data => {
-        try { localStorage.removeItem(ADMIN_MFA_CHALLENGE_KEY); } catch (storageErr) {
-          console.warn('Could not clear the pending admin sign-in:', storageErr);
-        }
-        storeAuth(data);
-        location.reload();
-      }).catch(err => {
-        adminOtpStatus.className = 'status error';
-        adminOtpStatus.textContent = err.message;
-      });
+  async function startEnrolment() {
+    showMfa('enrol');
+    mfaStatus.textContent = 'Preparing a new authenticator...';
+    try {
+      const data = await postJSON('/api/auth/mfa/enrol-start', { challengeId: mfaChallengeId });
+      if (mfaQr && data.qr) {
+        const img = document.createElement('img');
+        img.src = data.qr;
+        img.alt = 'Authenticator setup QR code';
+        img.width = 180; img.height = 180;
+        mfaQr.innerHTML = '';
+        mfaQr.appendChild(img);
+      }
+      if (mfaSecret) mfaSecret.textContent = data.secret ? 'Or type this key: ' + data.secret : '';
+      mfaStatus.textContent = 'Scan the code, then enter the 6-digit number shown in the app.';
+      mfaCode.focus();
+    } catch (err) {
+      mfaStatus.className = 'status error'; mfaStatus.textContent = err.message;
     }
   }
 
@@ -390,16 +388,14 @@ async function authFetch(url, opts = {}) {
         pw.value = '';
         return;
       }
-      if (data.needsAdminMfa) {
-        adminChallengeId = data.challengeId;
-        try { localStorage.setItem(ADMIN_MFA_CHALLENGE_KEY, adminChallengeId); } catch (storageErr) {
-          console.warn('Could not save the pending admin sign-in:', storageErr);
-        }
-        form.hidden = true;
-        adminOtpForm.hidden = false;
-        adminOtpStatus.className = 'status success';
-        adminOtpStatus.textContent = 'A sign-in link has been sent. Open it in this browser within 10 minutes. If your email also includes a code, enter it below.';
-        if (!adminMfaLinkToken) adminOtpCode.focus();
+      if (data.needsMfa) {
+        mfaChallengeId = data.challengeId;
+        showMfa('login');
+        return;
+      }
+      if (data.needsMfaEnrolment) {
+        mfaChallengeId = data.challengeId;
+        await startEnrolment();
         return;
       }
       storeAuth(data);
@@ -1744,11 +1740,91 @@ document.querySelectorAll('nav button, #btnSettings, #btnAdmin').forEach(btn => 
 });
 
 const adminState = { user: null, offset: 0, count: 0, limit: 50 };
+
+// Sensitive admin actions need a code from the authenticator app. The window lasts a few
+// minutes, so a run of actions only asks once.
+async function adminReconfirm() {
+  const code = window.prompt('Enter the 6-digit code from your authenticator app to confirm this action.');
+  if (code === null) throw new Error('Action cancelled.');
+  if (!/^\d{6}$/.test(code.trim())) throw new Error('Enter the 6-digit code from your authenticator app.');
+  const res = await fetch('/api/auth/mfa/confirm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + auth.access_token },
+    body: JSON.stringify({ code: code.trim() })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Could not confirm that code.');
+  if (data.access_token) {
+    auth = { access_token: data.access_token, refresh_token: data.refresh_token, expires_at: data.expires_at, user: data.user };
+    storeAuth(auth);
+  }
+  return true;
+}
 async function adminRequest(url, options = {}) {
-  const response = await authFetch(url, options);
-  const data = await response.json().catch(() => ({}));
+  let response = await authFetch(url, options);
+  let data = await response.json().catch(() => ({}));
+  if (!response.ok && data.code === 'ADMIN_MFA_RECONFIRM_REQUIRED') {
+    await adminReconfirm();
+    response = await authFetch(url, options);
+    data = await response.json().catch(() => ({}));
+  }
   if (!response.ok) throw new Error(data.error || 'The admin request failed.');
   return data;
+}
+// The signed-in user's own MFA state and sessions.
+async function loadMfaState() {
+  const state = document.getElementById('mfaState');
+  const enable = document.getElementById('mfaEnable');
+  const disable = document.getElementById('mfaDisable');
+  try {
+    const data = await adminRequest('/api/auth/mfa');
+    if (data.enrolled) {
+      state.textContent = 'An authenticator app is on for this account.';
+      enable.hidden = true;
+      disable.hidden = auth.user.role !== 'admin' ? false : true;
+      if (auth.user.role === 'admin') disable.title = 'Admin accounts must keep an authenticator app.';
+    } else {
+      state.textContent = auth.user.role === 'admin'
+        ? 'No authenticator app yet. Set one up to open the admin panel.'
+        : 'No authenticator app yet. Adding one makes your account much harder to break into.';
+      enable.hidden = false;
+      disable.hidden = true;
+    }
+  } catch (error) { state.textContent = error.message; }
+}
+async function loadSessions() {
+  const list = document.getElementById('sessionList');
+  const status = document.getElementById('sessionStatus');
+  try {
+    const data = await adminRequest('/api/auth/sessions');
+    list.innerHTML = (data.sessions || []).map(session => {
+      const seen = session.refreshed_at || session.created_at;
+      const when = seen ? new Date(seen).toLocaleString() : 'unknown time';
+      return `<div class="session-row" data-session="${escapeHtml(session.id)}">
+        <div><p class="session-current">${session.current ? 'This device' : 'Signed-in device'}</p>
+        <p class="session-agent">${escapeHtml(session.user_agent || 'Unknown browser')}</p>
+        <p class="subtle">Last active ${escapeHtml(when)}${session.aal === 'aal2' ? ' · authenticator used' : ''}</p></div>
+        ${session.current ? '' : '<button type="button" class="btn-secondary" data-session-revoke="1">Sign out</button>'}
+      </div>`;
+    }).join('') || '<p class="subtle">No active sessions found.</p>';
+    list.onclick = async event => {
+      const button = event.target.closest('[data-session-revoke]');
+      const row = button && button.closest('[data-session]');
+      if (!button || !row) return;
+      if (!window.confirm('Sign that device out?')) return;
+      button.disabled = true;
+      try {
+        await adminRequest('/api/auth/sessions/revoke', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: row.dataset.session })
+        });
+        flash(status, 'That device has been signed out.');
+        await loadSessions();
+      } catch (error) { flash(status, error.message, true); }
+      finally { button.disabled = false; }
+    };
+    flash(status, `${(data.sessions || []).length} active session${(data.sessions || []).length === 1 ? '' : 's'}.`);
+  } catch (error) { flash(status, error.message, true); }
 }
 function renderAdminUsers(users) {
   const target = document.getElementById('adminUsers');
@@ -1766,9 +1842,14 @@ function renderAdminUsers(users) {
     return `<article class="admin-user" data-admin-user="${escapeHtml(user.id)}">
       <div><strong>${escapeHtml(user.username || 'Unnamed account')}</strong><span class="admin-user-id">${escapeHtml(user.id)}</span><p class="subtle">${state}</p></div>
       <div class="set-actions">
-        ${user.role === 'user' && !user.deletion_requested_at ? `<button type="button" class="btn-secondary" data-admin-action="view">View records</button><button type="button" class="btn-secondary" data-admin-action="${user.suspended_at ? 'reactivate' : 'suspend'}">${user.suspended_at ? 'Reactivate' : 'Suspend'}</button>` : ''}
-        ${standardAccount && !user.deletion_requested_at ? '<button type="button" class="btn-danger" data-admin-action="delete">Schedule deletion</button>' : ''}
-        ${self ? '<span class="subtle">Current admin</span>' : user.role === 'admin' ? '<span class="subtle">Admin actions disabled</span>' : ''}
+        ${!self ? '<button type="button" class="btn-secondary" data-admin-action="view">View records</button>' : ''}
+        ${!self ? '<button type="button" class="btn-secondary" data-admin-action="sessions">Sessions</button>' : ''}
+        ${standardAccount ? `<button type="button" class="btn-secondary" data-admin-action="${user.suspended_at ? 'reactivate' : 'suspend'}">${user.suspended_at ? 'Reactivate' : 'Suspend'}</button>` : ''}
+        ${standardAccount ? '<button type="button" class="btn-secondary" data-admin-action="promote">Make admin</button>' : ''}
+        ${user.role === 'admin' && !self ? '<button type="button" class="btn-secondary" data-admin-action="demote">Remove admin</button>' : ''}
+        ${!self && !user.deletion_requested_at ? '<button type="button" class="btn-secondary" data-admin-action="reset">Send password reset</button>' : ''}
+        ${!self && !user.deletion_requested_at ? `<button type="button" class="btn-danger" data-admin-action="delete">${user.role === 'admin' ? 'Delete admin account' : 'Schedule deletion'}</button>` : ''}
+        ${self ? '<span class="subtle">This is you</span>' : ''}
       </div>
     </article>`;
   }).join('');
@@ -1805,6 +1886,7 @@ async function loadAdminRecords(offset = 0) {
     adminState.offset = data.offset;
     adminState.count = data.count;
     document.getElementById('adminRecordsHeading').textContent = `Records for ${user.username || 'account'}`;
+    document.getElementById('adminViewingName').textContent = user.username || user.id;
     document.getElementById('adminRecordSummary').textContent = `${data.count.toLocaleString()} active records.`;
     const fields = [
       ['Date', 'date'], ['Taxon', 'taxon'], ['Common name', 'common'], ['Code', 'code'],
@@ -1875,16 +1957,73 @@ if (isAdmin) {
       finally { button.disabled = false; }
       return;
     }
-    if (action === 'delete' && window.confirm('Schedule this account and its records for deletion? The account owner can recover them for 30 days.')) {
+    if (action === 'sessions') {
+      flash(document.getElementById('adminSearchStatus'), 'Loading sessions...');
+      try {
+        const data = await adminRequest(`/api/admin/users/${encodeURIComponent(userId)}/sessions`);
+        const sessions = data.sessions || [];
+        if (!sessions.length) { flash(document.getElementById('adminSearchStatus'), 'That account has no active sessions.'); return; }
+        const answer = window.confirm(`That account has ${sessions.length} active session(s). Sign out all of them now?`);
+        if (!answer) { flash(document.getElementById('adminSearchStatus'), 'Sessions left unchanged.'); return; }
+        button.disabled = true;
+        const result = await adminRequest(`/api/admin/users/${encodeURIComponent(userId)}/sessions/revoke`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({})
+        });
+        flash(document.getElementById('adminSearchStatus'), `Signed out ${result.revoked} session(s).`);
+      } catch (error) { flash(document.getElementById('adminSearchStatus'), error.message, true); }
+      finally { button.disabled = false; }
+      return;
+    }
+    if (action === 'promote' || action === 'demote') {
+      const makingAdmin = action === 'promote';
+      const question = makingAdmin
+        ? 'Give this account full admin access? It will need an authenticator app at next sign-in.'
+        : 'Remove admin access from this account? Their sessions stay signed in but without admin rights.';
+      if (!window.confirm(question)) return;
+      button.disabled = true;
+      try {
+        await adminRequest(`/api/admin/users/${encodeURIComponent(userId)}/role`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ role: makingAdmin ? 'admin' : 'user' })
+        });
+        flash(document.getElementById('adminSearchStatus'), makingAdmin ? 'Account is now an admin.' : 'Admin access removed.');
+        await searchAdminAccounts();
+      } catch (error) { flash(document.getElementById('adminSearchStatus'), error.message, true); }
+      finally { button.disabled = false; }
+      return;
+    }
+    if (action === 'reset') {
+      if (!window.confirm('Send this account a password reset email? You will never see the new password.')) return;
+      button.disabled = true;
+      try {
+        const result = await adminRequest(`/api/admin/users/${encodeURIComponent(userId)}/password-reset`, { method: 'POST' });
+        flash(document.getElementById('adminSearchStatus'), result.sent ? 'Reset email sent.' : 'No email address on that account.', !result.sent);
+        await searchAdminAccounts();
+      } catch (error) { flash(document.getElementById('adminSearchStatus'), error.message, true); }
+      finally { button.disabled = false; }
+      return;
+    }
+    if (action === 'delete') {
+      const targetIsAdmin = Boolean(button.closest('[data-admin-user]').querySelector('[data-admin-action="demote"]'));
+      const message = targetIsAdmin
+        ? 'Delete this admin account? Admin rights and all sessions are removed immediately, then the account and its records are kept 30 days before permanent deletion.'
+        : 'Schedule this account and its records for deletion? They are kept 30 days and the owner can recover them by signing in.';
+      if (!window.confirm(message)) return;
       button.disabled = true;
       try {
         await adminRequest(`/api/admin/users/${encodeURIComponent(userId)}/delete`, { method: 'POST' });
-        flash(document.getElementById('adminSearchStatus'), 'Account deletion scheduled; the owner has 30 days to recover it.');
+        flash(document.getElementById('adminSearchStatus'), 'Account deletion scheduled; recoverable for 30 days.');
+        document.getElementById('adminRecordsPanel').hidden = true;
         await searchAdminAccounts();
       } catch (error) { flash(document.getElementById('adminSearchStatus'), error.message, true); }
       finally { button.disabled = false; }
     }
   });
+  document.getElementById('adminViewingExit').onclick = () => {
+    adminState.user = null;
+    document.getElementById('adminRecordsPanel').hidden = true;
+    document.getElementById('adminRecordList').innerHTML = '';
+  };
   document.getElementById('adminRecordsPrevious').onclick = () => loadAdminRecords(Math.max(0, adminState.offset - adminState.limit));
   document.getElementById('adminRecordsNext').onclick = () => loadAdminRecords(adminState.offset + adminState.limit);
   document.getElementById('adminExportRecords').onclick = async event => {
@@ -4282,6 +4421,99 @@ function armIdle(force) {
   };
 
   $s('setDownload').onclick = () => { if (!allRecords.length) { flash($s('setDlStatus'), 'You have no records to download yet.', true); return; } downloadRows(allRecords, false, 'setDlStatus'); };
+
+  // ---- sign-in security: authenticator app, sessions, full data export ----
+  const mfaSetupBox = $s('mfaSetup');
+  const mfaSetupCode = $s('mfaSetupCode');
+  let mfaEnrolFactor = null;
+  $s('mfaEnable').onclick = async () => {
+    $s('mfaEnable').disabled = true;
+    flash($s('mfaStatus'), 'Preparing the authenticator...');
+    try {
+      const data = await adminRequest('/api/auth/mfa/enrol', { method: 'POST' });
+      mfaEnrolFactor = data.factorId;
+      const qr = $s('mfaQrSettings');
+      qr.innerHTML = '';
+      if (data.qr) {
+        const img = document.createElement('img');
+        img.src = data.qr;
+        img.alt = 'Authenticator setup QR code';
+        img.width = 180; img.height = 180;
+        qr.appendChild(img);
+      }
+      $s('mfaSecretSettings').textContent = data.secret ? 'Or type this key: ' + data.secret : '';
+      mfaSetupBox.hidden = false;
+      mfaSetupCode.focus();
+      flash($s('mfaStatus'), 'Scan the code, then enter the 6-digit number from the app.');
+    } catch (error) { flash($s('mfaStatus'), error.message, true); }
+    finally { $s('mfaEnable').disabled = false; }
+  };
+  $s('mfaSetupConfirm').onclick = async () => {
+    const code = mfaSetupCode.value.trim();
+    if (!/^\d{6}$/.test(code)) { flash($s('mfaStatus'), 'Enter the 6-digit code from the app.', true); return; }
+    if (!mfaEnrolFactor) { flash($s('mfaStatus'), 'Start the setup again.', true); return; }
+    $s('mfaSetupConfirm').disabled = true;
+    try {
+      const data = await adminRequest('/api/auth/mfa/enrol-verify', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ factorId: mfaEnrolFactor, code })
+      });
+      if (data.access_token) { auth = { access_token: data.access_token, refresh_token: data.refresh_token, expires_at: data.expires_at, user: data.user }; storeAuth(auth); }
+      mfaSetupBox.hidden = true;
+      mfaEnrolFactor = null;
+      mfaSetupCode.value = '';
+      flash($s('mfaStatus'), 'Authenticator app turned on. You will be asked for a code next time you sign in.');
+      await loadMfaState();
+      await loadSessions();
+    } catch (error) { flash($s('mfaStatus'), error.message, true); }
+    finally { $s('mfaSetupConfirm').disabled = false; }
+  };
+  $s('mfaDisable').onclick = async () => {
+    const code = window.prompt('Enter the 6-digit code from your authenticator app to turn it off.');
+    if (code === null) return;
+    if (!/^\d{6}$/.test(code.trim())) { flash($s('mfaStatus'), 'Enter the 6-digit code from the app.', true); return; }
+    try {
+      await adminRequest('/api/auth/mfa/disable', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: code.trim() })
+      });
+      flash($s('mfaStatus'), 'Authenticator app turned off.');
+      await loadMfaState();
+    } catch (error) { flash($s('mfaStatus'), error.message, true); }
+  };
+  $s('sessionsRefresh').onclick = () => loadSessions();
+  $s('sessionsRevokeOthers').onclick = async () => {
+    if (!window.confirm('Sign out every other browser and device using your account?')) return;
+    try {
+      const data = await adminRequest('/api/auth/sessions/revoke', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({})
+      });
+      flash($s('sessionStatus'), `Signed out ${data.revoked} other session(s).`);
+      await loadSessions();
+    } catch (error) { flash($s('sessionStatus'), error.message, true); }
+  };
+  $s('setExportAll').onclick = async () => {
+    const status = $s('setDlStatus');
+    $s('setExportAll').disabled = true;
+    flash(status, 'Preparing your export...');
+    try {
+      const res = await authFetch('/api/account/export');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not export your data.');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'mothmate-export-' + new Date().toISOString().slice(0, 10) + '.json';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      flash(status, `Exported ${data.count} record(s) and ${(data.sites || []).length} site(s).`);
+    } catch (error) { flash(status, error.message, true); }
+    finally { $s('setExportAll').disabled = false; }
+  };
+  void loadMfaState();
+  void loadSessions();
   $s('setImport').onclick = () => $s('btnImport').click();
   const deletedModal = $s('deletedRecordsModal');
   $s('openDeletedRecords').onclick = () => {

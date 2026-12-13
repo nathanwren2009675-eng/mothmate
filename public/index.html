@@ -642,8 +642,10 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <p id="authStatus" class="status" role="alert"></p>
     </form>
     <form id="adminOtpForm" hidden>
-      <p class="auth-hint">Open the sign-in link sent to your admin email in this browser. If your email also includes a code, enter it below.</p>
-      <div class="auth-field"><label for="adminOtpCode">Email verification code</label><input id="adminOtpCode" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required></div>
+      <p class="auth-hint">Enter the 6-digit code from your authenticator app. Admins also set the app up the first time they sign in.</p>
+      <div id="mfaQr" class="mfa-qr"></div>
+      <p id="mfaSecret" class="auth-hint"></p>
+      <div class="auth-field"><label for="adminOtpCode">Authenticator code</label><input id="adminOtpCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></div>
       <button type="submit" class="btn-primary" id="adminOtpSubmit">Verify code and sign in</button>
       <div class="set-actions">
         <button type="button" class="btn-secondary" id="adminOtpResend">Resend sign-in email</button>
@@ -1114,6 +1116,31 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       </div>
     </section>
 
+    <section class="set-card" aria-labelledby="setSecurityH">
+      <h3 id="setSecurityH">Sign-in security</h3>
+      <p class="subtle">An authenticator app (Google Authenticator, 1Password, Authy and similar) adds a 6-digit code to your password. Admins must use one.</p>
+      <p class="subtle" id="mfaState">Checking your sign-in security...</p>
+      <div id="mfaSetup" hidden>
+        <div id="mfaQrSettings" class="mfa-qr"></div>
+        <p class="subtle" id="mfaSecretSettings"></p>
+        <div class="field"><label for="mfaSetupCode">6-digit code from the app</label><input id="mfaSetupCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></div>
+        <div class="set-actions"><button type="button" class="btn-primary" id="mfaSetupConfirm">Turn on authenticator</button></div>
+      </div>
+      <div class="set-actions">
+        <button type="button" class="btn-secondary" id="mfaEnable">Set up authenticator</button>
+        <button type="button" class="btn-secondary" id="mfaDisable" hidden>Turn off authenticator</button>
+      </div>
+      <p class="status" id="mfaStatus"></p>
+      <h4>Active sessions</h4>
+      <p class="subtle">Every browser or device signed in to your account. Sign out anything you do not recognise.</p>
+      <div id="sessionList" class="session-list"></div>
+      <div class="set-actions">
+        <button type="button" class="btn-secondary" id="sessionsRefresh">Refresh list</button>
+        <button type="button" class="btn-danger" id="sessionsRevokeOthers">Sign out all other devices</button>
+      </div>
+      <p class="status" id="sessionStatus"></p>
+    </section>
+
     <section class="set-card" aria-labelledby="setListsH">
       <h3 id="setListsH">Your lists</h3>
       <p class="subtle">Sites are stored with your account. Methods, references and presets are stored in this browser; back them up before changing computers.</p>
@@ -1136,6 +1163,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <p class="subtle">You have <strong id="setCount">0</strong> records. They belong to you: download a copy whenever you like.</p>
       <div class="set-actions">
         <button type="button" class="btn-primary" id="setDownload">Download all my records</button>
+        <button type="button" class="btn-secondary" id="setExportAll">Download everything (records + sites)</button>
         <button type="button" class="btn-secondary" id="setImport">Import records</button>
         <button type="button" class="btn-secondary" id="openDeletedRecords">Recently deleted</button>
       </div>
@@ -1167,7 +1195,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </div>
 <div id="pageAdmin" class="page">
   <h2>Admin workspace</h2>
-  <p class="subtle">This area requires a verified admin sign-in. Account actions are limited to standard accounts. Account deletion keeps the existing 30-day recovery period.</p>
+  <p class="subtle">This area requires an admin sign-in with your authenticator app. Viewing and downloading are logged. Promote, demote, suspend, delete, password reset and session revocation ask for a fresh code. Deletion always keeps the 30-day recovery period.</p>
   <section class="set-card wide" aria-labelledby="adminSearchHeading">
     <h3 id="adminSearchHeading">Find an account</h3>
     <form id="adminUserSearchForm" class="admin-search">
@@ -1178,6 +1206,10 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <div id="adminUsers" class="admin-users" aria-live="polite"></div>
   </section>
   <section class="set-card wide" id="adminRecordsPanel" aria-labelledby="adminRecordsHeading" hidden>
+    <div class="admin-viewing" id="adminViewingBanner" role="status">
+      <span>Read-only admin view of <strong id="adminViewingName"></strong>. You cannot edit or delete these records.</span>
+      <button type="button" class="btn-ghost" id="adminViewingExit">Exit view</button>
+    </div>
     <div class="admin-records-head">
       <h3 id="adminRecordsHeading">Account records</h3>
       <button type="button" class="btn-secondary" id="adminExportRecords">Download all active records</button>
@@ -1305,6 +1337,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=17"></script>
+<script src="/app.js?v=18"></script>
 </body>
 </html>

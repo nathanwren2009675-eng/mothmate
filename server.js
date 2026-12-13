@@ -48,12 +48,15 @@ app.use((req, res, next) => {
   }
   if (cameByHttps) res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  // Freecode cloud preview embeds the app in an iframe on *.freecode.build; allow only that host there.
-  // Everywhere else (including production) framing stays denied.
+  // Freecode cloud preview embeds the app in an iframe served from a host we do not control
+  // (the workspace panel). Guessing that origin is what produced a blank white pane: the
+  // panel's document arrived, was refused for display, and so fetched none of the CSS or JS.
+  // The preview host itself is session-gated to the project owner, so framing there is limited
+  // to "this is the owner's own preview": we simply do not send a frame restriction. Everywhere
+  // else, including production, framing stays denied.
   const host = String(req.headers.host || '');
   const isPreviewHost = /\.freecode\.build(?::\d+)?$/.test(host) || process.env.FREECODE_PREVIEW_HOST === host;
   if (!isPreviewHost) res.setHeader('X-Frame-Options', 'DENY');
-  // in preview, omit X-Frame-Options and rely on frame-ancestors below (preview host is session-gated)
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Permissions-Policy', "camera=(), microphone=(), geolocation=(self), payment=(), usb=()");
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
@@ -61,11 +64,13 @@ app.use((req, res, next) => {
   res.setHeader('X-DNS-Prefetch-Control', 'off');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
   // App scripts are self-hosted. Inline scripts (including injected <script> tags and onclick handlers) remain blocked.
-  res.setHeader('Content-Security-Policy', [
+  const csp = [
     "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'",
     "img-src 'self' data: blob: https://tiles.openfreemap.org", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org https://tiles.openfreemap.org", "object-src 'none'",
-    "base-uri 'self'", "form-action 'self'", isPreviewHost ? "frame-ancestors 'self' https://*.freecode.build https://freecode.sh https://*.freecode.sh" : "frame-ancestors 'none'"
-  ].concat(IS_PROD ? ['upgrade-insecure-requests'] : []).join('; '));
+    "base-uri 'self'", "form-action 'self'"
+  ];
+  if (!isPreviewHost) csp.push("frame-ancestors 'none'");   // production: no framing at all
+  res.setHeader('Content-Security-Policy', csp.concat(IS_PROD ? ['upgrade-insecure-requests'] : []).join('; '));
   if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');   // private data is never cached
   next();
 });
@@ -211,11 +216,8 @@ function makeCounter(max, windowMs) {
   };
 }
 const forgotPerEmail = makeCounter(3, 60 * 60 * 1000);   // at most 3 reset emails an hour to any one address
-const adminMfaEmailLimiter = makeCounter(3, 60 * 60 * 1000);
+const resetMailLimiter = makeCounter(20, 60 * 60 * 1000); // admin-triggered reset emails, across all accounts
 const refreshLimiter = rateLimit(120, 15 * 60 * 1000);
-const adminMfaChallenges = new Map();
-const ADMIN_MFA_CHALLENGE_TTL_MS = 10 * 60 * 1000;
-const ADMIN_MFA_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 // ---- authentication -----------------------------------------------------------
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
@@ -256,45 +258,158 @@ async function sessionPayload(session, profile) {
     user: publicUser(session.user, accountProfile)
   };
 }
-function pruneAdminMfaChallenges() {
-  const now = Date.now();
-  for (const [id, challenge] of adminMfaChallenges) {
-    if (now >= challenge.expiresAt) adminMfaChallenges.delete(id);
-  }
-}
-function adminMfaRedirectUrl(challengeId) {
-  if (!SITE_URL) return undefined;
-  const redirect = new URL('/', SITE_URL);
-  redirect.searchParams.set('adminMfaChallenge', challengeId);
-  return redirect.toString();
-}
-async function completeAdminMfaChallenge(challengeId, challenge, session, revokePreVerificationSession = true) {
-  const profile = await getAccountProfile(challenge.userId);
-  if (!profile || profile.role !== 'admin') {
-    adminMfaChallenges.delete(challengeId);
-    return { status: 403, error: 'Admin access is no longer enabled.' };
-  }
-  const { data: claimData, error: claimsErr } = await dataDb.auth.getClaims(session.access_token);
-  const sessionId = claimData && claimData.claims && claimData.claims.session_id;
-  if (claimsErr || typeof sessionId !== 'string' || !/^[0-9a-f-]{36}$/i.test(sessionId)) {
-    console.error('Admin session verification failed:', claimsErr ? claimsErr.message : 'missing session id');
-    return { status: 401, error: 'Please sign in again.' };
-  }
-  const payload = await sessionPayload(session, profile);
-  const { error: saveErr } = await dataDb.from('admin_mfa_sessions').upsert({
-    session_id: sessionId,
-    user_id: challenge.userId,
-    verified_at: new Date().toISOString(),
-    expires_at: new Date(Date.now() + ADMIN_MFA_SESSION_TTL_MS).toISOString()
-  }, { onConflict: 'session_id' });
-  if (saveErr) throw saveErr;
+// ---- multi-factor authentication (authenticator app / TOTP) -------------------
+// Every GoTrue MFA call happens here, so the browser never holds a
+// half-authenticated session. A pending sign-in lives in memory for 10 minutes.
+const AUTH_BASE = supabaseUrl.replace(/\/+$/, '') + '/auth/v1';
+const MFA_PENDING_TTL_MS = 10 * 60 * 1000;
+const ADMIN_RECONFIRM_TTL_MS = 5 * 60 * 1000;
+const pendingMfa = new Map();   // id -> { userId, accessToken, mode, factorId, attempts, expiresAt }
 
-  if (revokePreVerificationSession) {
-    const { error: revokeErr } = await dataDb.auth.admin.signOut(challenge.passwordSession.access_token, 'local');
-    if (revokeErr) console.error('Pre-verification session cleanup failed:', revokeErr.message);
+function prunePendingMfa() {
+  const now = Date.now();
+  for (const [id, pending] of pendingMfa) {
+    if (now >= pending.expiresAt) pendingMfa.delete(id);
   }
-  adminMfaChallenges.delete(challengeId);
-  return { payload };
+}
+function gotrue(path, { method = 'GET', token, body } = {}) {
+  const headers = { apikey: anonKey, 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  return fetchWithTimeout(AUTH_BASE + path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body)
+  }, 10000).then(async res => {
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+    return { ok: res.ok, status: res.status, data };
+  });
+}
+async function listTotpFactors(userId) {
+  const { data, error } = await dataDb.auth.admin.mfa.listFactors({ userId });
+  if (error) throw error;
+  const all = Array.isArray(data) ? data : (data && data.factors) || [];
+  return all.filter(f => f.factor_type === 'totp');
+}
+async function verifiedTotpFactor(userId) {
+  return (await listTotpFactors(userId)).find(f => f.status === 'verified') || null;
+}
+function newPendingMfa(entry) {
+  prunePendingMfa();
+  while (pendingMfa.size >= 500) pendingMfa.delete(pendingMfa.keys().next().value);
+  const id = crypto.randomUUID();
+  pendingMfa.set(id, { ...entry, attempts: 0, expiresAt: Date.now() + MFA_PENDING_TTL_MS });
+  return id;
+}
+function readPendingMfa(id) {
+  if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) return null;
+  prunePendingMfa();
+  const pending = pendingMfa.get(id);
+  if (!pending || pending.attempts >= 5) {
+    if (pending) pendingMfa.delete(id);
+    return null;
+  }
+  return pending;
+}
+// Check one authenticator code against a factor. Returns a full session on success.
+async function checkTotpCode(token, factorId, code) {
+  const challenge = await gotrue(`/factors/${encodeURIComponent(factorId)}/challenge`, {
+    method: 'POST', token, body: {}
+  });
+  if (!challenge.ok || !challenge.data || !challenge.data.id) {
+    return { error: 'Could not start the authenticator check. Please try again.' };
+  }
+  const verified = await gotrue(`/factors/${encodeURIComponent(factorId)}/verify`, {
+    method: 'POST', token, body: { challenge_id: challenge.data.id, code }
+  });
+  if (!verified.ok || !verified.data || !verified.data.access_token) {
+    return { error: 'That code is not correct. Please try again.' };
+  }
+  return { session: verified.data };
+}
+// Supabase hands back the authenticator QR as a whole SVG document made of thousands of
+// tiny <rect> squares. Browsers will not load that as an <img src>, and it is huge, so
+// merge each row's squares into one run and return a small self-contained data URI.
+function qrDataUri(svg) {
+  const source = String(svg || '');
+  if (!source) return '';
+  if (/^data:/i.test(source)) return source;
+  const asDataUri = text => 'data:image/svg+xml;base64,' + Buffer.from(text, 'utf8').toString('base64');
+
+  const rects = [];
+  const re = /<rect\b([^>]*)>/g;
+  let match;
+  while ((match = re.exec(source)) && rects.length < 50000) {
+    const attrs = match[1];
+    const attr = name => {
+      const found = attrs.match(new RegExp('\\b' + name + '="([^"]*)"'));
+      return found ? found[1] : '';
+    };
+    // Supabase draws every module, black ones and white ones. The white ones are the
+    // background, so they are skipped and the SVG gets one white backdrop instead.
+    const style = attr('style').match(/fill:\s*([^;]+)/i);
+    const colour = (style ? style[1] : attr('fill')).trim().toLowerCase();
+    if (!colour || /^(white|transparent|none|#fff|#ffffff)$/.test(colour)) continue;
+    rects.push({ x: Number(attr('x')), y: Number(attr('y')), w: Number(attr('width')), h: Number(attr('height')) });
+  }
+  if (!rects.length) return asDataUri(source);
+
+  const num = n => String(Number(n.toFixed(3)));
+  const rows = new Map();
+  for (const r of rects) {
+    if (!rows.has(r.y)) rows.set(r.y, []);
+    rows.get(r.y).push(r);
+  }
+  const parts = [];
+  for (const y of [...rows.keys()].sort((a, b) => a - b)) {
+    const row = rows.get(y).sort((a, b) => a.x - b.x);
+    let run = null;
+    for (const r of row) {
+      if (run && Math.abs(run.x + run.w - r.x) < 0.001 && Math.abs(run.h - r.h) < 0.001) {
+        run.w += r.w;
+      } else {
+        if (run) parts.push(`M${num(run.x)} ${num(run.y)}h${num(run.w)}v${num(run.h)}h-${num(run.w)}z`);
+        run = { x: r.x, y: r.y, w: r.w, h: r.h };
+      }
+    }
+    if (run) parts.push(`M${num(run.x)} ${num(run.y)}h${num(run.w)}v${num(run.h)}h-${num(run.w)}z`);
+  }
+
+  const dims = source.match(/\bwidth="([\d.]+)"\s+height="([\d.]+)"/);
+  const width = dims ? Number(dims[1]) : 0;
+  const height = dims ? Number(dims[2]) : 0;
+  const box = width && height ? ` width="${num(width)}" height="${num(height)}" viewBox="0 0 ${num(width)} ${num(height)}"` : '';
+  const background = width && height ? `<rect width="${num(width)}" height="${num(height)}" fill="#fff"/>` : '';
+  const out = `<svg xmlns="http://www.w3.org/2000/svg"${box} shape-rendering="crispEdges">`
+    + `${background}<path d="${parts.join('')}" fill="#000"/></svg>`;
+  return asDataUri(out);
+}
+function sessionFromMfa(v) {
+  return {
+    access_token: v.access_token,
+    refresh_token: v.refresh_token,
+    expires_at: Math.floor(Date.now() / 1000) + (Number(v.expires_in) || 3600),
+    user: v.user
+  };
+}
+function claimSessionId(accessToken) {
+  try {
+    const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString('utf8'));
+    return typeof claims.session_id === 'string' ? claims.session_id : null;
+  } catch (e) { return null; }
+}
+async function markAdminReconfirmation(sessionId, userId) {
+  if (!sessionId) return null;
+  const expires = new Date(Date.now() + ADMIN_RECONFIRM_TTL_MS).toISOString();
+  const { error } = await dataDb.from('admin_action_confirmations').upsert({
+    session_id: sessionId,
+    user_id: userId,
+    confirmed_at: new Date().toISOString(),
+    expires_at: expires
+  }, { onConflict: 'session_id' });
+  if (error) throw error;
+  return expires;
 }
 
 // Create an account (email + username + password)
@@ -368,37 +483,26 @@ app.post('/api/auth/signin', authLimiter, async (req, res) => {
     if (error || !data.session) return res.status(401).json(BAD);
     const profile = await getAccountProfile(data.user.id);
     if (!profile) return res.status(401).json(BAD);
-    if (profile.role === 'admin') {
-      if (!data.user.email || !adminMfaEmailLimiter(data.user.email.toLowerCase())) {
-        return res.status(429).json({ error: 'Too many admin sign-in emails requested. Please try again later.' });
-      }
-      pruneAdminMfaChallenges();
-      while (adminMfaChallenges.size >= 1000) {
-        adminMfaChallenges.delete(adminMfaChallenges.keys().next().value);
-      }
-      const challengeId = crypto.randomUUID();
-      adminMfaChallenges.set(challengeId, {
+    if (profile.suspended_at) return res.status(403).json({ error: 'This account is suspended.', code: 'ACCOUNT_SUSPENDED' });
+    const factor = await verifiedTotpFactor(data.user.id);
+    if (factor) {
+      const challengeId = newPendingMfa({
         userId: data.user.id,
-        email: data.user.email,
-        passwordSession: data.session,
-        attempts: 0,
-        expiresAt: Date.now() + ADMIN_MFA_CHALLENGE_TTL_MS
+        accessToken: data.session.access_token,
+        mode: 'login',
+        factorId: factor.id
       });
-      const options = { shouldCreateUser: false };
-      const emailRedirectTo = adminMfaRedirectUrl(challengeId);
-      if (emailRedirectTo) options.emailRedirectTo = emailRedirectTo;
-      const { error: otpErr } = await authDb.auth.signInWithOtp({
-        email: data.user.email,
-        options
+      return res.json({ needsMfa: true, challengeId });
+    }
+    if (profile.role === 'admin') {
+      // Admin accounts must use an authenticator app. No admin route works until one is verified
+      // (requireAdmin checks the aal2 assurance level), so sign-in continues to the setup screen.
+      const challengeId = newPendingMfa({
+        userId: data.user.id,
+        accessToken: data.session.access_token,
+        mode: 'enrol'
       });
-      if (otpErr) {
-        adminMfaChallenges.delete(challengeId);
-        console.error('Admin verification email failed:', otpErr.message);
-        const { error: revokeErr } = await dataDb.auth.admin.signOut(data.session.access_token, 'local');
-        if (revokeErr) console.error('Pre-verification session cleanup failed:', revokeErr.message);
-        return res.status(503).json({ error: 'Could not send the admin sign-in email. Please try again later.' });
-      }
-      return res.json({ needsAdminMfa: true, challengeId });
+      return res.json({ needsMfaEnrolment: true, challengeId });
     }
     res.json(await sessionPayload(data.session, profile));
   } catch (err) {
@@ -407,100 +511,233 @@ app.post('/api/auth/signin', authLimiter, async (req, res) => {
   }
 });
 
-app.post('/api/auth/admin-mfa/verify', authLimiter, async (req, res) => {
+// Setup during sign-in (before any token reaches the browser): returns the QR code.
+app.post('/api/auth/mfa/enrol-start', authLimiter, async (req, res) => {
+  try {
+    const pending = readPendingMfa((req.body || {}).challengeId);
+    if (!pending || pending.mode !== 'enrol') {
+      return res.status(400).json({ error: 'That sign-in expired. Please sign in again.' });
+    }
+    pending.attempts = 0;
+    for (const f of await listTotpFactors(pending.userId)) {
+      if (f.status !== 'verified') await dataDb.auth.admin.mfa.deleteFactor({ userId: pending.userId, id: f.id });
+    }
+    const created = await gotrue('/factors', {
+      method: 'POST', token: pending.accessToken,
+      body: { factor_type: 'totp', friendly_name: 'MothMate' }
+    });
+    if (!created.ok || !created.data || !created.data.id) {
+      return res.status(400).json({ error: 'Could not start authenticator setup. Please try again.' });
+    }
+    pending.factorId = created.data.id;
+    const totp = created.data.totp || {};
+    res.json({ qr: qrDataUri(totp.qr_code), secret: totp.secret || '' });
+  } catch (err) {
+    console.error('MFA enrol-start failed:', err);
+    res.status(500).json({ error: 'Could not start authenticator setup.' });
+  }
+});
+
+app.post('/api/auth/mfa/enrol-finish', authLimiter, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const pending = readPendingMfa(body.challengeId);
+    if (!pending || pending.mode !== 'enrol' || !pending.factorId) {
+      return res.status(400).json({ error: 'That setup expired. Please sign in again.' });
+    }
+    if (typeof body.code !== 'string' || !/^\d{6}$/.test(body.code)) {
+      return res.status(400).json({ error: 'Enter the 6-digit code from your authenticator app.' });
+    }
+    const result = await checkTotpCode(pending.accessToken, pending.factorId, body.code);
+    if (result.error) return res.status(400).json({ error: result.error });
+    const profile = await getAccountProfile(pending.userId);
+    if (!profile) return res.status(403).json({ error: 'Account setup is incomplete.' });
+    if (profile.role !== 'admin') {
+      return res.status(403).json({ error: 'Only admin accounts set this up during sign-in.' });
+    }
+    pendingMfa.delete(body.challengeId);
+    res.json(await sessionPayload(sessionFromMfa(result.session), profile));
+  } catch (err) {
+    console.error('MFA enrol-finish failed:', err);
+    res.status(500).json({ error: 'Could not confirm the authenticator.' });
+  }
+});
+
+// Current MFA state for the signed-in user.
+app.get('/api/auth/mfa', requireAuth, async (req, res) => {
+  try {
+    const factors = await listTotpFactors(req.user.id);
+    res.json({
+      enrolled: factors.some(f => f.status === 'verified'),
+      aal: req.authAal || 'aal1',
+      factors: factors.filter(f => f.status === 'verified')
+        .map(f => ({ id: f.id, friendly_name: f.friendly_name || '', created_at: f.created_at }))
+    });
+  } catch (err) {
+    console.error('MFA status failed:', err);
+    res.status(500).json({ error: 'Could not read your sign-in settings.' });
+  }
+});
+
+// Setup step 1: create a factor and return the one-time QR code and secret.
+app.post('/api/auth/mfa/enrol', authLimiter, requireAuth, async (req, res) => {
+  try {
+    const existing = await verifiedTotpFactor(req.user.id);
+    if (existing) return res.status(409).json({ error: 'An authenticator app is already set up on this account.' });
+    // Clear abandoned setup attempts so the factor name stays unique.
+    for (const f of await listTotpFactors(req.user.id)) {
+      if (f.status !== 'verified') {
+        const { error } = await dataDb.auth.admin.mfa.deleteFactor({ userId: req.user.id, id: f.id });
+        if (error) console.error('Stale factor cleanup failed:', error.message);
+      }
+    }
+    const created = await gotrue('/factors', {
+      method: 'POST',
+      token: req.token,
+      body: { factor_type: 'totp', friendly_name: 'MothMate' }
+    });
+    if (!created.ok || !created.data || !created.data.id) {
+      return res.status(400).json({ error: 'Could not start authenticator setup. Please try again.' });
+    }
+    const totp = created.data.totp || {};
+    res.json({ factorId: created.data.id, qr: qrDataUri(totp.qr_code), secret: totp.secret || '' });
+  } catch (err) {
+    console.error('MFA enrol failed:', err);
+    res.status(500).json({ error: 'Could not start authenticator setup. Please try again.' });
+  }
+});
+
+// Setup step 2: confirm one code. The session becomes aal2 and is returned.
+app.post('/api/auth/mfa/enrol-verify', authLimiter, requireAuth, async (req, res) => {
+  try {
+    const { factorId, code } = req.body || {};
+    if (typeof factorId !== 'string' || !UUID_RE.test(factorId) ||
+        typeof code !== 'string' || !/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: 'Enter the 6-digit code from your authenticator app.' });
+    }
+    const factors = await listTotpFactors(req.user.id);
+    if (!factors.some(f => f.id === factorId)) return res.status(400).json({ error: 'That setup attempt has expired. Start again.' });
+    const result = await checkTotpCode(req.token, factorId, code);
+    if (result.error) return res.status(400).json({ error: result.error });
+    const profile = await getAccountProfile(req.user.id);
+    if (!profile) return res.status(403).json({ error: 'Account setup is incomplete.' });
+    res.json(await sessionPayload(sessionFromMfa(result.session), profile));
+  } catch (err) {
+    console.error('MFA enrol verify failed:', err);
+    res.status(500).json({ error: 'Could not confirm the authenticator. Please try again.' });
+  }
+});
+
+// Finish a sign-in that was paused for a code.
+app.post('/api/auth/mfa/verify', authLimiter, async (req, res) => {
   try {
     const { challengeId, code } = req.body || {};
-    if (typeof challengeId !== 'string' || !/^[0-9a-f-]{36}$/i.test(challengeId) ||
-        typeof code !== 'string' || !/^\d{4,10}$/.test(code)) {
-      return res.status(400).json({ error: 'Enter the verification code from your email.' });
+    if (typeof code !== 'string' || !/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: 'Enter the 6-digit code from your authenticator app.' });
     }
-    pruneAdminMfaChallenges();
-    const challenge = adminMfaChallenges.get(challengeId);
-    if (!challenge || challenge.attempts >= 5) {
-      adminMfaChallenges.delete(challengeId);
-      return res.status(400).json({ error: 'That verification code expired. Sign in again to request a new one.' });
+    const pending = readPendingMfa(challengeId);
+    if (!pending || pending.mode !== 'login') {
+      return res.status(400).json({ error: 'That sign-in expired. Please sign in again.' });
     }
-    challenge.attempts++;
-    const { data, error } = await authDb.auth.verifyOtp({
-      email: challenge.email,
-      token: code,
-      type: 'email'
-    });
-    if (error || !data || !data.user || !data.session || data.user.id !== challenge.userId) {
-      if (challenge.attempts >= 5) adminMfaChallenges.delete(challengeId);
-      return res.status(400).json({ error: 'The verification code is incorrect or expired.' });
-    }
-
-    const result = await completeAdminMfaChallenge(challengeId, challenge, data.session);
-    if (result.error) return res.status(result.status).json({ error: result.error });
-    res.json(result.payload);
+    pending.attempts++;
+    const result = await checkTotpCode(pending.accessToken, pending.factorId, code);
+    if (result.error) return res.status(400).json({ error: result.error });
+    const profile = await getAccountProfile(pending.userId);
+    if (!profile) return res.status(403).json({ error: 'Account setup is incomplete.' });
+    if (profile.suspended_at) return res.status(403).json({ error: 'This account is suspended.', code: 'ACCOUNT_SUSPENDED' });
+    pendingMfa.delete(challengeId);
+    res.json(await sessionPayload(sessionFromMfa(result.session), profile));
   } catch (err) {
-    console.error('Admin verification failed:', err);
+    console.error('MFA verify failed:', err);
     res.status(500).json({ error: 'Could not verify the code. Please try again.' });
   }
 });
 
-app.post('/api/auth/admin-mfa/verify-link', authLimiter, async (req, res) => {
+// A sensitive admin action needs a fresh code. Viewing and downloading do not.
+app.post('/api/auth/mfa/confirm', authLimiter, requireAuth, requireAdmin, async (req, res) => {
   try {
-    const { challengeId, accessToken } = req.body || {};
-    if (typeof challengeId !== 'string' || !/^[0-9a-f-]{36}$/i.test(challengeId) ||
-        typeof accessToken !== 'string' || accessToken.length < 20 || accessToken.length > 8192) {
-      return res.status(400).json({ error: 'That admin sign-in link is invalid. Sign in again to request a new one.' });
+    const { code } = req.body || {};
+    if (typeof code !== 'string' || !/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: 'Enter the 6-digit code from your authenticator app.' });
     }
-    pruneAdminMfaChallenges();
-    const challenge = adminMfaChallenges.get(challengeId);
-    if (!challenge || challenge.attempts >= 5) {
-      adminMfaChallenges.delete(challengeId);
-      return res.status(400).json({ error: 'That admin sign-in request expired. Sign in again to request a new link.' });
-    }
-    challenge.attempts++;
-
-    const linkAuthDb = createClient(supabaseUrl, anonKey, clientOpts);
-    const { data, error } = await linkAuthDb.auth.getUser(accessToken);
-    if (error || !data || !data.user || data.user.id !== challenge.userId) {
-      if (challenge.attempts >= 5) adminMfaChallenges.delete(challengeId);
-      return res.status(400).json({ error: 'That admin sign-in link is invalid, expired, or belongs to another account.' });
-    }
-
-    // The verified link proves email access; keep the pending password session as the user's final session.
-    const result = await completeAdminMfaChallenge(challengeId, challenge, challenge.passwordSession, false);
-    if (result.error) return res.status(result.status).json({ error: result.error });
-    res.json(result.payload);
+    const factor = await verifiedTotpFactor(req.user.id);
+    if (!factor) return res.status(403).json({ error: 'Set up an authenticator app first.', code: 'ADMIN_MFA_REQUIRED' });
+    const result = await checkTotpCode(req.token, factor.id, code);
+    if (result.error) return res.status(400).json({ error: result.error });
+    const sessionId = claimSessionId(result.session.access_token) || req.sessionId;
+    const until = await markAdminReconfirmation(sessionId, req.user.id);
+    const payload = await sessionPayload(sessionFromMfa(result.session), req.profile);
+    res.json({ ...payload, reconfirmed_until: until });
   } catch (err) {
-    console.error('Admin sign-in link verification failed:', err);
-    res.status(500).json({ error: 'Could not verify the admin sign-in link. Please try again.' });
+    console.error('MFA reconfirm failed:', err);
+    res.status(500).json({ error: 'Could not confirm this action. Please try again.' });
   }
 });
 
-app.post('/api/auth/admin-mfa/resend', authLimiter, async (req, res) => {
+// Turn the authenticator off. Admin accounts must keep one.
+app.post('/api/auth/mfa/disable', authLimiter, requireAuth, async (req, res) => {
   try {
-    const { challengeId } = req.body || {};
-    if (typeof challengeId !== 'string' || !/^[0-9a-f-]{36}$/i.test(challengeId)) {
-      return res.status(400).json({ error: 'Sign in again to request a new email.' });
+    if (req.profile.role === 'admin') {
+      return res.status(400).json({ error: 'Admin accounts must keep an authenticator app.' });
     }
-    pruneAdminMfaChallenges();
-    const challenge = adminMfaChallenges.get(challengeId);
-    if (!challenge) return res.status(400).json({ error: 'That verification request expired. Sign in again.' });
-    if (!adminMfaEmailLimiter(challenge.email.toLowerCase())) {
-      return res.status(429).json({ error: 'Too many admin sign-in emails requested. Please try again later.' });
+    const { code } = req.body || {};
+    if (typeof code !== 'string' || !/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: 'Enter the 6-digit code from your authenticator app.' });
     }
-    const options = { shouldCreateUser: false };
-    const emailRedirectTo = adminMfaRedirectUrl(challengeId);
-    if (emailRedirectTo) options.emailRedirectTo = emailRedirectTo;
-    const { error } = await authDb.auth.signInWithOtp({
-      email: challenge.email,
-      options
-    });
-    if (error) {
-      console.error('Admin verification resend failed:', error.message);
-      return res.status(503).json({ error: 'Could not send another admin sign-in email. Please try again later.' });
+    const factor = await verifiedTotpFactor(req.user.id);
+    if (!factor) return res.status(400).json({ error: 'No authenticator app is set up on this account.' });
+    const result = await checkTotpCode(req.token, factor.id, code);
+    if (result.error) return res.status(400).json({ error: result.error });
+    for (const f of await listTotpFactors(req.user.id)) {
+      const { error } = await dataDb.auth.admin.mfa.deleteFactor({ userId: req.user.id, id: f.id });
+      if (error) throw error;
     }
-    challenge.attempts = 0;
-    challenge.expiresAt = Date.now() + ADMIN_MFA_CHALLENGE_TTL_MS;
     res.json({ success: true });
   } catch (err) {
-    console.error('Admin verification resend failed:', err);
-    res.status(500).json({ error: 'Could not send another code. Please try again later.' });
+    console.error('MFA disable failed:', err);
+    res.status(500).json({ error: 'Could not turn off the authenticator. Please try again.' });
+  }
+});
+
+// Own active sessions (browser/device list).
+app.get('/api/auth/sessions', requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await dataDb.rpc('list_user_sessions', { p_user_id: req.user.id });
+    if (error) throw error;
+    res.json({
+      sessions: (data || []).map(s => ({
+        id: s.session_id,
+        created_at: s.created_at,
+        refreshed_at: s.refreshed_at,
+        not_after: s.not_after,
+        user_agent: s.user_agent || '',
+        aal: s.aal,
+        current: s.session_id === req.sessionId
+      }))
+    });
+  } catch (err) {
+    console.error('Session list failed:', err);
+    res.status(500).json({ error: 'Could not load your active sessions.' });
+  }
+});
+
+// Revoke one session, or every other session when no id is given.
+app.post('/api/auth/sessions/revoke', authLimiter, requireAuth, async (req, res) => {
+  try {
+    const { session_id } = req.body || {};
+    if (session_id !== undefined && (typeof session_id !== 'string' || !UUID_RE.test(session_id))) {
+      return res.status(400).json({ error: 'Invalid session.' });
+    }
+    const { data, error } = await dataDb.rpc('revoke_own_sessions', {
+      p_user_id: req.user.id,
+      p_keep_session_id: session_id ? null : req.sessionId,
+      p_session_id: session_id || null
+    });
+    if (error) throw error;
+    res.json({ success: true, revoked: data || 0 });
+  } catch (err) {
+    console.error('Session revoke failed:', err);
+    res.status(500).json({ error: 'Could not revoke that session.' });
   }
 });
 
@@ -538,12 +775,21 @@ async function authenticate(req, res, next, allowPendingDeletion) {
     req.user = data.user;
     req.token = token;
     req.profile = profile;
+    let claims;
     try {
-      const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
-      req.sessionId = typeof claims.session_id === 'string' ? claims.session_id : null;
+      claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
     } catch (claimErr) {
       console.error('Auth token claims could not be read:', claimErr.message);
       return res.status(401).json({ error: 'Please sign in again.' });
+    }
+    req.sessionId = typeof claims.session_id === 'string' ? claims.session_id : null;
+    req.authAal = claims.aal === 'aal2' ? 'aal2' : 'aal1';
+    if (req.sessionId) {
+      // Revoked sessions stop working on the next request, not when the token expires.
+      const { data: revoked, error: revokeErr } = await dataDb.from('revoked_sessions')
+        .select('session_id').eq('session_id', req.sessionId).maybeSingle();
+      if (revokeErr) throw revokeErr;
+      if (revoked) return res.status(401).json({ error: 'This session was signed out. Please sign in again.', code: 'SESSION_REVOKED' });
     }
     next();
   } catch (err) {
@@ -560,8 +806,9 @@ app.get('/api/auth/me', requireAuthAllowPending, async (req, res) => {
 app.post('/api/auth/signout', requireAuthAllowPending, async (req, res) => {
   const { error } = await dataDb.auth.admin.signOut(req.token);
   if (error) console.error('Signout failed:', error.message);
-  try { await clearAdminMfaSession(req.user.id, req.sessionId); }
-  catch (err) { console.error('Admin session cleanup failed:', err.message); }
+  try {
+    if (req.sessionId) await dataDb.rpc('revoke_own_sessions', { p_user_id: req.user.id, p_session_id: req.sessionId });
+  } catch (err) { console.error('Signout session cleanup failed:', err.message); }
   res.json({ success: true });
 });
 
@@ -611,8 +858,8 @@ app.post('/api/auth/reset', authLimiter, async (req, res) => {
     if (upErr) { console.error('Password reset error:', upErr.message); return res.status(400).json({ error: 'Could not set the new password. Please try again.' }); }
     const { error: signoutErr } = await dataDb.auth.admin.signOut(access_token, 'global');
     if (signoutErr) console.error('Password reset session cleanup failed:', signoutErr.message);
-    try { await clearAdminMfaSession(data.user.id); }
-    catch (cleanupErr) { console.error('Password reset admin-session cleanup failed:', cleanupErr.message); }
+    try { await dataDb.rpc('revoke_own_sessions', { p_user_id: data.user.id }); }
+    catch (cleanupErr) { console.error('Password reset session cleanup failed:', cleanupErr.message); }
     res.json({ success: true });
   } catch (err) {
     console.error('Reset error:', err);
@@ -635,8 +882,8 @@ app.post('/api/auth/delete-account', authLimiter, requireAuth, async (req, res) 
     dropLoadCache(id);
     const { error: signoutErr } = await dataDb.auth.admin.signOut(req.token, 'global');
     if (signoutErr) console.error('Account deletion signout failed:', signoutErr.message);
-    try { await clearAdminMfaSession(id); }
-    catch (cleanupErr) { console.error('Account deletion admin-session cleanup failed:', cleanupErr.message); }
+    try { await dataDb.rpc('revoke_own_sessions', { p_user_id: id }); }
+    catch (cleanupErr) { console.error('Account deletion session cleanup failed:', cleanupErr.message); }
     res.json({
       success: true,
       deletion_requested_at: requestedAt,
@@ -674,8 +921,8 @@ app.post('/api/auth/change-password', authLimiter, requireAuth, async (req, res)
     if (upErr) { console.error('Change-password error:', upErr.message); return res.status(400).json({ error: 'Could not change the password. Please try again.' }); }
     const { error: signoutErr } = await dataDb.auth.admin.signOut(check.session.access_token, 'global');
     if (signoutErr) console.error('Change-password session cleanup failed:', signoutErr.message);
-    try { await clearAdminMfaSession(req.user.id); }
-    catch (cleanupErr) { console.error('Change-password admin-session cleanup failed:', cleanupErr.message); }
+    try { await dataDb.rpc('revoke_own_sessions', { p_user_id: req.user.id }); }
+    catch (cleanupErr) { console.error('Change-password session cleanup failed:', cleanupErr.message); }
     res.json({ success: true });
   } catch (err) {
     console.error('Change-password error:', err);
@@ -687,47 +934,200 @@ app.post('/api/auth/change-password', authLimiter, requireAuth, async (req, res)
 app.post('/api/auth/signout-everywhere', authLimiter, requireAuthAllowPending, async (req, res) => {
   const { error } = await dataDb.auth.admin.signOut(req.token, 'global');
   if (error) console.error('Signout-everywhere failed:', error.message);
-  try { await clearAdminMfaSession(req.user.id); }
-  catch (err) { console.error('Admin session cleanup failed:', err.message); }
+  try { await dataDb.rpc('revoke_own_sessions', { p_user_id: req.user.id }); }
+  catch (err) { console.error('Signout-everywhere session cleanup failed:', err.message); }
   res.json({ success: true });
 });
-
-async function clearAdminMfaSession(userId, sessionId) {
-  if (sessionId === null) return;
-  let query = dataDb.from('admin_mfa_sessions').delete().eq('user_id', userId);
-  if (sessionId) query = query.eq('session_id', sessionId);
-  const { error } = await query;
-  if (error) throw error;
-}
 
 async function requireAdmin(req, res, next) {
   if (!req.profile || req.profile.role !== 'admin') {
     return res.status(403).json({ error: 'Admin access required.' });
   }
+  // The assurance level comes from the Supabase-signed token: aal2 means a TOTP check
+  // happened for this session. It cannot be set by the browser.
+  if (req.authAal !== 'aal2') {
+    return res.status(403).json({ error: 'Set up and use an authenticator app to open the admin panel.', code: 'ADMIN_MFA_REQUIRED' });
+  }
+  req.adminSessionId = req.sessionId;
+  next();
+}
+
+// Sensitive actions (promote, demote, suspend, delete, password reset, session revoke)
+// need a code entered in the last few minutes. Viewing and downloading do not.
+async function requireRecentMfa(req, res, next) {
   try {
-    const { data, error } = await dataDb.auth.getClaims(req.token);
-    const sessionId = data && data.claims && data.claims.session_id;
-    if (error || typeof sessionId !== 'string') {
-      return res.status(401).json({ error: 'Please sign in again.' });
-    }
-    const { data: proof, error: proofErr } = await dataDb.from('admin_mfa_sessions')
-      .select('session_id')
-      .eq('session_id', sessionId)
+    if (!req.sessionId) return res.status(401).json({ error: 'Please sign in again.' });
+    const { data, error } = await dataDb.from('admin_action_confirmations')
+      .select('expires_at')
+      .eq('session_id', req.sessionId)
       .eq('user_id', req.user.id)
       .gt('expires_at', new Date().toISOString())
       .maybeSingle();
-    if (proofErr) throw proofErr;
-    if (!proof) return res.status(403).json({ error: 'Complete admin email verification by signing in again.', code: 'ADMIN_MFA_REQUIRED' });
-    req.adminSessionId = sessionId;
+    if (error) throw error;
+    if (!data) {
+      return res.status(403).json({
+        error: 'Confirm this action with your authenticator app.',
+        code: 'ADMIN_MFA_RECONFIRM_REQUIRED'
+      });
+    }
     next();
   } catch (err) {
-    console.error('Admin authorization failed:', err);
-    res.status(500).json({ error: 'Could not verify admin access.' });
+    console.error('Admin re-confirmation check failed:', err);
+    res.status(500).json({ error: 'Could not check your confirmation.' });
   }
 }
 
-app.get('/api/admin/me', requireAuth, requireAdmin, (req, res) => {
-  res.json({ user_id: req.user.id, role: 'admin', mfa_verified: true });
+app.get('/api/admin/me', requireAuth, requireAdmin, async (req, res) => {
+  let reconfirmedUntil = null;
+  try {
+    const { data } = await dataDb.from('admin_action_confirmations')
+      .select('expires_at').eq('session_id', req.sessionId)
+      .gt('expires_at', new Date().toISOString()).maybeSingle();
+    reconfirmedUntil = data ? data.expires_at : null;
+  } catch (err) { console.error('Admin status failed:', err.message); }
+  res.json({ user_id: req.user.id, role: 'admin', mfa_verified: true, reconfirmed_until: reconfirmedUntil });
+});
+
+// Sites belonging to one account, for read-only admin views and downloads.
+async function adminSites(targetUserId) {
+  const { data, error } = await dataDb.from('sites')
+    .select('id,name,grid_reference,vice_county,latitude,longitude')
+    .eq('user_id', targetUserId)
+    .order('name', { ascending: true });
+  if (error) throw error;
+  return data || [];
+}
+function withSite(record, sitesById) {
+  const site = record.site_id ? sitesById.get(record.site_id) : null;
+  return {
+    ...record,
+    site_name: site ? site.name : '',
+    site_grid_reference: site ? (site.grid_reference || '') : '',
+    site_vice_county: site ? (site.vice_county || '') : '',
+    site_latitude: site ? site.latitude : null,
+    site_longitude: site ? site.longitude : null
+  };
+}
+function requireAdminTarget(req, res) {
+  const targetUserId = req.params.userId;
+  if (!UUID_RE.test(targetUserId)) {
+    res.status(400).json({ error: 'Invalid account ID.' });
+    return null;
+  }
+  if (targetUserId === req.user.id) {
+    res.status(400).json({ error: 'You cannot do that to your own account here.' });
+    return null;
+  }
+  return targetUserId;
+}
+
+// Promote or demote. The database refuses to remove the last admin.
+app.patch('/api/admin/users/:userId/role', adminLimiter, requireAuth, requireAdmin, requireRecentMfa, async (req, res) => {
+  try {
+    const targetUserId = requireAdminTarget(req, res);
+    if (!targetUserId) return;
+    const { role } = req.body || {};
+    if (role !== 'admin' && role !== 'user') return res.status(400).json({ error: 'Choose admin or user.' });
+    const { data, error } = await dataDb.rpc('admin_set_user_role', {
+      p_actor_id: req.user.id,
+      p_target_user_id: targetUserId,
+      p_role: role
+    });
+    if (error) {
+      const known = /last admin|unchanged|not found|Invalid role change/i.test(error.message || '');
+      return res.status(known ? 409 : 500).json({ error: known ? error.message : 'Could not change that account role.' });
+    }
+    res.json({ success: true, role: data });
+  } catch (err) {
+    console.error('Admin role change failed:', err);
+    res.status(500).json({ error: 'Could not change that account role.' });
+  }
+});
+
+// Send a password reset email. Admins never see or set the password.
+app.post('/api/admin/users/:userId/password-reset', adminLimiter, requireAuth, requireAdmin, requireRecentMfa, async (req, res) => {
+  try {
+    const targetUserId = requireAdminTarget(req, res);
+    if (!targetUserId) return;
+    if (!resetMailLimiter('admin')) {
+      return res.status(429).json({ error: 'Too many reset emails sent. Please try again later.' });
+    }
+    const { data: found, error: findErr } = await dataDb.auth.admin.getUserById(targetUserId);
+    if (findErr) throw findErr;
+    const email = found && found.user && found.user.email;
+    let sent = false;
+    if (email) {
+      const options = SITE_URL ? { redirectTo: SITE_URL } : {};
+      const { error } = await authDb.auth.resetPasswordForEmail(email, options);
+      if (error) console.error('Admin password reset email failed:', error.message);
+      else sent = true;
+    }
+    await writeAdminAudit(req.user.id, targetUserId, sent ? 'password_reset_sent' : 'password_reset_failed');
+    res.json({ success: true, sent });
+  } catch (err) {
+    console.error('Admin password reset failed:', err);
+    res.status(500).json({ error: 'Could not send a reset email for that account.' });
+  }
+});
+
+// Active sessions of one account, so an admin can end a specific one.
+app.get('/api/admin/users/:userId/sessions', adminLimiter, requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const targetUserId = req.params.userId;
+    if (!UUID_RE.test(targetUserId)) return res.status(400).json({ error: 'Invalid account ID.' });
+    const { data, error } = await dataDb.rpc('list_user_sessions', { p_user_id: targetUserId });
+    if (error) throw error;
+    await writeAdminAudit(req.user.id, targetUserId, 'sessions_viewed');
+    res.json({
+      sessions: (data || []).map(s => ({
+        id: s.session_id, created_at: s.created_at, refreshed_at: s.refreshed_at,
+        not_after: s.not_after, user_agent: s.user_agent || '', aal: s.aal
+      }))
+    });
+  } catch (err) {
+    console.error('Admin session list failed:', err);
+    res.status(500).json({ error: "Could not load that account's sessions." });
+  }
+});
+
+app.post('/api/admin/users/:userId/sessions/revoke', adminLimiter, requireAuth, requireAdmin, requireRecentMfa, async (req, res) => {
+  try {
+    const targetUserId = req.params.userId;
+    if (!UUID_RE.test(targetUserId)) return res.status(400).json({ error: 'Invalid account ID.' });
+    if (targetUserId === req.user.id) return res.status(400).json({ error: 'Use Sign out for your own session.' });
+    const { session_id } = req.body || {};
+    if (session_id !== undefined && (typeof session_id !== 'string' || !UUID_RE.test(session_id))) {
+      return res.status(400).json({ error: 'Invalid session.' });
+    }
+    const { data, error } = await dataDb.rpc('admin_revoke_user_sessions', {
+      p_actor_id: req.user.id,
+      p_target_user_id: targetUserId,
+      p_session_id: session_id || null
+    });
+    if (error) throw error;
+    res.json({ success: true, revoked: data || 0 });
+  } catch (err) {
+    console.error('Admin session revoke failed:', err);
+    res.status(500).json({ error: "Could not revoke that account's sessions." });
+  }
+});
+
+// Everything an ordinary user owns, for their own download.
+app.get('/api/account/export', requireAuth, async (req, res) => {
+  try {
+    const [records, sites] = await Promise.all([fetchAllRecords(req.user.id), adminSites(req.user.id)]);
+    const sitesById = new Map(sites.map(s => [s.id, s]));
+    res.json({
+      exported_at: new Date().toISOString(),
+      account: publicUser(req.user, req.profile),
+      sites,
+      count: records.length,
+      records: records.map(r => withSite(r, sitesById))
+    });
+  } catch (err) {
+    console.error('Account export failed:', err);
+    res.status(500).json({ error: 'Could not export your data.' });
+  }
 });
 
 // ---- records: every query is limited to the signed-in user -----------------------
@@ -1049,11 +1449,12 @@ async function fetchAllRecords(uid) {
   pages.forEach(p => { for (const r of p) all.push(r); });
   return all;
 }
-async function writeAdminAudit(actorId, targetUserId, action) {
+async function writeAdminAudit(actorId, targetUserId, action, detail) {
   const { error } = await dataDb.from('admin_audit').insert({
     actor_id: actorId,
     target_user_id: targetUserId,
-    action
+    action,
+    ...(detail ? { detail: String(detail).slice(0, 200) } : {})
   });
   if (error) throw error;
 }
@@ -1078,7 +1479,7 @@ app.get('/api/admin/users', adminLimiter, requireAuth, requireAdmin, async (req,
   }
 });
 
-app.patch('/api/admin/users/:userId/suspension', adminLimiter, requireAuth, requireAdmin, async (req, res) => {
+app.patch('/api/admin/users/:userId/suspension', adminLimiter, requireAuth, requireAdmin, requireRecentMfa, async (req, res) => {
   try {
     const targetUserId = req.params.userId;
     const { suspended, reason } = req.body || {};
@@ -1108,18 +1509,18 @@ app.patch('/api/admin/users/:userId/suspension', adminLimiter, requireAuth, requ
   }
 });
 
-app.post('/api/admin/users/:userId/delete', adminLimiter, requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/admin/users/:userId/delete', adminLimiter, requireAuth, requireAdmin, requireRecentMfa, async (req, res) => {
   try {
     const targetUserId = req.params.userId;
     if (!UUID_RE.test(targetUserId)) return res.status(400).json({ error: 'Invalid account ID.' });
     if (targetUserId === req.user.id) return res.status(400).json({ error: 'You cannot schedule your own account for deletion here.' });
-    const { data, error } = await dataDb.rpc('admin_schedule_account_deletion', {
+    const { data, error } = await dataDb.rpc('admin_delete_account', {
       p_actor_id: req.user.id,
       p_target_user_id: targetUserId
     });
     if (error) {
-      if (error.code === 'P0001') return res.status(409).json({ error: 'That account cannot be scheduled for deletion.' });
-      throw error;
+      const known = /last admin|cannot be deleted|not found|Invalid account action/i.test(error.message || '');
+      return res.status(known ? 409 : 500).json({ error: known ? error.message : 'Could not schedule that account for deletion.' });
     }
     dropLoadCache(targetUserId);
     res.json({
@@ -1149,14 +1550,16 @@ app.get('/api/admin/users/:userId/records', adminLimiter, requireAuth, requireAd
     if (profileError) throw profileError;
     if (!profile) return res.status(404).json({ error: 'Account not found.' });
     const { data, error, count } = await dataDb.from('records')
-      .select(ADMIN_RECORD_COLUMNS, { count: 'exact' })
+      .select(ADMIN_RECORD_COLUMNS + ',site_id', { count: 'exact' })
       .eq('user_id', targetUserId)
       .is('deleted_at', null)
       .order('id', { ascending: true })
       .range(offset, offset + limit - 1);
     if (error) throw error;
-    await writeAdminAudit(req.user.id, targetUserId, 'account_records_viewed');
-    res.json({ records: data || [], count: count || 0, offset, limit });
+    const sites = await adminSites(targetUserId);
+    const sitesById = new Map(sites.map(site => [site.id, site]));
+    await writeAdminAudit(req.user.id, targetUserId, 'account_records_viewed', 'offset=' + offset + '; limit=' + limit);
+    res.json({ records: (data || []).map(record => withSite(record, sitesById)), count: count || 0, offset, limit });
   } catch (err) {
     console.error('Admin record view failed:', err);
     res.status(500).json({ error: "Could not load that account's records." });
@@ -1173,13 +1576,17 @@ app.get('/api/admin/users/:userId/export', adminLimiter, requireAuth, requireAdm
       .maybeSingle();
     if (profileError) throw profileError;
     if (!profile) return res.status(404).json({ error: 'Account not found.' });
-    const records = await fetchAllRecords(targetUserId);
-    await writeAdminAudit(req.user.id, targetUserId, 'account_records_exported');
+    const [records, sites] = await Promise.all([fetchAllRecords(targetUserId), adminSites(targetUserId)]);
+    const sitesById = new Map(sites.map(site => [site.id, site]));
+    await writeAdminAudit(req.user.id, targetUserId, 'account_records_exported',
+      'records=' + records.length + '; sites=' + sites.length);
     res.json({
+      exported_at: new Date().toISOString(),
+      sites,
       count: records.length,
-      records: records.map(record => Object.fromEntries(
-        ADMIN_RECORD_COLUMNS.split(',').map(field => [field, record[field]])
-      ))
+      records: records.map(record => withSite(Object.fromEntries(
+        [...ADMIN_RECORD_COLUMNS.split(','), 'site_id'].map(field => [field, record[field]])
+      ), sitesById))
     });
   } catch (err) {
     console.error('Admin record export failed:', err);

@@ -6,7 +6,17 @@ const zlib = require('zlib');
 const path = require('path');
 const { createClient } = require('@supabase/supabase-js');
 
-const TABLES = ['profiles', 'records', 'sites', 'record_audit', 'admin_audit', 'admin_mfa_sessions'];
+// [table, stable sort column] — page through each table in a fixed order.
+// admin_mfa_sessions has no "id" column, and later phases remove the table, so the
+// exporter tolerates a missing table instead of failing a whole backup.
+const TABLES = [
+  ['profiles', 'id'],
+  ['records', 'id'],
+  ['sites', 'id'],
+  ['record_audit', 'id'],
+  ['admin_audit', 'id'],
+  ['admin_mfa_sessions', 'session_id']
+];
 const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY,
   { auth: { persistSession: false, autoRefreshToken: false } });
 
@@ -29,12 +39,18 @@ function val(v) {
   line(`-- Schema: apply supabase/migrations/* then supabase-setup.sql first.`);
   line(`-- WARNING: contains all records and account data. Keep private.`);
   // gzip output: restore with  gunzip -c file.sql.gz | psql <db>
+  line('BEGIN;');
   let total = 0;
-  for (const t of TABLES) {
+  for (const [t, orderBy] of TABLES) {
     let rows = [], from = 0;
     for (;;) {
-      const { data, error } = await db.from(t).select('*').order('id').range(from, from + 999);
-      if (error) { console.error(`export ${t} failed:`, error.message); process.exit(1); }
+      const { data, error } = await db.from(t).select('*').order(orderBy).range(from, from + 999);
+      if (error) {
+        const missing = error.code === '42P01' || /does not exist|schema cache/i.test(error.message);
+        if (missing) { console.log(`${t}: table not present, skipped`); break; }
+        console.error(`export ${t} failed:`, error.message);
+        process.exit(1);
+      }
       rows = rows.concat(data || []);
       if (!data || data.length < 1000) break;
       from += 1000;

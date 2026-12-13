@@ -244,3 +244,21 @@ html[data-theme="dark"] .field textarea.locked { border-color: #adca72; }
 html[data-theme="dark"] :where(input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]):not([type=color]), textarea, select) { background-color: #1c2920; color: #d4f4e1; border-color: #2e523f; }
 html[data-theme="dark"] :where(input, textarea)::placeholder { color: #8fbca4; }
 
+
+/* ---- sign-in security, sessions and read-only admin viewing (Phase 6) ---- */
+.mfa-qr { margin: 10px 0; min-height: 0; }
+.mfa-qr img { display: block; width: 180px; height: 180px; border-radius: 8px; background: #fff; padding: 6px; }
+.admin-viewing {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+  margin: 0 0 14px; padding: 10px 14px; border-radius: 10px;
+  border: 1px solid #b4531f; background: rgba(180, 83, 31, 0.12);
+}
+.admin-viewing span { font-size: 0.95rem; }
+.session-list { display: grid; gap: 10px; margin: 10px 0; }
+.session-row {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+  padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(128, 128, 128, 0.35);
+}
+.session-row p { margin: 2px 0; }
+.session-row .session-current { font-weight: 600; }
+.session-agent { font-size: 0.9rem; opacity: 0.85; word-break: break-word; }
