@@ -189,6 +189,8 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     page.on('pageerror', e => errs.push(String(e))); page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errs.push(m.text()); });
     await page.goto(base + '/'); await page.waitForSelector('#authGate');
     check(await page.isVisible('#authGate'), 'signed out: sign-in page shows');
+    check(await page.locator('script[src="/app.js?v=16"]').count() === 1,
+      'app shell: versioned script URL bypasses a stale service-worker cache');
     await page.keyboard.press('Tab');
     const focusStyle = await page.evaluate(() => { const s = getComputedStyle(document.activeElement); return [s.outlineStyle, s.outlineWidth, s.outlineOffset, s.outlineColor]; });
     check(focusStyle[0] === 'solid' && focusStyle[1] === '3px' && focusStyle[2] === '2px' && focusStyle[3] === 'rgb(12, 85, 45)', 'focus: keyboard ring uses the shared light-theme style');
@@ -914,7 +916,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   // service worker + offline reload
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForTimeout(800); await page.reload(); await page.waitForSelector('#btnAll');
-  const cached = await page.evaluate(async () => { const c = await caches.open('mothmate-shell-v15'); return (await c.keys()).map(r => new URL(r.url).pathname); });
+  const cached = await page.evaluate(async () => { const c = await caches.open('mothmate-shell-v16'); return (await c.keys()).map(r => new URL(r.url).pathname); });
   check(cached.includes('/') && cached.includes('/app.js') && cached.includes('/theme.js') && cached.includes('/dark.css'), 'service worker: page and script stored ' + JSON.stringify(cached));
   check(!cached.some(p => p.startsWith('/api/')), 'service worker: no /api/ answer is stored');
   await ctx.setOffline(true); await page.reload({ waitUntil: 'domcontentloaded' });
