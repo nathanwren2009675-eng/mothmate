@@ -1,1 +1,0 @@
-When the user's entire message is exactly "goodnight" (case-insensitive), follow the workflow in `.github/prompts/goodnight.prompt.md`. Do not trigger it when the word appears in a longer message or another context.
