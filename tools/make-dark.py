@@ -15,6 +15,81 @@ BG = {'background', 'background-color', 'background-image'}
 KEEP_ACCENT = {'#dff55a', '#bfe05a'}          # the lime highlight stays lime (its dark text must stay dark)
 LIME_RING = 'rgba(223,245,90,0.55)'
 
+LIGHT_TO_TOKEN = {
+    '#d4f8e4': 'var(--green-wash)',
+    '#b8f0d0': 'var(--green-line)',
+    '#70d4a0': 'var(--green-line)',
+    '#1b6b42': 'var(--green-soft)',
+    '#0a4022': 'var(--green-mid)',
+    '#309060': 'var(--green-light)',
+    '#0c6633': 'var(--green-light)',
+    '#557061': 'var(--green-soft)',
+    '#7fd9a5': 'var(--green-bright)',
+    '#bdeccf': 'var(--green-line)',
+    '#e6f9ee': 'var(--green-wash)',
+    '#eafbf1': 'var(--green-wash)',
+    '#c8f2d8': 'var(--green-wash)',
+    '#d8f3e4': 'var(--green-wash)',
+    '#cdeedb': 'var(--green-wash)',
+    '#eef3e2': 'var(--green-wash)',
+    '#e8eee8': 'var(--green-wash)',
+    '#f0fcd0': 'var(--accent-wash)',
+    '#f4fbd3': 'var(--accent-wash)',
+    '#b3261e': 'var(--danger)',
+    '#b00020': 'var(--danger)',
+    '#8f1d17': 'var(--danger-strong)',
+    '#7a1d1d': 'var(--danger-strong)',
+    '#c75a5a': 'var(--danger)',
+    '#e0a29d': 'var(--danger-line)',
+    '#fff4d6': 'var(--warn-bg)',
+    '#fcf2d8': 'var(--warn-bg)',
+    '#e0b84a': 'var(--warn-line)',
+    '#806010': 'var(--warn)',
+    '#5c4300': 'var(--warn)',
+    '#3d2f00': 'var(--warn)',
+    '#d8edfc': 'var(--info-bg)',
+    '#206090': 'var(--info)',
+    '#819187': 'var(--green-soft)',
+    '#5b6b63': 'var(--green-soft)',
+    '#031f0e': 'var(--green-dark)',
+    '#a8e4c3': 'var(--dark-ink-3)',
+    '#2c6b48': 'var(--dark-line)',
+    '#0d3a24': 'var(--dark-bg-2)',
+    '#adca72': 'var(--dark-lock)',
+    '#9cf2bc': 'var(--bg-main)',
+    'rgba(255,255,255,0.7)': 'var(--sheet)',
+    'rgba(255,255,255,0.75)': 'var(--sheet)',
+    'rgba(255,255,255,0.8)': 'var(--sheet)',
+    'rgba(255,255,255,0.85)': 'var(--sheet)',
+    'rgba(255,255,255,0.65)': 'var(--sheet)',
+    'rgba(255,255,255,0.78)': 'var(--sheet)',
+}
+
+DARK_TO_TOKEN = {
+    '#122117': 'var(--bg-main)',
+    '#d4f4e1': 'var(--dark-ink)',
+    '#caf2dc': 'var(--dark-ink-2)',
+    '#a8e4c3': 'var(--dark-ink-3)',
+    '#1c2920': 'var(--dark-field)',
+    '#15271d': 'var(--dark-bg-2)',
+    '#2e523f': 'var(--dark-line)',
+    '#254231': 'var(--dark-line-2)',
+    '#284631': 'var(--dark-line-3)',
+    '#203126': 'var(--dark-line-2)',
+    '#6ecf93': 'var(--dark-accent-line)',
+    '#6ecf99': 'var(--dark-focus)',
+    '#6ecf9a': 'var(--dark-focus)',
+    '#adca72': 'var(--dark-lock)',
+    '#14803f': 'var(--dark-btn)',
+    '#116d35': 'var(--dark-btn)',
+    '#1fae5c': 'var(--green-bright)',
+    '#e3938f': 'var(--danger)',
+    '#492b29': 'var(--danger-line)',
+    'rgba(20,40,28,0.78)': 'var(--sheet)',
+    'rgba(20,40,28,0.8)': 'var(--sheet)',
+    'rgba(46,82,63,0.55)': 'var(--sheet-line)',
+}
+
 EXTRA = """
 /* Buttons and chips that are dark green in the light theme become a clearer mid green on the dark page. */
 html[data-theme="dark"] .btn-primary, html[data-theme="dark"] .import-btn { background: #14803f; border-color: #14803f; color: #fff; }
@@ -23,6 +98,9 @@ html[data-theme="dark"] .lock-btn.on { background: #14803f; border-color: #6ecf9
 html[data-theme="dark"] .auth-tabs button.active { background: #14803f; color: #fff; }
 html[data-theme="dark"] .mc-col.now .mc-bar { background: #1fae5c; }
 html[data-theme="dark"] .toast-success { background: #14803f; }
+html[data-theme="dark"] .seg[aria-pressed="true"],
+html[data-theme="dark"] .map-mode button.active { color: #fff; }
+html[data-theme="dark"] .toast button { background: rgba(0,0,0,0.3); }
 html[data-theme="dark"] select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23d4f4e1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.5l5 5 5-5'/%3E%3C/svg%3E"); }
 html[data-theme="dark"] :focus-visible { outline-color: #6ecf93; }
 html[data-theme="dark"] #pageAdd .field input,
@@ -187,7 +265,13 @@ def build(path):
         rule = f'{sels} {{ ' + '; '.join(new) + '; }'
         out.append(f'{media} {{\n{rule}\n}}' if media else rule)
     out.append(EXTRA)
-    return '\n'.join(out) + '\n'
+    text = '\n'.join(out) + '\n'
+    # Map any literal that merely repeats a theme token onto that token, so a custom palette
+    # reaches every rule instead of leaving the original colours behind.
+    for table in (LIGHT_TO_TOKEN, DARK_TO_TOKEN):
+        for literal, token in table.items():
+            text = re.sub(re.escape(literal) + r'\b', token, text, flags=re.I)
+    return text
 
 if __name__ == '__main__':
     open(sys.argv[2], 'w').write(build(sys.argv[1]))

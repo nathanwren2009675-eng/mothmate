@@ -5530,10 +5530,80 @@ if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
 }
 
-// Colour theme (Settings > Display and privacy). theme.js does the work; this only connects the box.
+// Colour theme. theme.js owns the colour maths and applies the palette before the page draws;
+// this only connects the controls and reports how readable the result is.
 (function () {
   const sel = document.getElementById('pf-theme');
-  if (!sel || !window.mmTheme) return;
-  sel.value = window.mmTheme.get();
-  sel.addEventListener('change', () => { window.mmTheme.set(sel.value); flash(document.getElementById('lookStatus'), 'Saved.'); });
+  const presets = document.getElementById('themePresets');
+  const status = document.getElementById('themeStatus');
+  const reset = document.getElementById('themeReset');
+  const inputs = ['primary', 'secondary', 'tertiary', 'accent']
+    .map(key => [key, document.getElementById('theme-' + key)]).filter(pair => pair[1]);
+  if (!sel || !window.mmTheme || !presets) return;
+
+  const mm = window.mmTheme;
+  const esc = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // A preset button shows its three roles as a swatch, so the choice is not a word alone.
+  const drawPresets = () => {
+    const names = Object.keys(mm.presets);
+    presets.innerHTML = names.map(name => {
+      const p = mm.presets[name];
+      const on = mm.palette().preset === name;
+      return `<button type="button" class="theme-preset" data-preset="${esc(name)}" aria-pressed="${on}" title="${esc(p.label)}">
+        <span class="swatch" style="background:${esc(p.secondary)}"><i style="background:${esc(p.primary)}"></i></span>
+        <span style="border-bottom:3px solid ${esc(p.accent)}; padding-bottom:1px">${esc(p.label)}</span>
+        ${on ? '<span class="sr-only">(current)</span>' : ''}
+      </button>`;
+    }).join('');
+  };
+
+  const report = () => {
+    const audit = mm.audit();
+    if (!status) return;
+    status.className = 'status ' + (audit.ok ? 'success' : 'error');
+    status.textContent = audit.ok
+      ? `Readable in ${mm.isDark() ? 'dark' : 'light'} mode. Lowest text contrast ${audit.worst}:1, above the 4.5:1 minimum.`
+      : `Some text is hard to read in this palette (${audit.failed.join(', ')}). Colours were adjusted automatically, but pick a lighter or darker background if it still looks wrong.`;
+  };
+
+  const drawInputs = () => {
+    const p = mm.palette();
+    inputs.forEach(([key, el]) => { el.value = p[key]; });
+    drawPresets();
+    report();
+  };
+
+  sel.value = mm.get();
+  sel.addEventListener('change', () => { mm.set(sel.value); flash(document.getElementById('lookStatus'), 'Saved.'); report(); });
+
+  presets.addEventListener('click', event => {
+    const button = event.target.closest('[data-preset]');
+    if (!button) return;
+    const p = mm.presets[button.dataset.preset];
+    if (!p) return;
+    mm.setPalette({ preset: button.dataset.preset, primary: p.primary, secondary: p.secondary, tertiary: p.tertiary, accent: p.accent });
+    drawInputs();
+    flash(status, `${p.label} applied.`);
+    report();
+  });
+
+  // Changing a role previews it as you pick, then saves when the picker closes.
+  inputs.forEach(([key, el]) => {
+    const current = () => ({ ...mm.palette(), preset: 'custom' });
+    el.addEventListener('input', () => { mm.preview({ ...current(), [key]: el.value }); });
+    el.addEventListener('change', () => {
+      mm.setPalette({ ...current(), [key]: el.value });
+      drawPresets();
+      report();
+    });
+  });
+
+  if (reset) reset.addEventListener('click', () => {
+    mm.resetPalette();
+    drawInputs();
+    flash(status, 'Back to the Fern colours.');
+  });
+
+  drawInputs();
 })();

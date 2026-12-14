@@ -790,7 +790,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(lightLockedBorder === 'rgb(122, 154, 58)', 'Add Record: locked fields keep their distinct light-theme border');
   await page.click('#btnMenuToggle'); await page.click('#btnSettings');
   const settingsSections = await page.locator('#pageSettings .settings-grid > section').evaluateAll(sections => sections.map(s => s.getAttribute('aria-labelledby')));
-  check(settingsSections.join(',') === 'setLookH,setDefaultsH,setAccountH,setSecurityH,setListsH,setDataH,setHelpH,setAboutH,setDangerH', 'settings: cards follow the proposed order with account deletion last');
+  check(settingsSections.join(',') === 'setLookH,setThemeH,setDefaultsH,setAccountH,setSecurityH,setListsH,setDataH,setHelpH,setAboutH,setDangerH', 'settings: cards follow the proposed order with account deletion last');
   check(await page.locator('.settings-fields').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 2), 'settings: preference controls use two columns on desktop');
   check(await page.locator('#changePasswordForm').evaluate(el =>
     el.getAttribute('autocomplete') === 'on' &&
@@ -1192,6 +1192,42 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 }).catch(() => {});
   check(await theme() === 'light' && !(await dark()), 'theme: and returns to light when the device does');
   await page.selectOption('#pf-theme', 'auto');
+
+  // palettes: every preset must stay readable in both modes, a chosen preset repaints at once,
+  // a custom colour survives a reload, and Reset returns to Fern
+  const audits = await page.evaluate(() => {
+    const out = {};
+    for (const name of Object.keys(window.mmTheme.presets)) {
+      const p = window.mmTheme.presets[name];
+      out[name] = [false, true].map(dark => window.mmTheme._math.audit({ preset: name, primary: p.primary, secondary: p.secondary, tertiary: p.tertiary, accent: p.accent }, dark));
+    }
+    return out;
+  });
+  const weakPalettes = Object.entries(audits).filter(([, modes]) => modes.some(a => !a.ok)).map(([name]) => name);
+  check(weakPalettes.length === 0, 'theme: all ' + Object.keys(audits).length + ' presets stay readable in light and dark ' + JSON.stringify(weakPalettes));
+
+  await page.click('#btnMenuToggle'); await page.click('#btnSettings');
+  await page.click('[data-preset="orchid"]');
+  const orchidHeader = await page.evaluate(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor);
+  check(orchidHeader === 'rgb(47, 31, 66)', 'theme: choosing a preset repaints the header at once');
+  check(await page.locator('[data-preset="orchid"]').getAttribute('aria-pressed') === 'true', 'theme: the chosen preset is marked as current');
+
+  await page.evaluate(() => {
+    const el = document.getElementById('theme-primary');
+    el.value = '#123456';
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#btnMenuToggle');
+  check(await page.evaluate(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor) === 'rgb(18, 52, 86)',
+    'theme: a custom colour is remembered across a reload');
+  check(await page.evaluate(() => window.mmTheme.audit().ok), 'theme: the custom palette is corrected until its text is readable');
+
+  await page.click('#btnMenuToggle'); await page.click('#btnSettings');
+  await page.click('#themeReset');
+  const resetHeader = await page.evaluate(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor);
+  check(resetHeader === 'rgb(5, 46, 21)' && await page.locator('[data-preset="fern"]').getAttribute('aria-pressed') === 'true',
+    'theme: Reset returns to the Fern colours');
 
   // account-owned sites, explicitly requested geolocation, nearby-site choice, and atomic record creation
   await page.click('#btnAdd');
