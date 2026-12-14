@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=49"></script>
+<script src="/theme.js?v=53"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -37,11 +37,30 @@
   --control-line: #052e15;
   --fill-strong: #0c552d; --fill-soft: #267a4b; --danger-fill: #b3261e; --on-fill: #ffffff;
 }
-* { margin: 0; padding: 0; box-sizing: border-box; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+/* The UI stack is chosen, not inherited: each face in it has a tall x-height and open counters,
+   which is what makes small labels and dense table rows legible. system-ui first so the app
+   matches the device, then the named fallbacks that keep the metrics close. */
+:root {
+  --font-ui: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-code: ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", Menlo, Consolas, monospace;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; font-family: var(--font-ui); font-kerning: normal; font-synthesis: none; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { font-optical-sizing: auto; -webkit-font-smoothing: antialiased; }
 body { background: var(--bg-main); color: var(--green-dark); line-height: 1.6; min-height: 100vh; display: flex; flex-direction: column; }
-h2 { color: var(--green-dark); font-weight: 650; font-size: clamp(1.15rem, 1rem + .6vw, 1.45rem); line-height: 1.25; letter-spacing: -.01em; }
+h2 { color: var(--green-dark); font-weight: 650; font-size: clamp(var(--step-1), 1rem + .55vw, var(--step-2)); line-height: 1.22; letter-spacing: -.011em; text-wrap: balance; }
+/* Two lines that end in one dangling word look like a mistake. Balance headings, and let
+   paragraphs avoid a lone last word where the browser supports it. */
+h1, h2, h3, h4, .page-lede, .set-card h3 { text-wrap: balance; }
+p, li, dd, .subtle, .history-note, .modal-note { text-wrap: pretty; }
+h1, h2, h3 { hanging-punctuation: first last; }
 h3 { color: var(--green-dark); font-weight: 650; line-height: 1.3; }
 table td, .stat-value, .counts strong, #setCount { font-variant-numeric: tabular-nums; }
+/* Numeric columns line up on the digit, not the glyph edge: tabular figures plus a right edge
+   make the quantity column scan as a column. Codes are set in the code face so a grid
+   reference reads as data, not prose. */
+.c-qty, .c-quantity { text-align: right; }
+.c-code, .grid-ref, .grid-msg, .prov code { font-family: var(--font-code); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 .subtle { color: var(--green-mid); font-size: 13.5px; margin-top: 2px; max-width: 72ch; line-height: 1.55; }
 .top-header {
   background: var(--header-bg);
@@ -55,7 +74,7 @@ table td, .stat-value, .counts strong, #setCount { font-variant-numeric: tabular
   display: flex; align-items: center; justify-content: center;
 }
 .logo svg { width: 30px; height: 30px; }
-.site-title { font-size: 21px; font-weight: 700; color: var(--on-primary); line-height: 1.2; }
+.site-title { font-size: var(--step-1); font-weight: 700; color: var(--on-primary); line-height: 1.2; }
 h1.site-title { margin: 0; }
 .tagline { font-size: 13px; color: rgba(255,255,255,0.8); }
 nav { display: flex; gap: 24px; flex-wrap: wrap; }
@@ -101,7 +120,7 @@ nav button.active { color: var(--on-primary); border-bottom-color: var(--on-prim
 .stat-item:nth-child(1) { border-top-color: var(--green-bright); }
 .stat-item:nth-child(2) { border-top-color: var(--lime); }
 .stat-item:nth-child(3) { border-top-color: var(--green-bright); }
-.stat-value { font-size: 30px; font-weight: 700; color: var(--green-dark); margin: 2px 0 0; line-height: 1.2; }
+.stat-value { font-size: var(--step-3); font-weight: 700; color: var(--green-dark); margin: 2px 0 0; line-height: 1.2; }
 /* Before the first totals arrive the numbers are dots, not a misleading zero. */
 .stat-row[aria-busy="true"] .stat-value { color: var(--muted, var(--green-soft)); font-weight: 500; }
 .stat-label { font-size: 12px; color: var(--green-light); text-transform: uppercase; letter-spacing: 1.5px; }
@@ -235,11 +254,12 @@ nav button.active { color: var(--on-primary); border-bottom-color: var(--on-prim
 .multi-filter > summary::after { content: "▾"; flex: 0 0 auto; }
 .multi-filter[open] > summary { border-radius: 10px 10px 0 0; }
 .multi-filter-menu {
-  position: absolute; z-index: 20; top: 100%; left: 0; width: 320px; max-width: calc(100vw - 24px);
+  position: absolute; z-index: 20; top: 100%; left: 0; width: min(320px, calc(100vw - 24px)); max-width: calc(100vw - 24px);
   padding: 8px; border: 2px solid var(--header-bg); border-top: 0; border-radius: 0 0 10px 10px;
   background: var(--sheet-solid); box-shadow: 0 8px 18px rgba(0,0,0,0.18);
 }
 .multi-filter-menu.align-right { right: 0; left: auto; }
+.multi-filter-menu.pinned { position: fixed; left: 12px; right: auto; width: auto; max-width: none; border-radius: 10px; }
 .multi-filter-search { margin-bottom: 6px; }
 .multi-filter-options { max-height: 220px; overflow-y: auto; }
 .multi-filter-option { display: flex !important; align-items: flex-start; gap: 8px; margin: 0 !important; padding: 5px 3px; border-radius: 5px; cursor: pointer; font-size: 13px !important; font-weight: 400 !important; overflow-wrap: anywhere; }
@@ -441,7 +461,8 @@ html[data-theme="dark"] .row-history:hover { background: var(--dark-bg-2); }
 [hidden] { display: none !important; }
 .top-header { position: relative; }
 .user-bar { position: static; display: flex; align-items: center; gap: 12px; font-size: 13px; color: rgba(255,255,255,0.85); }
-.user-bar button { background: transparent; border: 1px solid rgba(255,255,255,0.5); color: var(--on-primary); font-size: 13px; font-weight: 600; padding: 4px 14px; border-radius: 16px; cursor: pointer; }
+.user-bar button { background: transparent; border: 1px solid rgba(255,255,255,0.5); color: var(--on-primary); font-size: 13px; font-weight: 600; padding: 4px 14px; border-radius: 16px; cursor: pointer; min-height: 32px; }
+@media (pointer: coarse) { .user-bar button { min-height: var(--tap-min); padding-inline: 16px; } }
 .user-bar button:hover { background: rgba(255,255,255,0.15); }
 body.logged-out > *:not(#authGate) { display: none !important; }
 #authGate { display: none; min-height: 100vh; align-items: center; justify-content: center; padding: 24px; background: var(--header-bg); }
@@ -511,17 +532,23 @@ body.logged-out #authGate { display: flex; }
 :root {
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 32px;
   --radius-card: 14px;
+  /* A golden-ratio type scale: each step is the previous one times 1.618^(1/3), so the sizes
+     grow in even perceptual jumps. The scale governs type only; controls keep their 44px floor
+     (--tap-min), because shrinking a target to satisfy a ratio would be a bug, not a design. */
+  --ratio: 1.618;
+  --step--1: 0.79rem; --step-0: 1rem; --step-1: 1.27rem; --step-2: 1.62rem; --step-3: 2.06rem;
+  --tap-min: 44px;
   /* The three colour roles. theme.js overwrites all of these from the chosen palette; the
      values here are the Fern default, so the page is styled correctly even before the script
      runs or if it ever fails. */
-  --on-primary: var(--sheet-solid);          /* text on the Primary colour */
-  --sheet-solid: var(--sheet-solid);
-  --accent-wash: var(--accent-wash);
-  --danger: var(--danger); --danger-strong: var(--danger-strong); --danger-bg: var(--danger-bg); --danger-line: #e0a29d;
+  --on-primary: #ffffff;                     /* text on the Primary colour */
+  --sheet-solid: #ffffff;
+  --accent-wash: #f4fbd3;
+  --danger: #b3261e; --danger-strong: #8f1d17; --danger-bg: #fff0ee; --danger-line: #e0a29d;
   --warn: #806010; --warn-bg: #fff4d6; --warn-line: #e0b84a;
   --info: #206090; --info-bg: #d8edfc;
   --on-accent: #1d2b12;
-  --field: var(--sheet-solid);
+  --field: #ffffff;
   --shadow: rgba(5,46,21,0.25);
   --dark-ink: #d4f4e1; --dark-ink-2: #caf2dc; --dark-ink-3: #a8e4c3;
   --dark-field: #1c2920; --dark-bg-2: #15271d;
@@ -563,7 +590,23 @@ dialog.site-decision::backdrop { background: rgba(5, 25, 12, 0.62); }
 .pw-toggle { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); border: none; background: transparent; color: var(--green-mid); font-size: 13px; font-weight: 700; cursor: pointer; padding: 6px 8px; border-radius: 8px; }
 .link-btn { border: none; background: none; padding: 0; color: var(--green-mid); text-decoration: underline; font: inherit; font-size: 13px; cursor: pointer; }
 .auth-forgot { margin: 12px 0 0; text-align: center; }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } }
+/* Press feedback: every pressable thing sinks by a pixel and loses its lift, so a tap is
+   acknowledged even before the server answers. Transform and shadow only, so nothing reflows
+   and a fast double-tap cannot leave the layout wrong. */
+button, .btn-primary, .btn-secondary, .btn-danger, .seg, .pill-btn, a.btn, .theme-preset, .header-menu button, .lock-btn, .row-edit, .row-del, .clear-btn, .import-btn {
+  transition: transform .09s ease, background-color .15s ease, border-color .15s ease, box-shadow .15s ease;
+}
+button:active:not(:disabled), .theme-preset:active, .header-menu button:active, .lock-btn:active, .row-edit:active, .row-del:active, .clear-btn:active, .seg:active {
+  transform: translateY(1px) scale(.985);
+}
+button:disabled:active, .clear-btn:disabled:active { transform: none; }
+/* Menus grow out of the control that opened them, so the movement explains where they came from. */
+.header-menu { transform-origin: top right; animation: menu-in .13s ease-out; }
+.combo-menu, .suggest-list { transform-origin: top left; animation: menu-in .11s ease-out; }
+dialog[open], .modal-card { transform-origin: center; animation: dialog-in .16s ease-out; }
+@keyframes menu-in { from { opacity: 0; transform: scale(.97) translateY(-3px); } to { opacity: 1; transform: none; } }
+@keyframes dialog-in { from { opacity: 0; transform: scale(.985); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } button:active, .seg:active, .theme-preset:active { transform: none; } }
 .clear-btn:disabled { opacity: .45; cursor: not-allowed; }
 .suggest-list { position: absolute; z-index: 50; background: var(--sheet-solid); border: 1px solid var(--header-bg); border-radius: 10px; box-shadow: 0 8px 24px rgba(5,46,21,.25); max-height: 280px; overflow-y: auto; padding: 4px; }
 .sg-item { padding: 6px 10px; border-radius: 7px; cursor: pointer; font-size: 13.5px; line-height: 1.5; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; }
@@ -1670,6 +1713,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=49"></script>
+<script src="/app.js?v=53"></script>
 </body>
 </html>

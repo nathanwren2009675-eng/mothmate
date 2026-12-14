@@ -1480,13 +1480,22 @@ MULTI_FILTERS.forEach(filter => {
     if (!details.open) return;
     document.querySelectorAll('.multi-filter[open]').forEach(other => { if (other !== details) other.open = false; });
     const menu = details.querySelector('.multi-filter-menu');
-    const menuWidth = parseFloat(getComputedStyle(menu).width);
-    menu.classList.toggle('align-right', details.getBoundingClientRect().left + menuWidth > window.innerWidth - 12);
+    // Place the menu against the screen, not against a parent box of unknown width, and clamp it
+    // so it can never hang off either edge. That is the only way to be sure on a 320px phone.
+    const width = Math.min(parseFloat(getComputedStyle(menu).width) || 320, window.innerWidth - 24);
+    const box = details.getBoundingClientRect();
+    menu.classList.add('pinned');
+    menu.style.width = width + 'px';
+    menu.style.left = Math.round(Math.max(12, Math.min(box.left, window.innerWidth - 12 - width))) + 'px';
+    menu.style.top = Math.round(Math.min(box.bottom + 2, window.innerHeight - 60)) + 'px';
   });
 });
 document.addEventListener('click', event => {
   if (!event.target.closest('.multi-filter')) document.querySelectorAll('.multi-filter[open]').forEach(filter => { filter.open = false; });
 });
+const closeFilters = () => document.querySelectorAll('.multi-filter[open]').forEach(filter => { filter.open = false; });
+window.addEventListener('scroll', closeFilters, { passive: true });
+window.addEventListener('resize', closeFilters);
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') document.querySelectorAll('.multi-filter[open]').forEach(filter => { filter.open = false; });
 });
