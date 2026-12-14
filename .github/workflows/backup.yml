@@ -11,6 +11,18 @@ jobs:
   backup:
     runs-on: ubuntu-24.04
     steps:
+      # A dump holds every user's records, sites and profile rows. Artifacts are downloadable
+      # by anyone who can read the repository, so this refuses to run while it is public.
+      - name: Refuse to publish backups from a public repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          private=$(curl -s -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY" | jq -r .private)
+          if [ "$private" != "true" ]; then
+            echo "::error::Repository $GITHUB_REPOSITORY is public. A backup contains personal data; make the repository private, or ask for the encrypted-upload variant."
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - name: Install PostgreSQL 17 client
         run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-17
