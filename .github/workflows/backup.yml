@@ -1,0 +1,31 @@
+# Daily MothMate backup, kept as a 90-day workflow artifact.
+# Needs one repository secret: SUPABASE_DB_URL (Supabase > Project Settings > Database).
+# UNTESTED on GitHub so far. Trigger it once by hand (Actions > Backup > Run workflow),
+# confirm it goes green and the artifact restores locally with backups/restore-test.sh.
+name: Backup
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PostgreSQL 17 client
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-17
+      - name: Dump, verify, restore-test
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          PGBIN: /usr/lib/postgresql/17/bin
+        run: |
+          printf 'SUPABASE_DB_URL=%s\n' "$SUPABASE_DB_URL" > .env
+          bash backups/backup.sh
+          bash backups/restore-test.sh
+          rm -f .env
+      - name: Keep the dump
+        uses: actions/upload-artifact@v4
+        with:
+          name: mothmate-backup-${{ github.run_id }}
+          path: backups/mothmate-*.sql.gz
+          retention-days: 90

@@ -3,11 +3,7 @@
 --   pg_dump --schema-only --no-owner --no-privileges --schema=public "$SUPABASE_DB_URL" > supabase/schema.sql
 -- Apply supabase/restore-stubs.sql first (creates auth.users + authenticated role).
 
---
--- PostgreSQL database dump
---
-
-\restrict mxSMDCusNWFeKy0rjHcmY0jOUhFXpE3vovVbfKkXnYGSq9VP2rWz1VXnGgefHSD
+\restrict 69EeeprYHziMiaxDdbHKbowcf9s4FFYdExaawFGTW7A4gYJB4enXSqhCgDIXh9u
 
 -- Dumped from database version 17.11
 -- Dumped by pg_dump version 17.12 (Debian 17.12-1.pgdg12+1)
@@ -28,6 +24,7 @@ SET row_security = off;
 -- Name: public; Type: SCHEMA; Schema: -; Owner: -
 --
 
+CREATE SCHEMA public;
 
 
 --
@@ -612,6 +609,121 @@ $$;
 
 
 --
+-- Name: dashboard_data(uuid, text, integer, text, text, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.dashboard_data(p_user_id uuid, p_group text DEFAULT NULL::text, p_year integer DEFAULT NULL::integer, p_site text DEFAULT NULL::text, p_metric text DEFAULT 'records'::text, p_species_metric text DEFAULT 'records'::text) RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  WITH mine AS MATERIALIZED (
+    SELECT r.id, r.taxon, r.common, r.location, r.quantity, r.date, r.date_key,
+           extract(year from r.date_key)::int  AS y,
+           extract(month from r.date_key)::int AS m,
+           coalesce(nullif(r.taxon, ''), r.common) AS species_key
+    FROM public.records r
+    WHERE r.user_id = p_user_id
+      AND r.deleted_at IS NULL
+      -- Written this way (rather than coalesce(...) = p_group) so the planner can use an
+      -- index on record_group when one exists.
+      AND (p_group IS NULL
+           OR r.record_group = p_group
+           OR (r.record_group IS NULL AND p_group = 'Moths'))
+  ),
+  scalars AS (
+    SELECT count(*) AS total,
+           count(DISTINCT species_key) FILTER (WHERE species_key IS NOT NULL AND species_key <> '') AS species,
+           count(DISTINCT lower(btrim(location))) FILTER (WHERE btrim(coalesce(location, '')) <> '') AS sites,
+           count(*) FILTER (WHERE y = extract(year from now())::int
+                              AND m = extract(month from now())::int) AS this_month,
+           coalesce(jsonb_agg(DISTINCT y) FILTER (WHERE y IS NOT NULL), '[]'::jsonb) AS years,
+           coalesce(jsonb_agg(DISTINCT btrim(location))
+                      FILTER (WHERE btrim(coalesce(location, '')) <> ''), '[]'::jsonb) AS site_names
+    FROM mine
+  ),
+  scoped AS (
+    SELECT * FROM mine
+    WHERE (p_year IS NULL OR y = p_year)
+      AND (p_site IS NULL OR lower(btrim(location)) = p_site)
+  ),
+  monthly AS (
+    SELECT m,
+           CASE p_metric
+             WHEN 'moths'   THEN sum(greatest(coalesce(quantity, 0), 0))
+             WHEN 'species' THEN count(DISTINCT species_key) FILTER (WHERE species_key <> '')
+             ELSE count(*)
+           END AS v
+    FROM scoped
+    WHERE m IS NOT NULL
+    GROUP BY m
+  ),
+  top AS (
+    SELECT species_key AS key,
+           coalesce(nullif(common, ''), taxon) AS name,
+           CASE p_species_metric
+             WHEN 'moths' THEN sum(greatest(coalesce(quantity, 0), 0))
+             ELSE count(*)
+           END AS n
+    FROM scoped
+    WHERE species_key IS NOT NULL AND species_key <> ''
+    GROUP BY 1, 2
+    ORDER BY n DESC, 2
+    LIMIT 5
+  ),
+  recent AS (
+    SELECT id, date, taxon, common, quantity,
+           row_number() OVER (ORDER BY date_key DESC NULLS LAST, id DESC) AS rn
+    FROM mine
+    ORDER BY rn
+    LIMIT 6
+  )
+  SELECT jsonb_build_object(
+    'total',     (SELECT total FROM scalars),
+    'species',   (SELECT species FROM scalars),
+    'sites',     (SELECT sites FROM scalars),
+    'thisMonth', (SELECT this_month FROM scalars),
+    'years',     (SELECT years FROM scalars),
+    'siteNames', (SELECT site_names FROM scalars),
+    'months',    (SELECT coalesce(jsonb_agg(coalesce(mo.v, 0) ORDER BY gs.m), '[]'::jsonb)
+                    FROM generate_series(1, 12) AS gs(m)
+                    LEFT JOIN monthly mo ON mo.m = gs.m),
+    'top',       (SELECT coalesce(jsonb_agg(jsonb_build_object('name', name, 'n', n) ORDER BY n DESC, name), '[]'::jsonb)
+                    FROM top),
+    'recent',    (SELECT coalesce(jsonb_agg(jsonb_build_object(
+                           'id', id, 'date', date, 'taxon', taxon, 'common', common,
+                           'quantity', quantity) ORDER BY rn), '[]'::jsonb)
+                    FROM recent)
+  );
+$$;
+
+
+--
+-- Name: date_key(text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.date_key(p_text text) RETURNS date
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $_$
+  SELECT CASE
+    WHEN p_text ~ '^\d{1,2}/\d{1,2}/\d{4}$'
+     AND substring(p_text from 4 for 2)::int BETWEEN 1 AND 12
+     AND substring(p_text from 1 for 2)::int BETWEEN 1 AND 31
+     AND substring(p_text from 7 for 4)::int BETWEEN 1 AND 9999
+      THEN make_date(substring(p_text from 7 for 4)::int,
+                     substring(p_text from 4 for 2)::int, 1)
+           + (substring(p_text from 1 for 2)::int - 1)
+    WHEN p_text ~ '^\d{4}-\d{2}-\d{2}$'
+     AND substring(p_text from 6 for 2)::int BETWEEN 1 AND 12
+     AND substring(p_text from 9 for 2)::int BETWEEN 1 AND 31
+     AND substring(p_text from 1 for 4)::int BETWEEN 1 AND 9999
+      THEN make_date(substring(p_text from 1 for 4)::int,
+                     substring(p_text from 6 for 2)::int, 1)
+           + (substring(p_text from 9 for 2)::int - 1)
+  END
+$_$;
+
+
+--
 -- Name: ensure_one_admin(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -713,6 +825,126 @@ $$;
 
 
 --
+-- Name: link_record_taxa(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.link_record_taxa(p_user_id uuid, p_record_uuid uuid DEFAULT NULL::uuid) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_linked integer;
+BEGIN
+  IF p_record_uuid IS NOT NULL THEN
+    DELETE FROM public.record_taxa rt
+    USING public.records r
+    WHERE rt.record_id = r.id
+      AND r.record_uuid = p_record_uuid
+      AND (p_user_id IS NULL OR r.user_id = p_user_id);
+  END IF;
+
+  WITH ranked AS (
+    SELECT DISTINCT ON (name_lower) name_lower, taxon_id, name, kind
+    FROM public.taxon_names
+    ORDER BY name_lower,
+             CASE kind WHEN 'scientific' THEN 0 WHEN 'synonym' THEN 1 ELSE 2 END,
+             id
+  )
+  INSERT INTO public.record_taxa (record_id, taxon_id, matched_name, matched_kind)
+  SELECT r.id, k.taxon_id, k.name, k.kind
+  FROM public.records r
+  JOIN ranked k ON k.name_lower = lower(btrim(r.taxon))
+  WHERE (p_user_id IS NULL OR r.user_id = p_user_id)
+    AND (p_record_uuid IS NULL OR r.record_uuid = p_record_uuid)
+  ON CONFLICT (record_id) DO UPDATE
+    SET taxon_id     = EXCLUDED.taxon_id,
+        matched_name = EXCLUDED.matched_name,
+        matched_kind = EXCLUDED.matched_kind,
+        linked_at    = now()
+    WHERE public.record_taxa.taxon_id IS DISTINCT FROM EXCLUDED.taxon_id;
+
+  GET DIAGNOSTICS v_linked = ROW_COUNT;
+  RETURN v_linked;
+END;
+$$;
+
+
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: records; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.records (
+    id bigint NOT NULL,
+    code text,
+    taxon text NOT NULL,
+    common text,
+    location text,
+    grid_reference text,
+    vice_county text,
+    quantity integer DEFAULT 1,
+    stage text,
+    date text,
+    recorder text,
+    determiner text,
+    method text,
+    comment text,
+    created_at timestamp with time zone DEFAULT now(),
+    user_id uuid,
+    source text,
+    sex text,
+    status text,
+    reference text,
+    record_group text,
+    record_uuid uuid DEFAULT gen_random_uuid() NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    deleted_at timestamp with time zone,
+    site_id uuid,
+    date_key date GENERATED ALWAYS AS (public.date_key(date)) STORED
+);
+
+
+--
+-- Name: list_records(uuid, integer, integer, text, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.list_records(p_user_id uuid, p_limit integer DEFAULT 10, p_offset integer DEFAULT 0, p_sort text DEFAULT 'date'::text, p_dir text DEFAULT 'desc'::text) RETURNS SETOF public.records
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $_$
+DECLARE
+  v_dir   text := CASE WHEN lower(coalesce(p_dir, 'desc')) = 'asc' THEN 'ASC' ELSE 'DESC' END;
+  v_order text;
+BEGIN
+  -- A whitelist, so the sort name can never reach the query as SQL.
+  v_order := CASE p_sort
+    WHEN 'taxon'    THEN 'lower(r.taxon)'
+    WHEN 'common'   THEN 'lower(r.common)'
+    WHEN 'location' THEN 'lower(r.location)'
+    WHEN 'code'     THEN 'r.code'
+    WHEN 'quantity' THEN 'r.quantity'
+    WHEN 'id'       THEN 'r.id'
+    WHEN 'date'     THEN 'r.date_key'
+    ELSE 'r.date_key'
+  END;
+
+  RETURN QUERY EXECUTE format(
+    'SELECT r.* FROM public.records r
+      WHERE r.user_id = $1 AND r.deleted_at IS NULL
+      ORDER BY %s %s NULLS LAST, r.id %s
+      LIMIT $2 OFFSET $3',
+    v_order, v_dir, v_dir)
+  USING p_user_id,
+        least(greatest(coalesce(p_limit, 10), 1), 200),
+        greatest(coalesce(p_offset, 0), 0);
+END;
+$_$;
+
+
+--
 -- Name: list_user_sessions(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -776,6 +1008,37 @@ BEGIN
 
   RETURN v_purged;
 END;
+$$;
+
+
+--
+-- Name: record_stats(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.record_stats(p_user_id uuid) RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  -- One pass over the account. Species and site counts follow the page's own rules: the
+  -- species is the taxon, or the common name where there is no taxon; a site is a location
+  -- trimmed and compared without case. Undated records are counted in the total but are not
+  -- given a year, because guessing one would put them in the wrong place on the chart.
+  SELECT jsonb_build_object(
+    'total', count(*),
+    'species', count(DISTINCT coalesce(nullif(taxon, ''), common))
+               FILTER (WHERE coalesce(nullif(taxon, ''), common) IS NOT NULL
+                         AND coalesce(nullif(taxon, ''), common) <> ''),
+    'sites', count(DISTINCT lower(btrim(location)))
+             FILTER (WHERE btrim(coalesce(location, '')) <> ''),
+    'thisMonth', count(*) FILTER (WHERE date_key >= date_trunc('month', now())::date
+                                    AND date_key < (date_trunc('month', now()) + interval '1 month')::date),
+    'years', coalesce(jsonb_agg(DISTINCT extract(year from date_key))
+                        FILTER (WHERE date_key IS NOT NULL), '[]'::jsonb),
+    'siteNames', coalesce(jsonb_agg(DISTINCT btrim(location))
+                            FILTER (WHERE btrim(coalesce(location, '')) <> ''), '[]'::jsonb)
+  )
+  FROM public.records
+  WHERE user_id = p_user_id AND deleted_at IS NULL;
 $$;
 
 
@@ -848,6 +1111,63 @@ $$;
 
 
 --
+-- Name: search_taxa(text, integer); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.search_taxa(p_query text, p_limit integer DEFAULT 20) RETURNS TABLE(taxon_id bigint, taxon_key text, scientific_name text, vernacular text, code text, matched_name text, matched_kind text, score integer)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+  WITH q AS (SELECT lower(btrim(p_query)) AS lq),
+  hits AS (
+    -- Every name a species answers to. left()/position() rather than LIKE so that % and _
+    -- typed by a user stay ordinary characters.
+    SELECT n.taxon_id,
+           CASE WHEN n.name_lower = q.lq THEN 0
+                WHEN left(n.name_lower, length(q.lq)) = q.lq THEN 1
+                WHEN position(q.lq in n.name_lower) > 0 THEN 2
+                ELSE 9 END AS score,
+           n.name,
+           n.kind
+    FROM public.taxon_names n, q
+    WHERE length(q.lq) >= 2
+    UNION ALL
+    -- An exact checklist number is as good as an exact name.
+    SELECT t.id, 0, t.code, 'code'
+    FROM public.taxa t, q
+    WHERE length(q.lq) >= 2 AND t.code IS NOT NULL AND lower(t.code) = q.lq
+  ),
+  best AS (
+    -- One scoring pass. The window finds each species' best score, so a species that matches
+    -- both exactly and loosely is reported once, under the better score.
+    SELECT h.taxon_id, h.score, h.name, h.kind,
+           min(h.score) OVER (PARTITION BY h.taxon_id) AS best
+    FROM hits h
+    WHERE h.score < 9
+  ),
+  picked AS (
+    SELECT DISTINCT ON (b.taxon_id) b.taxon_id, b.best AS score, b.name, b.kind
+    FROM best b
+    WHERE b.score = b.best
+    ORDER BY b.taxon_id,
+             (b.kind = 'synonym') DESC,       -- say "you typed a synonym" when that is the hit
+             (b.kind = 'vernacular') DESC,
+             b.name
+  )
+  SELECT t.id, t.taxon_key, t.scientific_name, t.vernacular, t.code,
+         CASE WHEN p.kind IN ('synonym', 'vernacular') AND lower(p.name) <> lower(t.scientific_name)
+              THEN p.name END AS matched_name,
+         CASE WHEN p.kind IN ('synonym', 'vernacular') AND lower(p.name) <> lower(t.scientific_name)
+              THEN p.kind END AS matched_kind,
+         p.score
+  FROM picked p
+  JOIN public.taxa t ON t.id = p.taxon_id
+  ORDER BY p.score, t.scientific_name
+  LIMIT greatest(1, least(coalesce(p_limit, 20), 50));
+$$;
+
+
+--
 -- Name: snapshot_record_version(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -886,10 +1206,6 @@ BEGIN
 END;
 $$;
 
-
-SET default_tablespace = '';
-
-SET default_table_access_method = heap;
 
 --
 -- Name: admin_action_confirmations; Type: TABLE; Schema: public; Owner: -
@@ -945,6 +1261,7 @@ CREATE TABLE public.profiles (
     deletion_requested_at timestamp with time zone,
     suspended_at timestamp with time zone,
     suspension_reason text,
+    last_seen_at timestamp with time zone,
     CONSTRAINT profiles_role_check CHECK ((role = ANY (ARRAY['user'::text, 'admin'::text])))
 );
 
@@ -981,6 +1298,20 @@ ALTER TABLE public.record_audit ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY
 
 
 --
+-- Name: record_taxa; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.record_taxa (
+    record_id bigint NOT NULL,
+    taxon_id bigint NOT NULL,
+    matched_name text NOT NULL,
+    matched_kind text NOT NULL,
+    linked_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT record_taxa_matched_kind_check CHECK ((matched_kind = ANY (ARRAY['scientific'::text, 'vernacular'::text, 'synonym'::text])))
+);
+
+
+--
 -- Name: record_versions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1008,39 +1339,6 @@ ALTER TABLE public.record_versions ALTER COLUMN id ADD GENERATED ALWAYS AS IDENT
     NO MINVALUE
     NO MAXVALUE
     CACHE 1
-);
-
-
---
--- Name: records; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.records (
-    id bigint NOT NULL,
-    code text,
-    taxon text NOT NULL,
-    common text,
-    location text,
-    grid_reference text,
-    vice_county text,
-    quantity integer DEFAULT 1,
-    stage text,
-    date text,
-    recorder text,
-    determiner text,
-    method text,
-    comment text,
-    created_at timestamp with time zone DEFAULT now(),
-    user_id uuid,
-    source text,
-    sex text,
-    status text,
-    reference text,
-    record_group text,
-    record_uuid uuid DEFAULT gen_random_uuid() NOT NULL,
-    version integer DEFAULT 1 NOT NULL,
-    deleted_at timestamp with time zone,
-    site_id uuid
 );
 
 
@@ -1105,6 +1403,71 @@ CREATE TABLE public.sites (
 
 
 --
+-- Name: taxa; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.taxa (
+    id bigint NOT NULL,
+    taxon_key text NOT NULL,
+    scientific_name text NOT NULL,
+    vernacular text,
+    code text,
+    rank text DEFAULT 'Species'::text NOT NULL,
+    group_name text DEFAULT 'Moths'::text NOT NULL,
+    authority text,
+    source text NOT NULL,
+    source_version text,
+    source_url text,
+    license text,
+    attribution text,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: taxa_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.taxa ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.taxa_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: taxon_names; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.taxon_names (
+    id bigint NOT NULL,
+    taxon_id bigint NOT NULL,
+    name text NOT NULL,
+    name_lower text NOT NULL,
+    kind text NOT NULL,
+    CONSTRAINT taxon_names_kind_check CHECK ((kind = ANY (ARRAY['scientific'::text, 'vernacular'::text, 'synonym'::text])))
+);
+
+
+--
+-- Name: taxon_names_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.taxon_names ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.taxon_names_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: admin_action_confirmations admin_action_confirmations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1142,6 +1505,14 @@ ALTER TABLE ONLY public.profiles
 
 ALTER TABLE ONLY public.record_audit
     ADD CONSTRAINT record_audit_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: record_taxa record_taxa_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.record_taxa
+    ADD CONSTRAINT record_taxa_pkey PRIMARY KEY (record_id);
 
 
 --
@@ -1193,6 +1564,38 @@ ALTER TABLE ONLY public.sites
 
 
 --
+-- Name: taxa taxa_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.taxa
+    ADD CONSTRAINT taxa_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: taxa taxa_taxon_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.taxa
+    ADD CONSTRAINT taxa_taxon_key_key UNIQUE (taxon_key);
+
+
+--
+-- Name: taxon_names taxon_names_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.taxon_names
+    ADD CONSTRAINT taxon_names_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: taxon_names taxon_names_taxon_id_name_lower_kind_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.taxon_names
+    ADD CONSTRAINT taxon_names_taxon_id_name_lower_kind_key UNIQUE (taxon_id, name_lower, kind);
+
+
+--
 -- Name: admin_action_confirmations_expires_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1221,6 +1624,13 @@ CREATE INDEX record_audit_user_record_created_idx ON public.record_audit USING b
 
 
 --
+-- Name: record_taxa_taxon_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX record_taxa_taxon_idx ON public.record_taxa USING btree (taxon_id);
+
+
+--
 -- Name: record_versions_created_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1246,6 +1656,13 @@ CREATE INDEX records_deleted_at_idx ON public.records USING btree (deleted_at) W
 --
 
 CREATE UNIQUE INDEX records_record_uuid_uidx ON public.records USING btree (record_uuid);
+
+
+--
+-- Name: records_user_date_nl_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX records_user_date_nl_idx ON public.records USING btree (user_id, date_key DESC NULLS LAST, id DESC NULLS LAST) WHERE (deleted_at IS NULL);
 
 
 --
@@ -1288,6 +1705,20 @@ CREATE INDEX revoked_sessions_user_idx ON public.revoked_sessions USING btree (u
 --
 
 CREATE INDEX sites_user_coordinates_idx ON public.sites USING btree (user_id, latitude, longitude) WHERE (latitude IS NOT NULL);
+
+
+--
+-- Name: taxon_names_lower_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX taxon_names_lower_idx ON public.taxon_names USING btree (name_lower);
+
+
+--
+-- Name: taxon_names_taxon_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX taxon_names_taxon_idx ON public.taxon_names USING btree (taxon_id);
 
 
 --
@@ -1335,6 +1766,22 @@ ALTER TABLE ONLY public.profiles
 
 
 --
+-- Name: record_taxa record_taxa_record_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.record_taxa
+    ADD CONSTRAINT record_taxa_record_id_fkey FOREIGN KEY (record_id) REFERENCES public.records(id) ON DELETE CASCADE;
+
+
+--
+-- Name: record_taxa record_taxa_taxon_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.record_taxa
+    ADD CONSTRAINT record_taxa_taxon_id_fkey FOREIGN KEY (taxon_id) REFERENCES public.taxa(id) ON DELETE CASCADE;
+
+
+--
 -- Name: record_versions record_versions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1364,6 +1811,14 @@ ALTER TABLE ONLY public.records
 
 ALTER TABLE ONLY public.sites
     ADD CONSTRAINT sites_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: taxon_names taxon_names_taxon_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.taxon_names
+    ADD CONSTRAINT taxon_names_taxon_id_fkey FOREIGN KEY (taxon_id) REFERENCES public.taxa(id) ON DELETE CASCADE;
 
 
 --
@@ -1412,6 +1867,12 @@ ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.record_audit ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: record_taxa; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.record_taxa ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: record_versions; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -1436,8 +1897,34 @@ ALTER TABLE public.revoked_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sites ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: taxa; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.taxa ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: taxa taxa_read; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY taxa_read ON public.taxa FOR SELECT TO authenticated USING (true);
+
+
+--
+-- Name: taxon_names; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.taxon_names ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: taxon_names taxon_names_read; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY taxon_names_read ON public.taxon_names FOR SELECT TO authenticated USING (true);
+
+
+--
 -- PostgreSQL database dump complete
 --
 
-\unrestrict mxSMDCusNWFeKy0rjHcmY0jOUhFXpE3vovVbfKkXnYGSq9VP2rWz1VXnGgefHSD
+\unrestrict 69EeeprYHziMiaxDdbHKbowcf9s4FFYdExaawFGTW7A4gYJB4enXSqhCgDIXh9u
 

@@ -45,7 +45,15 @@ counts_sql="SELECT format('-- %s: %s rows', tablename,
 gzip -t "$file" || { echo "Backup failed: $file is not a valid gzip archive." >&2; rm -f "$file"; exit 1; }
 echo "Verified gzip archive: $file ($(du -h "$file" | cut -f1))"
 
-# Retention: 90 days of daily files. Older dumps are deleted; nothing else is touched.
-find backups -maxdepth 1 -name 'mothmate-*.sql.gz' -type f -mtime +90 -print -delete \
-  | sed 's/^/Expired (older than 90 days): /'
+# Retention: the newest KEEP dumps, by date, never by age alone. Daily history lives in the
+# GitHub workflow's artifacts (90 days); keeping weeks of 28 MB dumps in the project fills the
+# workspace for no extra safety. The newest dump is never deleted, even if KEEP is 0.
+KEEP="${KEEP_DUMPS:-2}"
+mapfile -t dumps < <(find backups -maxdepth 1 -name 'mothmate-*.sql.gz' -type f -printf '%T@ %p\n' \
+  | sort -rn | cut -d' ' -f2-)
+for old in "${dumps[@]:$KEEP}"; do
+  [ "$old" = "${dumps[0]}" ] && continue
+  echo "Pruned (keeping the newest $KEEP): $old"
+  rm -f -- "$old"
+done
 echo "Kept: $(find backups -maxdepth 1 -name 'mothmate-*.sql.gz' | wc -l) backup file(s)."

@@ -17,7 +17,9 @@ Supabase dashboard (Authentication > Users > Export), or a Supabase support requ
 
 Needs `SUPABASE_DB_URL` in `.env` and PostgreSQL 17 client tools (`PGBIN` if not on PATH).
 Takes about a minute at 234k records, writes `backups/mothmate-YYYYmmdd-HHMMSS.sql.gz`
-(owner-only), checks the archive is valid gzip, and deletes dumps older than 90 days.
+(owner-only), checks the archive is valid gzip, then keeps only the newest two dumps
+(`KEEP_DUMPS=5 bash backups/backup.sh` to keep more). Dumps are about 28 MB each, so a
+long local history fills the workspace; the daily workflow's artifacts are the archive.
 
 ## Prove one restores
 
@@ -29,7 +31,9 @@ and `supabase/schema.sql`, loads the dump, then checks per-table counts against 
 header, records without an owner, duplicate `record_uuid`, and foreign keys. It prints
 `RESTORE VERIFIED` and exits 0 on success. Nothing touches production.
 
-**Verified 2026-12-13:** 7 tables, 233,615 records, all checks passed.
+**Verified 2026-12-14:** 8 tables, 233,615 records, all checks passed, from the newest dump.
+The schema snapshot is regenerated from production with the command at the top of
+`supabase/schema.sql`; do that after any migration, or a restore will fail on missing tables.
 
 ## Automatic daily backup
 
@@ -39,8 +43,9 @@ then run the workflow once by hand to confirm it.
 
 ## Retention
 
-- Local dumps: 90 days (pruned by `backup.sh`).
-- GitHub artifacts: 90 days (`retention-days: 90`).
+- Local dumps: newest two (pruned by `backup.sh`, `KEEP_DUMPS` to change).
+- GitHub artifacts: 90 days (`retention-days: 90`) — this is the long history. It does not
+  use workspace storage. Until the workflow is running, the local dumps are the only copies.
 - Monthly: download one artifact and run `restore-test.sh` on it, so a backup that has
   never been restored is never relied on.
 - The live database separately purges soft-deleted records and version history after

@@ -237,6 +237,13 @@ const forgotPerEmail = makeCounter(3, 60 * 60 * 1000);   // at most 3 reset emai
 const resetMailLimiter = makeCounter(20, 60 * 60 * 1000); // admin-triggered reset emails, across all accounts
 const refreshLimiter = rateLimit(120, 15 * 60 * 1000);
 
+// A session ends after this much inactivity. The check runs on every authenticated request
+// and on refresh, so an open browser cannot stay signed in forever; the client also signs
+// itself out after the same period.
+const SESSION_IDLE_MS = 30 * 60 * 1000;
+const LAST_SEEN_WRITE_MS = 60 * 1000;          // at most one write a minute per account
+const IDLE_MESSAGE = 'You were signed out after 30 minutes of inactivity. Please sign in again.';
+
 // ---- authentication -----------------------------------------------------------
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
 function validCredentials(email, password) {
@@ -251,11 +258,25 @@ const SITE_URL = process.env.SITE_URL || '';   // where the email-confirmation l
 
 async function getAccountProfile(userId) {
   const { data, error } = await dataDb.from('profiles')
-    .select('id, username, role, deletion_requested_at, suspended_at')
+    .select('id, username, role, deletion_requested_at, suspended_at, last_seen_at')
     .eq('id', userId)
     .maybeSingle();
   if (error) throw error;
   return data;
+}
+function idleTooLong(profile) {
+  if (!profile || !profile.last_seen_at) return false;
+  const seen = Date.parse(profile.last_seen_at);
+  return Number.isFinite(seen) && Date.now() - seen > SESSION_IDLE_MS;
+}
+// Records activity so the idle limit above has something to measure. Fire and forget, and at
+// most once a minute, so it does not slow down ordinary requests.
+function touchLastSeen(profile) {
+  if (!profile) return;
+  if (profile.last_seen_at && Date.now() - Date.parse(profile.last_seen_at) < LAST_SEEN_WRITE_MS) return;
+  profile.last_seen_at = new Date().toISOString();
+  dataDb.from('profiles').update({ last_seen_at: profile.last_seen_at }).eq('id', profile.id)
+    .then(({ error }) => { if (error) console.error('Could not record last-seen time:', error.message); });
 }
 function publicUser(u, profile) {
   return {
@@ -766,8 +787,16 @@ app.post('/api/auth/refresh', refreshLimiter, async (req, res) => {
     if (typeof refresh_token !== 'string' || !refresh_token) return res.status(400).json({ error: 'Missing refresh token.' });
     const { data, error } = await authDb.auth.refreshSession({ refresh_token });
     if (error || !data.session) return res.status(401).json({ error: 'Session expired. Please sign in again.' });
-    res.json(await sessionPayload(data.session));
+    const profile = await getAccountProfile(data.session.user.id);
+    if (idleTooLong(profile)) {
+      // Refreshing issues a new session; end it so the idle browser cannot come back.
+      try { await authDb.auth.admin.signOut(data.session.access_token, 'local'); } catch (e) { console.error('Idle sign-out failed:', e.message); }
+      return res.status(401).json({ error: IDLE_MESSAGE, code: 'SESSION_IDLE' });
+    }
+    touchLastSeen(profile);
+    res.json(await sessionPayload(data.session, profile));
   } catch (err) {
+    console.error('Refresh failed:', err);
     res.status(500).json({ error: 'Something went wrong. Please try again.' });
   }
 });
@@ -783,6 +812,7 @@ async function authenticate(req, res, next, allowPendingDeletion) {
     const profile = await getAccountProfile(data.user.id);
     if (!profile) return res.status(403).json({ error: 'Account setup is incomplete.' });
     if (profile.suspended_at) return res.status(403).json({ error: 'This account is suspended.', code: 'ACCOUNT_SUSPENDED' });
+    if (idleTooLong(profile)) return res.status(401).json({ error: IDLE_MESSAGE, code: 'SESSION_IDLE' });
     if (profile.deletion_requested_at && !allowPendingDeletion) {
       return res.status(403).json({
         error: 'This account is scheduled for deletion. Sign in to restore it.',
@@ -793,6 +823,7 @@ async function authenticate(req, res, next, allowPendingDeletion) {
     req.user = data.user;
     req.token = token;
     req.profile = profile;
+    touchLastSeen(profile);
     let claims;
     try {
       claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));

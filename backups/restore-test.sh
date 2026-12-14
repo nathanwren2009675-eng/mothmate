@@ -28,6 +28,8 @@ PSQL=("$PGBIN/psql" -h "$WORK" -p "$PORT" -U postgres -v ON_ERROR_STOP=1 -q)
 
 "${PSQL[@]}" -d postgres -c 'CREATE DATABASE restore_check' >/dev/null
 "${PSQL[@]}" -d restore_check -f supabase/restore-stubs.sql >/dev/null
+# A new database already has a public schema; schema.sql creates its own, as pg_dump emits it.
+"${PSQL[@]}" -d restore_check -c 'DROP SCHEMA IF EXISTS public CASCADE' >/dev/null
 "${PSQL[@]}" -d restore_check -f supabase/schema.sql >/dev/null
 
 # The dump has no auth rows (they stay in Supabase), and public tables reference

@@ -79,6 +79,8 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
 .stat-item:nth-child(2) { border-top-color: var(--lime); }
 .stat-item:nth-child(3) { border-top-color: var(--green-bright); }
 .stat-value { font-size: 30px; font-weight: 700; color: var(--green-dark); margin: 2px 0 0; line-height: 1.2; }
+/* Before the first totals arrive the numbers are dots, not a misleading zero. */
+.stat-row[aria-busy="true"] .stat-value { color: var(--muted, #5b6b63); font-weight: 500; }
 .stat-label { font-size: 12px; color: #0c6633; text-transform: uppercase; letter-spacing: 1.5px; }
 .field label {
   display: block;
@@ -726,11 +728,11 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <select id="dashGroup" class="dash-group" aria-label="Show records for"><option value="">All groups</option><option value="Moths">Moths</option><option value="Plants">Plants</option><option value="Other wildlife">Other wildlife</option></select>
     <button type="button" class="btn-secondary" id="dashAdd">+ Add a record</button>
   </div>
-  <div class="stat-row">
-    <div class="stat-item"><p class="stat-label">Total records</p><p class="stat-value" id="totalRecords">0</p></div>
-    <div class="stat-item"><p class="stat-label">Species recorded</p><p class="stat-value" id="totalSpecies">0</p></div>
-    <div class="stat-item"><p class="stat-label">Sites</p><p class="stat-value" id="totalSites">0</p></div>
-    <div class="stat-item"><p class="stat-label">This month</p><p class="stat-value" id="thisMonth">0</p></div>
+  <div class="stat-row" id="statRow" aria-busy="true">
+    <div class="stat-item"><p class="stat-label">Total records</p><p class="stat-value" id="totalRecords">&hellip;</p></div>
+    <div class="stat-item"><p class="stat-label">Species recorded</p><p class="stat-value" id="totalSpecies">&hellip;</p></div>
+    <div class="stat-item"><p class="stat-label">Sites</p><p class="stat-value" id="totalSites">&hellip;</p></div>
+    <div class="stat-item"><p class="stat-label">This month</p><p class="stat-value" id="thisMonth">&hellip;</p></div>
   </div>
   <div class="dash-grid">
     <section class="dash-card">
@@ -1381,6 +1383,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=21"></script>
+<script src="/app.js?v=22"></script>
 </body>
 </html>

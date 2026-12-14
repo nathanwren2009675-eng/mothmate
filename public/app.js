@@ -1,6 +1,8 @@
 // ========== ACCOUNT / SESSION ==========
 const AUTH_KEY = 'mothmate.auth';
 const LOCAL_DELETION_PREFIX = 'mothmate.accountDeletion.';
+const NOTICE_KEY = 'mothmate.notice';
+const IDLE_MS = 30 * 60 * 1000;   // same limit the server enforces
 const ACCOUNT_RECOVERY_MS = 30 * 24 * 60 * 60 * 1000;
 function readAuth() {
   try {
@@ -89,6 +91,10 @@ function refreshSession() {
       body: JSON.stringify({ refresh_token: auth.refresh_token })
     })
       .then(async r => {
+        if (r.status === 401) {
+          const d = await r.json().catch(() => ({}));
+          return d.code === 'SESSION_IDLE' ? 'idle' : false;
+        }
         if (!r.ok) return false;
         const d = await r.json();
         if (!d.user || d.user.id !== auth.user.id) return false;
@@ -101,6 +107,13 @@ function refreshSession() {
   return refreshPromise;
 }
 function forceSignOut() { clearAuth(); location.reload(); }
+// The server ended the session because it went unused. Say why on the sign-in page.
+function signedOutForIdle() {
+  try { localStorage.setItem(NOTICE_KEY, 'idle'); } catch {}
+  clearAuth();
+  location.reload();
+  return false;
+}
 function showAccountRecovery(requestedAt) {
   accountPending = true;
   if (auth && auth.user) {
@@ -123,7 +136,11 @@ async function authFetch(url, opts = {}) {
   const send = () => fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + (auth ? auth.access_token : '') } });
   let res = await send();
   if (res.status === 401 && auth) {
-    if (await refreshSession()) res = await send();
+    const first = await res.clone().json().catch(() => ({}));
+    if (first.code === 'SESSION_IDLE') { signedOutForIdle(); return res; }
+    const renewed = await refreshSession();
+    if (renewed === 'idle') { signedOutForIdle(); return res; }
+    if (renewed) res = await send();
     if (res.status === 401) forceSignOut();
   }
   if (res.status === 403) {
@@ -138,6 +155,16 @@ async function authFetch(url, opts = {}) {
   if (auth) {
     document.body.classList.remove('logged-out');
     document.getElementById('userEmail').textContent = auth.user.username || auth.user.email || '';
+    // Local companion to the server's limit: warn, then sign out, without leaving the tab
+    // in a half-signed-in state. Any interaction restarts the clock.
+    let idleTimer, idleWarn;
+    const idleReset = () => {
+      clearTimeout(idleTimer); clearTimeout(idleWarn);
+      idleWarn = setTimeout(() => toast('You have not used MothMate for a while. You will be signed out in two minutes.', { id: 'idle' }), IDLE_MS - 2 * 60 * 1000);
+      idleTimer = setTimeout(signedOutForIdle, IDLE_MS);
+    };
+    ['pointerdown', 'keydown', 'focus'].forEach(ev => window.addEventListener(ev, idleReset, { passive: true }));
+    idleReset();
     if (accountPending) showAccountRecovery(auth.user.deletion_requested_at);
     document.getElementById('btnSignOut').onclick = async () => {
       try { await authFetch('/api/auth/signout', { method: 'POST' }); } catch {}
@@ -200,6 +227,12 @@ async function authFetch(url, opts = {}) {
   const form = document.getElementById('authForm');
   const adminOtpForm = document.getElementById('adminOtpForm');
   const status = document.getElementById('authStatus');
+  try {
+    if (localStorage.getItem(NOTICE_KEY) === 'idle') {
+      localStorage.removeItem(NOTICE_KEY);
+      status.textContent = 'You were signed out after 30 minutes of inactivity. Please sign in again.';
+    }
+  } catch {}
   const pw = document.getElementById('auth-password');
   const confirmPw = document.getElementById('auth-confirm');
   let mode = recoveryToken ? 'reset' : 'signin';
@@ -864,6 +897,8 @@ async function updateDashboard() {
 function paintDashboard() {
   const d = dashData;
   if (!d) return;
+  const row = document.getElementById('statRow');
+  if (row) row.setAttribute('aria-busy', 'false');
   document.getElementById('totalRecords').textContent = Number(d.total || 0).toLocaleString();
   document.getElementById('totalSpecies').textContent = Number(d.species || 0).toLocaleString();
   document.getElementById('totalSites').textContent = Number(d.sites || 0).toLocaleString();
