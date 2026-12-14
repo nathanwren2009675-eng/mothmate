@@ -1307,8 +1307,13 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(/offline/i.test(await page.locator('.toast-error').first().innerText()), 'offline: warning toast appears');
   check(await page.locator('.toast-error').first().getAttribute('role') === 'alert', 'offline: toast is announced as an alert');
   await ctx.setOffline(false);
-  await page.waitForFunction(() => !document.querySelector('.toast-error'));
-  check(/back online/i.test(await page.locator('.toast').last().innerText()), 'online again: warning removed, confirmation shown');
+  // Wait for the confirmation itself. Waiting for "no error toast left" raced the 3 s success
+  // toast against a slower request-error toast, and the confirmation could expire first.
+  const backOnline = page.locator('.toast-success', { hasText: /back online/i });
+  await backOnline.waitFor({ timeout: 5000 });
+  check(await backOnline.count() > 0, 'online again: confirmation shown');
+  check(await page.locator('.toast-error', { hasText: /offline/i }).count() === 0,
+    'online again: the offline warning is removed');
 
   // service worker + offline reload
   await page.evaluate(() => navigator.serviceWorker.ready);
