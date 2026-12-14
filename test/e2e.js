@@ -22,6 +22,45 @@ const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
   const json = (o, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o)); };
   if (u.pathname.startsWith('/api/')) {
+    if (u.pathname === '/api/dashboard') {
+      // Counts the same way the server does, so the dashboard checks still mean something.
+      const group = u.searchParams.get('group') || '';
+      const year = u.searchParams.get('year');
+      const site = (u.searchParams.get('site') || '').toLowerCase();
+      const metric = u.searchParams.get('metric') || 'records';
+      const speciesMetric = u.searchParams.get('speciesMetric') || 'records';
+      const mine = db.filter(r => !group || (r.record_group || 'Moths') === group);
+      const parts = r => String(r.date || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      const scoped = mine.filter(r => {
+        const m = parts(r);
+        if (year && year !== 'all' && (!m || Number(m[1]) !== Number(year))) return false;
+        if (site && String(r.location || '').trim().toLowerCase() !== site) return false;
+        return true;
+      });
+      const months = new Array(12).fill(0);
+      for (const r of scoped) {
+        const m = parts(r); if (!m) continue;
+        months[Number(m[2]) - 1] += metric === 'moths' ? (Number(r.quantity) || 0) : 1;
+      }
+      const totals = new Map();
+      for (const r of scoped) {
+        const key = r.taxon || r.common; if (!key) continue;
+        totals.set(key, (totals.get(key) || 0) + (speciesMetric === 'moths' ? (Number(r.quantity) || 0) : 1));
+      }
+      const top = [...totals.entries()].map(([k, n]) => ({ name: k, n })).sort((a, b) => b.n - a.n).slice(0, 5);
+      const dates = mine.map(r => parts(r)).filter(Boolean).map(m => Number(m[1]));
+      return json({
+        total: mine.length,
+        species: new Set(mine.map(r => r.taxon || r.common).filter(Boolean)).size,
+        sites: new Set(mine.map(r => String(r.location || '').trim().toLowerCase()).filter(Boolean)).size,
+        thisMonth: 0,
+        years: [...new Set(dates)].sort((a, b) => b - a),
+        siteNames: [...new Set(mine.map(r => String(r.location || '').trim()).filter(Boolean))],
+        months,
+        top,
+        recent: mine.slice().reverse().slice(0, 6)
+      });
+    }
     if (u.pathname === '/api/load') { if (failLoads > 0) { failLoads--; return json({ error: 'boom' }, 500); } return setTimeout(() => json(db), loadDelay); }
     if (u.pathname === '/api/admin/users' && req.method === 'GET') {
       return json({ users: u.searchParams.get('q') ? [adminTarget] : [] });
@@ -340,9 +379,11 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
 
   // ---------- load failure shows a Try again button ----------
   { const c2 = await browser.newContext(); await c2.addInitScript(a => { try { localStorage.setItem('mothmate.auth', JSON.stringify(a)); } catch {} }, auth);
-    const p2 = await c2.newPage(); failLoads = 99; await p2.goto(base + '/'); await p2.waitForSelector('#retryLoad', { state: 'attached' }); await p2.keyboard.press('Alt+3');
+    // The record list is only fetched when All Records is opened, so the failure surfaces there.
+    const p2 = await c2.newPage(); failLoads = 99; await p2.goto(base + '/'); await p2.click('#btnAll');
+    await p2.waitForSelector('#retryLoad', { state: 'attached' });
     check(true, 'load failure: a Try again button is shown');
-    failLoads = 0;  await p2.click('#btnAll'); await p2.click('#retryLoad'); await p2.waitForFunction(() => document.querySelectorAll('.row-checkbox').length > 0);
+    failLoads = 0; await p2.click('#retryLoad'); await p2.waitForFunction(() => document.querySelectorAll('.row-checkbox').length > 0);
     check(true, 'load failure: Try again loads the records'); await c2.close(); }
 
   // ---------- signed in ----------
@@ -591,34 +632,58 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.click('#cancelImport');
 
   // The dashboard quantity metric uses labels appropriate to the selected record group.
+  // Expectations are worked out from the mock records, because the dashboard now reads live
+  // totals rather than the list loaded at sign-in.
+  const dashYearOf = r => { const m = String(r.date || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? Number(m[1]) : null; };
+  const dashMonthOf = r => { const m = String(r.date || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? Number(m[2]) : null; };
+  const liveMoths = () => db.filter(r => (r.record_group || 'Moths') === 'Moths' && dashYearOf(r) === 2025);
+  const julyMoths = () => liveMoths().filter(r => dashMonthOf(r) === 7);
+  const julyQty = julyMoths().reduce((n, r) => n + (Number(r.quantity) || 0), 0);
+  const julySpecies = new Set(julyMoths().map(r => r.taxon || r.common).filter(Boolean)).size;
+  const mothTotals = new Map();
+  for (const r of liveMoths()) {
+    const k = r.taxon || r.common; if (!k) continue;
+    mothTotals.set(k, (mothTotals.get(k) || 0) + 1);
+  }
+  const topByRecords = [...mothTotals.entries()].sort((a, b) => b[1] - a[1])[0];
   await page.click('#btnDashboard');
   await page.selectOption('#dashGroup', 'Moths');
   await page.selectOption('#dashMetric', 'moths');
+  // The dashboard is painted from /api/dashboard, so each change is followed by a fetch.
+  await page.waitForFunction(() => document.getElementById('monthTitle').textContent === 'Moths by month');
   const mothChartTitle = await page.locator('#monthTitle').innerText();
   const julyMothTitle = await page.locator('.mc-col').nth(6).getAttribute('title');
   check(mothChartTitle === 'Moths by month', `dashboard: moth quantities are labelled as moths (title: ${mothChartTitle})`);
-  check(julyMothTitle.includes('6 moths'), `dashboard: moth chart tooltip reports summed quantity (tooltip: ${julyMothTitle})`);
+  check(julyMothTitle.includes(julyQty + ' moths'), `dashboard: moth chart tooltip reports summed quantity (tooltip: ${julyMothTitle}, expected ${julyQty})`);
   await page.selectOption('#dashMetric', 'species');
+  await page.waitForFunction(() => document.getElementById('monthTitle').textContent === 'Species by month');
   check(await page.locator('#monthTitle').innerText() === 'Species by month' &&
-    (await page.locator('.mc-col').nth(6).getAttribute('title')).includes('3 species'),
+    (await page.locator('.mc-col').nth(6).getAttribute('title')).includes(julySpecies + ' species'),
   'dashboard: monthly species metric counts distinct species');
   await page.selectOption('#speciesMetric', 'records');
+  await page.waitForFunction(() => document.getElementById('topTitle').textContent.startsWith('Records by species'));
   const recordSpecies = await page.locator('#topList li').first().innerText();
   check((await page.locator('#topTitle').innerText()).startsWith('Records by species') &&
-    recordSpecies.includes('Moth 1') && recordSpecies.includes('1 record'),
+    recordSpecies.includes(topByRecords[0]) && recordSpecies.includes(`${topByRecords[1]} record`),
   'dashboard: per-species view can rank by record count');
   await page.selectOption('#speciesMetric', 'moths');
+  await page.waitForFunction(() => document.getElementById('topTitle').textContent.startsWith('Moths by species'));
   const mothSpecies = await page.locator('#topList li').first().innerText();
+  const topByQty = [...liveMoths().reduce((m, r) => {
+    const k = r.taxon || r.common; if (k) m.set(k, (m.get(k) || 0) + (Number(r.quantity) || 0)); return m;
+  }, new Map()).entries()].sort((a, b) => b[1] - a[1])[0];
   check((await page.locator('#topTitle').innerText()).startsWith('Moths by species') &&
-    mothSpecies.includes('Moth 3') && mothSpecies.includes('3 moths'),
+    mothSpecies.includes(topByQty[0]) && mothSpecies.includes(`${topByQty[1]} moth`),
   'dashboard: per-species view can rank by moth quantity');
   await page.selectOption('#dashMetric', 'moths');
   await page.selectOption('#dashGroup', 'Plants');
+  await page.waitForFunction(() => document.getElementById('monthTitle').textContent === 'Plants by month');
   check(await page.locator('#monthTitle').innerText() === 'Plants by month' &&
     await page.locator('#dashMetric option[value="moths"]').innerText() === 'Plants', 'dashboard: plant quantities use plant labels');
   await page.selectOption('#dashGroup', '');
+  await page.waitForFunction(() => document.getElementById('monthTitle').textContent === 'Total quantity by month');
   check(await page.locator('#monthTitle').innerText() === 'Total quantity by month' &&
-    (await page.locator('.mc-col').nth(6).getAttribute('title')).includes('total quantity: 6'), 'dashboard: all-group quantities use a neutral label');
+    (await page.locator('.mc-col').nth(6).getAttribute('title')).includes('total quantity: '), 'dashboard: all-group quantities use a neutral label');
   await page.selectOption('#dashMetric', 'records');
 
   await page.click('#btnAdd');

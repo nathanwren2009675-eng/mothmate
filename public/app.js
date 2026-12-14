@@ -409,6 +409,8 @@ async function authFetch(url, opts = {}) {
 })();
 
 let allRecords = [];
+let recordsLoaded = false, recordsPromise = null;   // the full list is fetched on first use
+let dashData = null;                                  // totals from /api/dashboard
 let recordsLoading = false;
 let recordsLoadFailed = false;   // true after a failed first load, so the table keeps showing the error and Try again button   // true while the first load runs, so the table shows placeholders instead of "no records"
 let editingRecordId = null;
@@ -608,6 +610,7 @@ async function loadAllRecords() {
   const res = await authFetch('/api/load');
   if (!res.ok) throw new Error('Load failed');
   allRecords = await res.json();
+  recordsLoaded = true;
   // forget selections for records that no longer exist
   const liveIds = new Set(allRecords.map(r => String(r.id)));
   [...selectedRecords].forEach(id => { if (!liveIds.has(id)) selectedRecords.delete(id); });
@@ -619,6 +622,13 @@ async function loadAllRecords() {
   renderMultiFilterOptions();
   updateDashboard();
   renderAllRecords();
+}
+
+// After a save or delete: the dashboard totals are cheap to refresh, but the full record
+// list is only reloaded if the All Records view has already been opened.
+async function refreshAfterWrite() {
+  if (recordsLoaded) await loadAllRecords();
+  await updateDashboard();
 }
 
 // Fetches the records without redrawing the dashboard and table (used just before an import, which only needs the list).
@@ -831,43 +841,56 @@ async function refreshSiteMapData() {
     status.textContent = 'Could not refresh the account site summary: ' + error.message;
   }
 }
-function updateDashboard() {
+// The dashboard is painted from /api/dashboard, which counts in the database. It no longer
+// waits for every record to arrive, so it appears immediately even on a very large account.
+async function updateDashboard() {
   const dg = document.getElementById('dashGroup').value;
-  dashSet = dg ? allRecords.filter(r => (r.record_group || 'Moths') === dg) : allRecords;
-  document.getElementById('totalRecords').textContent = dashSet.length;
-  const species = new Set(dashSet.map(r => r.taxon || r.common).filter(Boolean));
-  document.getElementById('totalSpecies').textContent = species.size;
-  const sitesSeen = new Set(dashSet.map(r => String(r.location || '').trim().toLowerCase()).filter(Boolean));
-  document.getElementById('totalSites').textContent = sitesSeen.size;
+  const params = new URLSearchParams();
+  if (dg) params.set('group', dg);
+  if (dashYear !== null) params.set('year', String(dashYear));
+  if (dashSite) params.set('site', dashSite);
+  params.set('metric', dashMetric);
+  params.set('speciesMetric', speciesMetric);
+  try {
+    const res = await authFetch('/api/dashboard?' + params.toString());
+    if (!res.ok) return;
+    dashData = await res.json();
+    paintDashboard();
+  } catch (err) {
+    console.error('Dashboard totals failed:', err);
+  }
+}
+
+function paintDashboard() {
+  const d = dashData;
+  if (!d) return;
+  document.getElementById('totalRecords').textContent = Number(d.total || 0).toLocaleString();
+  document.getElementById('totalSpecies').textContent = Number(d.species || 0).toLocaleString();
+  document.getElementById('totalSites').textContent = Number(d.sites || 0).toLocaleString();
+  document.getElementById('thisMonth').textContent = Number(d.thisMonth || 0).toLocaleString();
 
   const now = new Date();
-  const currentMonth = now.getMonth() + 1;
   const currentYear = now.getFullYear();
-  let monthCount = 0;
-  const years = new Set();
-  dashSet.forEach(r => {
-    const p = parseDateParts(r.date);
-    if (p && p.y) years.add(p.y);
-    if (p && p.m === currentMonth && p.y === currentYear) monthCount++;
-  });
-  document.getElementById('thisMonth').textContent = monthCount;
 
-  // site picker (same idea as the year picker): All sites, or one site
-  const siteNames = new Map();
-  dashSet.forEach(r => { const n = String(r.location || '').trim(); if (n && !siteNames.has(n.toLowerCase())) siteNames.set(n.toLowerCase(), n); });
-  if (dashSite && !siteNames.has(dashSite)) dashSite = '';
+  // site picker: All sites, or one site. Values are lower-case so they match the query.
+  const names = (d.siteNames || []).filter(Boolean);
+  if (dashSite && !names.some(n => String(n).toLowerCase() === dashSite)) dashSite = '';
   const siteSel = document.getElementById('dashSite');
   siteSel.innerHTML = `<option value="">All sites</option>` +
-    [...siteNames.entries()].sort((a, b) => a[1].localeCompare(b[1], 'en-GB', { sensitivity: 'base' }))
-      .map(([k, n]) => `<option value="${escapeHtml(k)}"${k === dashSite ? ' selected' : ''}>${escapeHtml(n)}</option>`).join('');
+    names.slice().sort((a, b) => String(a).localeCompare(String(b), 'en-GB', { sensitivity: 'base' }))
+      .map(n => {
+        const k = String(n).toLowerCase();
+        return `<option value="${escapeHtml(k)}"${k === dashSite ? ' selected' : ''}>${escapeHtml(n)}</option>`;
+      }).join('');
 
-  // year picker for the chart and the top-species list
-  const list = [...years].sort((a, b) => b - a);
+  // year picker: every year in the account, whatever year is selected now
+  const list = (d.years || []).map(Number).sort((a, b) => b - a);
   if (!list.length) list.push(currentYear);
   if (dashYear === null || (dashYear !== 'all' && !list.includes(dashYear))) dashYear = list.includes(currentYear) ? currentYear : list[0];
   const sel = document.getElementById('dashYear');
   sel.innerHTML = `<option value="all"${dashYear === 'all' ? ' selected' : ''}>All Time</option>` +
     list.map(y => `<option value="${y}"${y === dashYear ? ' selected' : ''}>${y}</option>`).join('');
+
   renderMonthChart();
   renderRecent();
   renderTopSpecies();
@@ -937,18 +960,22 @@ function dashQuantityLabels() {
 function renderMonthChart() {
   const { label: quantityLabel, unit: quantityUnit } = dashQuantityLabels();
   const counts = new Array(12).fill(0);
-  const speciesByMonth = dashMetric === 'species' ? Array.from({ length: 12 }, () => new Set()) : null;
-  dashSet.forEach(r => {
-    const p = parseDateParts(r.date);
-    if (!p || !p.m || (dashYear !== 'all' && p.y !== dashYear) || !siteMatches(r)) return;
-    if (speciesByMonth) {
-      const species = normName(r.taxon || r.common);
-      if (species) speciesByMonth[p.m - 1].add(species);
-    } else {
-      counts[p.m - 1] += dashMetric === 'moths' ? qtyOf(r) : 1;
-    }
-  });
-  if (speciesByMonth) speciesByMonth.forEach((species, i) => { counts[i] = species.size; });
+  if (dashData) {
+    (dashData.months || []).forEach((n, i) => { if (i < 12) counts[i] = Number(n) || 0; });
+  } else {
+    const speciesByMonth = dashMetric === 'species' ? Array.from({ length: 12 }, () => new Set()) : null;
+    dashSet.forEach(r => {
+      const p = parseDateParts(r.date);
+      if (!p || !p.m || (dashYear !== 'all' && p.y !== dashYear) || !siteMatches(r)) return;
+      if (speciesByMonth) {
+        const species = normName(r.taxon || r.common);
+        if (species) speciesByMonth[p.m - 1].add(species);
+      } else {
+        counts[p.m - 1] += dashMetric === 'moths' ? qtyOf(r) : 1;
+      }
+    });
+    if (speciesByMonth) speciesByMonth.forEach((species, i) => { counts[i] = species.size; });
+  }
   const max = Math.max(...counts, 1);
   const now = new Date();
   document.getElementById('monthTitle').textContent = dashMetric === 'species'
@@ -975,6 +1002,14 @@ function renderMonthChart() {
 
 function renderRecent() {
   const ul = document.getElementById('recentList');
+  if (dashData) {
+    const rows = dashData.recent || [];
+    ul.innerHTML = rows.length ? rows.map(r =>
+      `<li><span class="dot"></span><span class="nm">${escapeHtml(r.common || r.taxon)}</span>` +
+      `<span class="qty">&times;${qtyOf(r)}</span><span class="dt">${escapeHtml(exportDate(r.date))}</span></li>`).join('')
+      : '<li class="dash-empty" style="display:block">Add your first record and your latest sightings will show up here.</li>';
+    return;
+  }
   if (!dashSet.length) { ul.innerHTML = '<li class="dash-empty" style="display:block">Add your first record and your latest sightings will show up here.</li>'; return; }
   const latest = dashSet
     .map(r => ({ r, k: sortValue(r, 'date', 'date') }))
@@ -992,6 +1027,16 @@ function renderTopSpecies() {
   document.getElementById('topTitle').textContent = `${metricLabel} by species${period}${siteLabel()}`;
   document.querySelector('#speciesMetric option[value="moths"]').textContent = quantityLabel;
   document.getElementById('speciesMetric').value = speciesMetric;
+  if (dashData) {
+    const rows = dashData.top || [];
+    const ul = document.getElementById('topList');
+    const unit = speciesMetric === 'records' ? 'record' : quantityUnit || 'total quantity';
+    ul.innerHTML = rows.length ? rows.map(t =>
+      `<li><div class="row"><span class="nm">${escapeHtml(t.name)}</span><span class="n">${Number(t.n).toLocaleString()} ${unit}${t.n === 1 ? '' : 's'}</span></div>` +
+      `<div class="bar"><i style="width:${Math.round(t.n / rows[0].n * 100)}%"></i></div></li>`).join('')
+      : `<li class="dash-empty">${dashYear === 'all' ? 'No records yet.' : `No records for ${dashYear} yet.`}</li>`;
+    return;
+  }
   const totals = new Map();
   dashSet.forEach(r => {
     const p = parseDateParts(r.date);
@@ -1012,21 +1057,19 @@ function renderTopSpecies() {
 }
 document.getElementById('dashYear').onchange = (e) => {
   dashYear = e.target.value === 'all' ? 'all' : parseInt(e.target.value, 10);
-  renderMonthChart();
-  renderTopSpecies();
-  refreshSiteMapData();
+  updateDashboard();
 };
 document.getElementById('dashMetric').onchange = (e) => {
   dashMetric = ['records', 'moths', 'species'].includes(e.target.value) ? e.target.value : 'records';
   saveJSON(NS + 'dashMetric', dashMetric);
-  renderMonthChart();
+  updateDashboard();
 };
 document.getElementById('speciesMetric').onchange = (e) => {
   speciesMetric = e.target.value === 'records' ? 'records' : 'moths';
   saveJSON(NS + 'dashSpeciesMetric', speciesMetric);
-  renderTopSpecies();
+  updateDashboard();
 };
-document.getElementById('dashSite').onchange = (e) => { dashSite = e.target.value; renderMonthChart(); renderTopSpecies(); };
+document.getElementById('dashSite').onchange = (e) => { dashSite = e.target.value; updateDashboard(); };
 document.getElementById('dashAdd').onclick = () => document.getElementById('btnAdd').click();
 
 // ========== SUGGESTIONS ==========
@@ -1501,8 +1544,9 @@ function renderAllRecords() {
   if (recordsLoadFailed) {
     tbody.innerHTML = '<tr><td colspan="99" class="empty">Could not load your records. <button type="button" class="btn-secondary" id="retryLoad">Try again</button></td></tr>';
     cards.innerHTML = '<div class="empty-state">Could not load your records. <button type="button" class="btn-secondary" id="retryLoadMobile">Try again</button></div>';
-    document.getElementById('retryLoad').onclick = initialLoad;
-    document.getElementById('retryLoadMobile').onclick = initialLoad;
+    const retry = () => loadRecordsIfNeeded();
+    document.getElementById('retryLoad').onclick = retry;
+    document.getElementById('retryLoadMobile').onclick = retry;
     return;
   }
   const filtered = getFilteredRecords();
@@ -1659,7 +1703,7 @@ bulkEditForm.onsubmit = async e => {
     bulkEditModal.hidden = true;
     bulkEditForm.reset();
     try {
-      await loadAllRecords();
+      await refreshAfterWrite();
       toast(updated === ids.length ? `Updated ${updated.toLocaleString()} record${updated === 1 ? '' : 's'}.`
         : `Updated ${updated.toLocaleString()} of ${ids.length.toLocaleString()} selected records. Some were no longer available.`,
       updated === ids.length ? {} : { type: 'error' });
@@ -1673,7 +1717,7 @@ bulkEditForm.onsubmit = async e => {
       : 'Could not update selected records: ' + err.message;
     status.className = 'status error';
     if (completed) {
-      try { await loadAllRecords(); }
+      try { await refreshAfterWrite(); }
       catch (reloadErr) { status.textContent += ` The list could not refresh: ${reloadErr.message}`; }
     }
   } finally {
@@ -1765,7 +1809,7 @@ async function revertVersion(button) {
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.success === false) throw new Error(data.error || 'Could not restore that version.');
     toast('Version restored.');
-    await loadAllRecords();
+    await refreshAfterWrite();
     if (!historyModal.hidden) await fillVersionList(document.getElementById('historyModalList'), uuid);
   } catch (err) {
     button.disabled = false;
@@ -1841,7 +1885,8 @@ document.querySelectorAll('nav button, #btnSettings, #btnAdmin').forEach(btn => 
     document.getElementById(pageId).classList.add('active');
     closeHeaderMenu();
     
-    if (pageId === 'pageAll') renderAllRecords();
+    if (pageId === 'pageAll') loadRecordsIfNeeded().then(renderAllRecords);
+    if (pageId === 'pageAdd') loadRecordsIfNeeded().catch(() => {});
     if (pageId === 'pageAdd') setTimeout(() => {     // start typing straight away: vernacular name first
       const c = formControl('common').readOnly ? formControl('taxon') : formControl('common');
       if (!c.readOnly) c.focus();
@@ -3448,13 +3493,13 @@ async function saveSubmittedRecord(record) {
     renderAllRecords();
     document.getElementById('btnAll').click();
     toast('Record updated.');
-    loadAllRecords().catch(err => toast('Record updated, but the list could not refresh: ' + err.message, { type: 'error' }));
+    refreshAfterWrite().catch(err => toast('Record updated, but the list could not refresh: ' + err.message, { type: 'error' }));
   } catch (err) {
     status.textContent = 'Could not update: ' + err.message;
     status.className = 'status error';
     if (err.conflict) {
       // someone changed this record first; reload so the form is based on current values
-      loadAllRecords().catch(() => {});
+      refreshAfterWrite().catch(() => {});
     }
   } finally {
     submit.disabled = false;
@@ -3561,7 +3606,7 @@ async function persistRecord(record, siteId, newSite) {
     allRecords.push({ ...record });                 // so a duplicate is spotted straight away
     if (document.getElementById('siteDecision').open) closeSiteDecision();
     locationCapture = null;
-    loadAllRecords().catch(err => toast('Record saved, but the lists could not refresh: ' + err.message, { type: 'error' }));
+    refreshAfterWrite().catch(err => toast('Record saved, but the lists could not refresh: ' + err.message, { type: 'error' }));
     return true;
   } catch (err) {
     before.forEach(([el, v], k) => { if (el.value === after[k][1]) el.value = v; });
@@ -3904,7 +3949,7 @@ async function deleteSelectedRecords() {
     status.textContent = 'Deleted.';
     status.className = 'status success';
     offerUndo(removed);
-    await loadAllRecords();
+    await refreshAfterWrite();
   } catch (err) {
     status.textContent = 'Delete failed: ' + err.message;
     status.className = 'status error';
@@ -3928,7 +3973,7 @@ document.getElementById('confirmOk').onclick = async () => {
     await deleteRecord(id);
     selectedRecords.delete(id);
     offerUndo(removed);
-    await loadAllRecords();
+    await refreshAfterWrite();
   } catch (err) {
     toast('Delete failed: ' + err.message, { type: 'error' });
   }
@@ -4267,7 +4312,7 @@ document.getElementById('doImport').onclick = async () => {
     document.getElementById('import-reference').value = '';
     previewRecords = [];
 
-    await loadAllRecords();
+    await refreshAfterWrite();
   } catch (err) {
     status.textContent = 'Could not save: ' + err.message;
     status.className = 'status error';
@@ -4278,19 +4323,30 @@ document.getElementById('doImport').onclick = async () => {
 
 // ========== INITIAL LOAD ==========
 refreshSpeciesLinks();
-function initialLoad() {
+// The record list is fetched the first time it is needed (All Records or Add Record), not
+// on sign-in, so a large account does not have to download everything to see the dashboard.
+function loadRecordsIfNeeded() {
+  if (recordsLoaded) return Promise.resolve();
+  if (recordsPromise) return recordsPromise;
   const allBody = document.getElementById('allList');
   allBody.setAttribute('aria-busy', 'true');
   recordsLoading = true; recordsLoadFailed = false;
   renderAllRecords();
-  loadAllRecords()
-    .then(() => { recordsLoading = false; renderAllRecords(); })
+  recordsPromise = loadAllRecords()
     .catch(err => {
       console.error('Failed to load records:', err);
-      recordsLoading = false; recordsLoadFailed = true;
-      renderAllRecords();
+      recordsLoadFailed = true;
     })
-    .finally(() => { recordsLoading = false; allBody.removeAttribute('aria-busy'); });
+    .finally(() => {
+      recordsLoading = false; recordsPromise = null;
+      allBody.removeAttribute('aria-busy');
+      renderAllRecords();
+    });
+  return recordsPromise;
+}
+
+function initialLoad() {
+  updateDashboard().catch(err => console.error('Failed to load the dashboard:', err));
 }
 if (auth) {
   loadServerSites().then(synced => {
@@ -4700,7 +4756,7 @@ function armIdle(force) {
     try {
       await restoreRecordUuid(item.dataset.recordUuid);
       toast('Record restored.', { type: 'success', timeout: 4000 });
-      await Promise.all([loadAllRecords(), loadDeletedRecords(true)]);
+      await Promise.all([refreshAfterWrite(), loadDeletedRecords(true)]);
     } catch (err) {
       button.disabled = false;
       flash($s('deletedRecordsModalStatus'), err.message, true);
@@ -4769,7 +4825,7 @@ function offerUndo(removed) {
       try {
         await restoreRecordUuids(removed.map(record => record.record_uuid));
         toast(n === 1 ? 'Record restored.' : 'Records restored.', { type: 'success', timeout: 4000 });
-        await Promise.all([loadAllRecords(), loadDeletedRecords(true)]);
+        await Promise.all([refreshAfterWrite(), loadDeletedRecords(true)]);
       } catch (err) {
         toast('Could not restore: ' + err.message, { type: 'error', timeout: 8000 });
       }
