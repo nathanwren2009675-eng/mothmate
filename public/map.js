@@ -69,13 +69,16 @@ function fitToFeatures(map, features) {
 }
 
 // Shades a site by how many different species were recorded there. Radius grows with the same
-// value as the colour, so the pattern still reads without colour.
-function richnessPaint(counts) {
-  const [p20, p40, p60, p80] = counts;
-  const colour = ['step', ['get', 'speciesCount'],
-    RICHNESS_COLOURS[0], p20, RICHNESS_COLOURS[1], p40, RICHNESS_COLOURS[2],
-    p60, RICHNESS_COLOURS[3], p80, RICHNESS_COLOURS[4]];
-  const radius = ['step', ['get', 'speciesCount'], 9, p20, 13, p40, 17, p60, 22, p80, 27];
+// value as the colour, so the pattern still reads without colour. `bands` comes from the caller
+// and always starts at 1 with strictly rising boundaries: MapLibre rejects repeated steps, which
+// is what happens when an account has only one or two sites with the same species count.
+export function richnessPaint(bands) {
+  const colour = ['step', ['get', 'speciesCount'], RICHNESS_COLOURS[0]];
+  const radius = ['step', ['get', 'speciesCount'], 9];
+  bands.slice(1).forEach((band, i) => {
+    colour.push(band.from, RICHNESS_COLOURS[Math.min(i + 1, RICHNESS_COLOURS.length - 1)]);
+    radius.push(band.from, Math.min(13 + i * 4, 27));
+  });
   return {
     'circle-color': colour,
     'circle-radius': radius,
@@ -152,7 +155,7 @@ export async function createDashboardMap(container, { onOpenSite } = {}) {
   }
 
   // Draws one view. Called again whenever the filters change.
-  function render(featureCollection, { mode = 'richness', counts = [] } = {}) {
+  function render(featureCollection, { mode = 'richness', bands = [] } = {}) {
     generation += 1;
     clearLayers();
     const collection = featureCollection || { type: 'FeatureCollection', features: [] };
@@ -177,7 +180,7 @@ export async function createDashboardMap(container, { onOpenSite } = {}) {
         paint: { 'circle-color': FIRST_COLOUR, 'circle-radius': 7, 'circle-stroke-width': 1.5,
           'circle-stroke-color': '#ffffff' } });
     } else {
-      map.addLayer({ id: 'dash-points', type: 'circle', source: SOURCE, paint: richnessPaint(counts) });
+      map.addLayer({ id: 'dash-points', type: 'circle', source: SOURCE, paint: richnessPaint(bands) });
     }
 
     const myGeneration = generation;

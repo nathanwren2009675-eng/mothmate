@@ -844,13 +844,25 @@ function mapPoint(row) {
   return coords ? { coords, gridRef } : null;
 }
 
-// Even steps for the colour ramp: the 20th, 40th, 60th and 80th percentile of the sites shown.
-function richnessSteps(values) {
+// Bands for the colour ramp, cut at the 20th, 40th, 60th and 80th percentile of the sites shown.
+// Boundaries always rise, and there is always at least one band, because a small account can
+// easily have every site on the same species count.
+function richnessBands(values) {
   const sorted = values.filter(v => Number.isFinite(v)).sort((a, b) => a - b);
-  if (!sorted.length) return [1, 2, 3, 4];
-  const at = p => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
-  const steps = [at(0.2), at(0.4), at(0.6), at(0.8)].map(n => Math.max(1, Math.round(n)));
-  return steps.map((n, i) => Math.max(n, (steps[i - 1] || 0) + 1));
+  const cuts = [];
+  if (sorted.length) {
+    for (const p of [0.2, 0.4, 0.6, 0.8]) {
+      const n = Math.max(1, Math.round(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))]));
+      if (!cuts.length || n > cuts[cuts.length - 1]) cuts.push(n);
+    }
+  }
+  const edges = [1, ...cuts.filter(n => n > 1)];
+  return edges.map((from, i) => ({ from, to: i + 1 < edges.length ? edges[i + 1] - 1 : null }));
+}
+const RICHNESS_COLOURS = ['#dff3e5', '#a8e0bd', '#63c391', '#2f9463', '#0c552d'];
+function bandLabel(band) {
+  if (band.to === null) return band.from === 1 ? '1 or more species' : `${band.from}+ species`;
+  return band.from === band.to ? `${band.from} species` : `${band.from}–${band.to} species`;
 }
 
 async function fetchMapRichness() {
@@ -930,7 +942,7 @@ function formatMapDate(value) {
   return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-function mapLegend(steps) {
+function mapLegend(bands) {
   const legend = document.getElementById('mapLegend');
   if (!legend) return;
   if (mapMode === 'first') {
@@ -938,14 +950,9 @@ function mapLegend(steps) {
       `<span class="item">Numbered circles group nearby species; choose one to zoom in.</span>`;
     return;
   }
-  const colours = ['#dff3e5', '#a8e0bd', '#63c391', '#2f9463', '#0c552d'];
-  const bounds = [1, ...steps];
-  legend.innerHTML = colours.map((colour, i) => {
-    const from = bounds[i];
-    const to = i === colours.length - 1 ? null : bounds[i + 1] - 1;
-    const label = to === null ? `${from}+` : (from === to ? `${from}` : `${from}–${to}`);
-    return `<span class="item"><span class="swatch" style="background:${colour}"></span>${label} species</span>`;
-  }).join('');
+  legend.innerHTML = bands.map((band, i) =>
+    `<span class="item"><span class="swatch" style="background:${RICHNESS_COLOURS[Math.min(i, RICHNESS_COLOURS.length - 1)]}"></span>${escapeHtml(bandLabel(band))}</span>`
+  ).join('');
 }
 
 function mapSummary(payload) {
@@ -986,9 +993,9 @@ async function paintSiteMap() {
     }
     if (token !== siteMapToken) return;
     const collection = featureCollectionFor(payload);
-    const steps = mapMode === 'first' ? [] : richnessSteps(payload.sites.map(site => site.speciesCount));
-    siteMapController.render(collection, { mode: mapMode, counts: steps });
-    mapLegend(steps);
+    const bands = mapMode === 'first' ? [] : richnessBands(payload.sites.map(site => site.speciesCount));
+    siteMapController.render(collection, { mode: mapMode, bands });
+    mapLegend(bands);
     mapSummary(payload);
     if (!collection.features.length) {
       status.textContent = 'No records with a grid reference or saved coordinates match these filters yet.';
@@ -1058,6 +1065,65 @@ function setMapMode(next) {
 }
 document.getElementById('mapModeRichness').onclick = () => setMapMode('richness');
 document.getElementById('mapModeFirst').onclick = () => setMapMode('first');
+
+async function updateDashboard() {
+  const dg = document.getElementById('dashGroup').value;
+  const params = new URLSearchParams();
+  if (dg) params.set('group', dg);
+  if (dashYear !== null) params.set('year', String(dashYear));
+  if (dashSite) params.set('site', dashSite);
+  params.set('metric', dashMetric);
+  params.set('speciesMetric', speciesMetric);
+  try {
+    const res = await authFetch('/api/dashboard?' + params.toString());
+    if (!res.ok) return;
+    dashData = await res.json();
+    paintDashboard();
+  } catch (err) {
+    console.error('Dashboard totals failed:', err);
+  }
+}
+
+function paintDashboard() {
+  const d = dashData;
+  if (!d) return;
+  const row = document.getElementById('statRow');
+  if (row) row.setAttribute('aria-busy', 'false');
+  document.getElementById('totalRecords').textContent = Number(d.total || 0).toLocaleString();
+  document.getElementById('totalSpecies').textContent = Number(d.species || 0).toLocaleString();
+  document.getElementById('totalSites').textContent = Number(d.sites || 0).toLocaleString();
+  document.getElementById('thisMonth').textContent = Number(d.thisMonth || 0).toLocaleString();
+
+  const now = new Date();
+  const currentYear = now.getFullYear();
+
+  // site picker: All sites, or one site. Values are lower-case so they match the query.
+  const names = (d.siteNames || []).filter(Boolean);
+  if (dashSite && !names.some(n => String(n).toLowerCase() === dashSite)) dashSite = '';
+  const siteSel = document.getElementById('dashSite');
+  siteSel.innerHTML = `<option value="">All sites</option>` +
+    names.slice().sort((a, b) => String(a).localeCompare(String(b), 'en-GB', { sensitivity: 'base' }))
+      .map(n => {
+        const k = String(n).toLowerCase();
+        return `<option value="${escapeHtml(k)}"${k === dashSite ? ' selected' : ''}>${escapeHtml(n)}</option>`;
+      }).join('');
+
+  // year picker: every year in the account, whatever year is selected now
+  const list = (d.years || []).map(Number).sort((a, b) => b - a);
+  if (!list.length) list.push(currentYear);
+  if (dashYear === null || (dashYear !== 'all' && !list.includes(dashYear))) dashYear = list.includes(currentYear) ? currentYear : list[0];
+  const sel = document.getElementById('dashYear');
+  sel.innerHTML = `<option value="all"${dashYear === 'all' ? ' selected' : ''}>All Time</option>` +
+    list.map(y => `<option value="${y}"${y === dashYear ? ' selected' : ''}>${y}</option>`).join('');
+
+  renderMonthChart();
+  renderRecent();
+  renderTopSpecies();
+  renderSpeciesList();
+  renderTopSites();
+  scheduleSiteMap();
+}
+
 
 // A text list stands in for the map for screen readers, and its buttons open those records.
 document.getElementById('siteMapSummary').addEventListener('click', event => {

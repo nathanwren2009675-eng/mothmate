@@ -419,7 +419,8 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     failLoads = 99; await p2.goto(base + '/'); await p2.click('#btnAll');
     await p2.waitForSelector('#retryLoad', { state: 'attached' });
     check(true, 'load failure: a Try again button is shown');
-    failLoads = 0; await p2.click('#retryLoad'); await p2.waitForFunction(() => document.querySelectorAll('.row-checkbox').length > 0);
+    failLoads = 0; await p2.click('#retryLoad');
+    await p2.waitForFunction(() => document.querySelectorAll('.row-checkbox').length > 0);
     check(true, 'load failure: Try again loads the records'); await c2.close(); }
 
   // ---------- signed in ----------
@@ -531,17 +532,20 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   });
   await page.keyboard.press('Alt+1');
   await page.waitForSelector('#siteMap canvas.maplibregl-canvas', { timeout: 20000 });
-  check(mapTileRequests.some(url => url.endsWith('/styles/liberty')),
-    'dashboard map: the map loads by itself, with no button to press');
+  await page.waitForFunction(() => document.getElementById('siteMapStatus').textContent.includes('shaded by how many'));
+  check(await page.locator('#toggleSiteMap').count() === 0 &&
+    await page.locator('#siteMap canvas.maplibregl-canvas').count() === 1,
+  'dashboard map: the map loads by itself, with no button to press');
   check(await page.evaluate(() => {
     const map = document.getElementById('siteMap').getBoundingClientRect();
     const chart = document.getElementById('monthChart').getBoundingClientRect();
     const page = document.getElementById('pageDashboard').getBoundingClientRect();
     return map.top >= chart.top && map.width > 200 && map.left < page.left + page.width * 0.6;
   }), 'dashboard map: sits directly under the monthly chart, in the left column');
-  await page.waitForFunction(() => document.getElementById('siteMapStatus').textContent.includes('shaded by how many'));
   { const swatches = await page.locator('#mapLegend .swatch').count();
-    check(swatches === 5, 'dashboard map: the richness legend shows five steps, got ' + swatches);
+    const legendText = await page.locator('#mapLegend').innerText();
+    check(swatches >= 1 && swatches <= 5 && /species/.test(legendText),
+      'dashboard map: the richness legend labels each colour band, got ' + swatches + ' / ' + legendText);
     const summary = await page.locator('#siteMapSummary').innerText();
     check(summary.includes('Sites with the most species') && summary.includes('species,'),
       'dashboard map: a text list stands in for the map and names the busiest sites'); }
