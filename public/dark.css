@@ -229,6 +229,13 @@ html[data-theme="dark"] .dash-card select:focus { border-color: #6ecf93; }
 html[data-theme="dark"] .admin-user { border: 1px solid #254231; }
 html[data-theme="dark"] .admin-user-id { color: #b0ebcd; }
 html[data-theme="dark"] .admin-record { border: 1px solid #254231; }
+html[data-theme="dark"] .backup-state { border: 1px solid #254231; background: #15271d; }
+html[data-theme="dark"] .backup-state[data-state="ok"] { border-color: #2e523f; }
+html[data-theme="dark"] .backup-state[data-state="stale"],
+html[data-theme="dark"] .backup-state[data-state="failed"],
+html[data-theme="dark"] .backup-state[data-state="none"] { border-color: #492b29; background: #282316; color: #e9a8a8; }
+html[data-theme="dark"] .backup-state[data-state="unproven"] { border-color: #564c30; background: #282316; color: #f3ebd0; }
+html[data-theme="dark"] .backup-list li { border-bottom: 1px solid #254231; }
 html[data-theme="dark"] .site-editor { border: 1px solid #254231; background: rgba(20,40,28,0.7); }
 html[data-theme="dark"] .site-table-wrap { background: rgba(20,40,28,0.7); }
 html[data-theme="dark"] .sites-table .c-count,

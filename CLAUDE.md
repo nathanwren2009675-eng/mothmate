@@ -37,3 +37,6 @@ Cookie-based sessions (tokens are in localStorage, CSP mitigates), inactive-acco
 
 ## Before ending a session
 List what was changed and tested, what failed, what is unfinished, and the next task. Remove nothing without asking.
+
+## NBN Exchange export (Dec 2026)
+- Settings > Your data > File format now has a third option: NBN Exchange (.csv). The column list is `NBN_COLUMNS` in `public/app.js`; change it there if a recorder's import rejects the file. Method, reference and status are folded into Comment, since the format has no columns for them. Dates are ISO; `record_uuid` is the RecordKey, so a resent file updates rather than duplicates. Covered by `npm test`.

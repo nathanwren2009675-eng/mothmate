@@ -1577,6 +1577,46 @@ async function writeAdminAudit(actorId, targetUserId, action, detail) {
   if (error) throw error;
 }
 
+// Backup health for the Admin page. It reports the newest dump and the newest restore check,
+// plus a plain verdict, so a nightly job that has quietly stopped is visible rather than assumed.
+// No user data is involved: each row is a timestamp, a flag and a file name.
+app.get('/api/admin/backups', adminLimiter, requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const newest = async kind => {
+      const { data, error } = await dataDb.from('backup_runs')
+        .select('ok,file_name,bytes,tables_checked,detail,created_at')
+        .eq('kind', kind).order('created_at', { ascending: false }).limit(1).maybeSingle();
+      if (error) throw error;
+      return data || null;
+    };
+    const [dump, restore] = await Promise.all([newest('dump'), newest('restore')]);
+    const hours = iso => iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 3600000) : null;
+    const dumpAge = hours(dump && dump.created_at);
+    const restoreAge = hours(restore && restore.created_at);
+    let state = 'ok', message = '';
+    if (!dump) {
+      state = 'none';
+      message = 'No backup has been recorded yet. Run backups/backup.sh, or the nightly workflow.';
+    } else if (dumpAge > 36) {
+      state = 'stale';
+      message = `The newest backup is ${dumpAge} hours old. The nightly job has probably stopped.`;
+    } else if (!restore) {
+      state = 'unproven';
+      message = 'A backup exists, but no restore check has confirmed it loads.';
+    } else if (!restore.ok) {
+      state = 'failed';
+      message = 'The last restore check failed. That backup cannot be relied on.';
+    } else if (new Date(restore.created_at) < new Date(dump.created_at)) {
+      state = 'unproven';
+      message = 'The newest backup has not been through a restore check yet.';
+    }
+    res.json({ state, message, dump, restore, dump_age_hours: dumpAge, restore_age_hours: restoreAge });
+  } catch (err) {
+    console.error('Backup status failed:', err);
+    res.status(500).json({ error: 'Could not read the backup log.' });
+  }
+});
+
 app.get('/api/admin/users', adminLimiter, requireAuth, requireAdmin, async (req, res) => {
   try {
     const queryText = typeof req.query.q === 'string' ? req.query.q.trim() : '';

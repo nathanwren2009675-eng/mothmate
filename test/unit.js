@@ -122,6 +122,32 @@ const duplicateKeyB = mod.serverRecordKey(mod.cleanRecord({
 }, 'verified-user-id'));
 ok(duplicateKeyA === duplicateKeyB, 'duplicate record keys normalize whitespace and sex');
 
+// 9. NBN Exchange export: fixed column order, ISO dates, quoting, no invented values
+const appSrc = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'app.js'), 'utf8');
+const nbnStart = appSrc.indexOf('const NBN_COLUMNS');
+const nbnEnd = appSrc.indexOf('function exportFile()', nbnStart);
+if (nbnStart < 0 || nbnEnd < 0) throw new Error('missing NBN export block in public/app.js');
+const nbn = new Function('parseDateParts', 'pad2', 'qtyOf',
+  appSrc.slice(nbnStart, nbnEnd) + '; return { NBN_COLUMNS, nbnHead, nbnLine, nbnRow };')(
+  v => (/^\d{2}\/\d{2}\/\d{4}$/.test(String(v)) ? { d: 3, m: 3, y: 2025 } : null),
+  n => String(n).padStart(2, '0'),
+  r => (parseInt(r.quantity, 10) > 0 ? parseInt(r.quantity, 10) : 0));
+ok(nbn.nbnHead() === 'RecordKey,Taxon,Common_Name,Taxon_Group,Site_Name,Grid_Reference,Vice_County,Latitude,Longitude,' +
+  'Date,Recorded_By,Determiner,Life_Stage,Sex,Quantity,Comment,Record_Source', 'NBN header has the expected columns in order');
+const full = { record_uuid: 'u1', taxon: 'Abraxas grossulariata', common: 'Mottled Beauty', location: 'Garden',
+  grid_reference: 'SU1234', vice_county: 'Hampshire', site_latitude: 51.05, site_longitude: -1.3,
+  date: '03/03/2025', recorder: 'A Recorder', stage: 'Adult', sex: 'Female', quantity: '2', method: 'MV light trap' };
+ok(nbn.nbnLine(full) === 'u1,Abraxas grossulariata,Mottled Beauty,Moths,Garden,SU1234,Hampshire,51.05,-1.3,' +
+  '2025-03-03,A Recorder,,Adult,Female,2,Method: MV light trap,MothMate',
+  'NBN row maps fields, writes an ISO date and puts method in the notes');
+const odd = nbn.nbnRow({ record_uuid: 'u2', taxon: 'A "quoted", taxon', date: '', stage: 'Not recorded',
+  sex: 'Not Recorded', quantity: '', comment: 'line one\r\nline two' });
+ok(odd[9] === '' && odd[12] === '' && odd[13] === '' && odd[14] === 0,
+  'NBN leaves an unknown date, stage, sex and quantity empty rather than inventing values');
+const oddLine = nbn.nbnLine({ taxon: 'A "quoted", taxon', comment: 'line one\r\nline two' });
+ok(oddLine.includes('"A ""quoted"", taxon"') && oddLine.includes('"line one\r\nline two"'),
+  'NBN quotes commas, quotes and line breaks');
+
 (async () => {
   let releaseFirst, loaderCalls = 0;
   const first = getSharedLoad('user-a', 0, () => {

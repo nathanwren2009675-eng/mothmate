@@ -2226,6 +2226,7 @@ document.querySelectorAll('nav button, #headerMenu #btnSites, #btnSettings, #btn
       heading.focus();
     }
     
+    if (pageId === 'pageAdmin') loadBackupStatus();
     if (pageId === 'pageAll') loadRecordsIfNeeded().then(renderAllRecords);
     if (pageId === 'pageSites') loadServerSites().then(renderSiteList).catch(() => {});
     if (pageId === 'pageAdd') loadRecordsIfNeeded().catch(() => {});
@@ -2351,6 +2352,26 @@ function renderAdminUsers(users) {
     </article>`;
   }).join('');
   if (!users.length) target.innerHTML = '<p class="subtle">No matching accounts.</p>';
+}
+async function loadBackupStatus() {
+  const state = document.getElementById('adminBackupState');
+  const list = document.getElementById('adminBackupList');
+  if (!state || !list) return;
+  try {
+    const data = await adminRequest('/api/admin/backups');
+    state.dataset.state = data.state;
+    state.textContent = data.message || 'Backups are up to date, and the newest one has been through a restore check.';
+    const when = iso => iso ? new Date(iso).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    const size = n => Number(n) > 0 ? (Number(n) / 1048576).toFixed(1) + ' MB' : '';
+    list.innerHTML = [
+      data.dump ? `<li><span>Newest backup: ${escapeHtml(data.dump.file_name || 'unnamed dump')} ${escapeHtml(size(data.dump.bytes))}</span><span>${escapeHtml(when(data.dump.created_at))}</span></li>` : '',
+      data.restore ? `<li><span>Last restore check: ${data.restore.ok ? 'passed' : 'failed'} (${Number(data.restore.tables_checked) || 0} tables)</span><span>${escapeHtml(when(data.restore.created_at))}</span></li>` : ''
+    ].join('');
+  } catch (error) {
+    state.dataset.state = 'failed';
+    state.textContent = error.message;
+    list.innerHTML = '';
+  }
 }
 async function searchAdminAccounts() {
   const query = document.getElementById('adminUserQuery').value.trim();
@@ -4304,8 +4325,48 @@ document.getElementById('fileNameHint').hidden = CAN_PICK_SAVE_LOCATION;
 
 // Tab-separated files open straight back in MothMate and match a MapMate export. CSV is for
 // spreadsheets; a cell is quoted when it holds a comma, a quote or a line break.
-let exportFormat = loadJSON(NS + 'exportFormat', 'tsv') === 'csv' ? 'csv' : 'tsv';
+const savedFormat = loadJSON(NS + 'exportFormat', 'tsv');
+let exportFormat = ['tsv', 'csv', 'nbn'].includes(savedFormat) ? savedFormat : 'tsv';
+
+// NBN Exchange Format: the comma-separated file county recorders and iRecord import.
+// Column names follow the published v1 set. If a recorder's import rejects this, the fix is
+// this one list, not the logic below. Dates are ISO, and the record key is our stable UUID so
+// a re-sent file updates the same record instead of duplicating it.
+const NBN_COLUMNS = [
+  'RecordKey', 'Taxon', 'Common_Name', 'Taxon_Group', 'Site_Name', 'Grid_Reference', 'Vice_County',
+  'Latitude', 'Longitude', 'Date', 'Recorded_By', 'Determiner', 'Life_Stage', 'Sex', 'Quantity',
+  'Comment', 'Record_Source'
+];
+function isoDate(v) {
+  const p = parseDateParts(v);
+  return p && p.d && p.m && p.y ? `${p.y}-${pad2(p.m)}-${pad2(p.d)}` : '';
+}
+function nbnQuote(value) {
+  const text = String(value ?? '').trim();
+  return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+function nbnNote(r) {
+  // The format has no columns for these, so they travel in the notes rather than being lost.
+  const extra = [r.method && `Method: ${r.method}`, r.reference && `Ref: ${r.reference}`,
+    r.status && r.status !== 'Not recorded' && `Status: ${r.status}`].filter(Boolean);
+  return [r.comment, ...extra].filter(Boolean).join(' | ');
+}
+function nbnRow(r) {
+  const lat = r.site_latitude, lon = r.site_longitude;
+  return [
+    r.record_uuid, r.taxon, r.common, r.record_group || 'Moths',
+    r.location || r.site_name, r.grid_reference || r.site_grid_reference, r.vice_county || r.site_vice_county,
+    lat === null || lat === undefined ? '' : lat, lon === null || lon === undefined ? '' : lon,
+    isoDate(r.date), r.recorder, r.determiner,
+    r.stage === 'Not recorded' ? '' : r.stage, r.sex === 'Not Recorded' ? '' : r.sex,
+    qtyOf(r), nbnNote(r), r.source || 'MothMate'
+  ];
+}
+function nbnHead() { return NBN_COLUMNS.join(','); }
+function nbnLine(r) { return nbnRow(r).map(nbnQuote).join(','); }
+
 function exportFile() {
+  if (exportFormat === 'nbn') return { csv: true, ext: '.csv', type: 'text/csv;charset=utf-8', head: nbnHead(), line: nbnLine };
   const csv = exportFormat === 'csv';
   const sep = csv ? ',' : '\t';
   const cell = value => {
@@ -4321,7 +4382,9 @@ async function downloadRows(rows, filtered, noteId) {   // rows: every record to
   const now = new Date();
   const stamp = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
   const format = exportFile();
-  const defaultBase = `Mothmate_records${filtered && hasActiveFilters() ? '_filtered' : ''}_${stamp}`;
+  const defaultBase = exportFormat === 'nbn'
+    ? `Mothmate_NBN_${stamp}`
+    : `Mothmate_records${filtered && hasActiveFilters() ? '_filtered' : ''}_${stamp}`;
   const note = document.getElementById(noteId || 'deleteStatus');
   const buildBlob = () => {
     const lines = [format.head];
@@ -5190,7 +5253,7 @@ function armIdle(force) {
 
   const formatSel = $s('exportFormat');
   formatSel.value = exportFormat;
-  formatSel.onchange = () => { exportFormat = formatSel.value === 'csv' ? 'csv' : 'tsv'; saveJSON(NS + 'exportFormat', exportFormat); };
+  formatSel.onchange = () => { exportFormat = ['csv', 'nbn'].includes(formatSel.value) ? formatSel.value : 'tsv'; saveJSON(NS + 'exportFormat', exportFormat); };
   $s('setDownload').onclick = () => { if (!allRecords.length) { flash($s('setDlStatus'), 'You have no records to download yet.', true); return; } downloadRows(allRecords, false, 'setDlStatus'); };
 
   // ---- sign-in security: authenticator app, sessions, full data export ----

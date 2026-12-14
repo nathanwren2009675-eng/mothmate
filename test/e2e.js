@@ -62,6 +62,13 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (u.pathname === '/api/load') { if (failLoads > 0) { failLoads--; return json({ error: 'boom' }, 500); } return setTimeout(() => json(db), loadDelay); }
+    if (u.pathname === '/api/admin/backups' && req.method === 'GET') {
+      return json({
+        state: 'ok', message: 'Backups are up to date, and the newest one has been through a restore check.',
+        dump: { ok: true, file_name: 'mothmate-20261214030000.sql.gz', bytes: 30155411, created_at: new Date(Date.now() - 5 * 3600e3).toISOString() },
+        restore: { ok: true, file_name: 'mothmate-20261214030000.sql.gz', tables_checked: 9, created_at: new Date(Date.now() - 5 * 3600e3).toISOString() }
+      });
+    }
     if (u.pathname === '/api/admin/users' && req.method === 'GET') {
       return json({ users: u.searchParams.get('q') ? [adminTarget] : [] });
     }
@@ -335,6 +342,10 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await adminPage.evaluate(() => { window.prompt = () => '123456'; window.confirm = () => true; });
     await adminPage.click('#btnMenuToggle'); await adminPage.click('#btnAdmin');
     check(await adminPage.isVisible('#pageAdmin'), 'admin workspace: available after verified admin sign-in');
+    await adminPage.waitForFunction(() => document.getElementById('adminBackupState').dataset.state);
+    check(await adminPage.getAttribute('#adminBackupState', 'data-state') === 'ok' &&
+      await adminPage.locator('#adminBackupList li').count() === 2,
+      'admin workspace: backup health shows the newest dump and its restore check');
     await adminPage.fill('#adminUserQuery', 'other-user'); await adminPage.click('#adminSearchButton');
     await adminPage.waitForSelector('.admin-user');
     check(await adminPage.locator('.admin-user').innerText().then(text => text.includes('other-user')),
@@ -998,6 +1009,24 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.waitForFunction(() => window.__picker > 0 || !document.getElementById('fileNameModal').hidden);
   check(true, 'download: Settings > Download all my records opens the save dialogue (or the name window where the browser has none)');
   if (await page.isVisible('#fileNameModal')) await page.click('#fileNameCancel');
+
+  // NBN Exchange export: a real file, written through the save dialogue, with the agreed columns
+  await page.evaluate(() => {
+    window.__nbn = '';
+    window.showSaveFilePicker = async () => ({ name: 'x.csv', createWritable: async () => ({
+      write: async blob => { window.__nbn = await blob.text(); }, close: async () => {} }) });
+  });
+  await page.selectOption('#exportFormat', 'nbn');
+  await page.click('#setDownload');
+  await page.waitForFunction(() => window.__nbn.length > 0);
+  const nbnText = await page.evaluate(() => window.__nbn);
+  const nbnLines = nbnText.replace(/^\ufeff/, '').split('\r\n');
+  check(nbnLines[0].startsWith('RecordKey,Taxon,Common_Name,Taxon_Group,Site_Name,Grid_Reference'),
+    'NBN export: header is the agreed column list');
+  const nbnRows = nbnLines.slice(1).filter(Boolean);
+  check(nbnRows.length === 3 && /\d{4}-\d{2}-\d{2}/.test(nbnRows[0]),
+    'NBN export: one line per record, with an ISO date (' + nbnRows.length + ' rows)');
+  await page.selectOption('#exportFormat', 'tsv');
   await page.keyboard.press('Alt+3');
   const before = await page.locator('.row-checkbox').count();
   await page.locator('#s-code').focus();

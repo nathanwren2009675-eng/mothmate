@@ -653,6 +653,14 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
   .admin-search, .admin-user { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* Backup health: one line verdict, then the two facts behind it */
+.backup-state { margin: 10px 0 0; padding: 10px 14px; border-radius: 10px; font-weight: 600; border: 1px solid var(--green-line); background: var(--green-wash); }
+.backup-state[data-state="ok"] { border-color: #70d4a0; }
+.backup-state[data-state="stale"], .backup-state[data-state="failed"], .backup-state[data-state="none"] { border-color: #e0a29d; background: #fff4d6; color: #7a1d1d; }
+.backup-state[data-state="unproven"] { border-color: #e0b84a; background: #fff4d6; color: #3d2f00; }
+.backup-list { display: grid; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; font-size: 13.5px; }
+.backup-list li { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; border-bottom: 1px solid var(--green-line); padding-bottom: 6px; }
+
 /* ===== Sites page ===== */
 .site-editor { margin: 12px 0 4px; padding: 12px 14px; border: 1px solid var(--green-line); border-radius: 14px; background: rgba(255,255,255,0.7); }
 .site-editor h3 { margin: 0 0 4px; }
@@ -1325,6 +1333,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
           <select id="exportFormat" aria-label="File format for downloads">
             <option value="tsv">Tab-separated (.txt, imports back into MothMate)</option>
             <option value="csv">CSV (.csv, for spreadsheets)</option>
+            <option value="nbn" title="NBN Exchange Format: RecordKey, Taxon, ISO dates, grid reference, recorder. Method, reference and status go into Comment.">NBN Exchange (.csv, for county recorders and iRecord)</option>
           </select>
         </label>
         <button type="button" class="btn-primary" id="setDownload">Download all my records</button>
@@ -1361,6 +1370,12 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 <div id="pageAdmin" class="page">
   <h2>Admin workspace</h2>
   <p class="subtle">This area requires an admin sign-in with your authenticator app. Viewing and downloading are logged. Promote, demote, suspend, delete, password reset and session revocation ask for a fresh code. Deletion always keeps the 30-day recovery period.</p>
+  <section class="set-card wide" aria-labelledby="adminBackupHeading">
+    <h3 id="adminBackupHeading">Backups</h3>
+    <p class="subtle">A private project has no automatic backups, so MothMate makes its own. This reads the log each dump and restore check writes.</p>
+    <div id="adminBackupState" class="backup-state" role="status" aria-live="polite">Checking…</div>
+    <ul id="adminBackupList" class="backup-list"></ul>
+  </section>
   <section class="set-card wide" aria-labelledby="adminSearchHeading">
     <h3 id="adminSearchHeading">Find an account</h3>
     <form id="adminUserSearchForm" class="admin-search">
@@ -1527,6 +1542,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=38"></script>
+<script src="/app.js?v=39"></script>
 </body>
 </html>

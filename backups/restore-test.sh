@@ -71,4 +71,15 @@ if [ "$fail" -eq 0 ]; then
 else
   echo "RESTORE FAILED: see failures above"
 fi
+
+# Record the outcome with the live database, not the throwaway one. A failure to write this must
+# not change the result of the restore check itself.
+if [ -f .env ]; then
+  set -a; . ./.env; set +a
+  if [ -n "${SUPABASE_DB_URL:-}" ]; then
+    "$PGBIN/psql" "$SUPABASE_DB_URL" -qtA -v ON_ERROR_STOP=1 \
+      -c "INSERT INTO public.backup_runs (kind, ok, file_name, tables_checked) VALUES ('restore', $([ "$fail" -eq 0 ] && echo true || echo false), '$(basename "$DUMP")', $checked)" \
+      >/dev/null || echo "Warning: the restore result could not be recorded."
+  fi
+fi
 exit "$fail"

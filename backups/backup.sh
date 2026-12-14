@@ -45,6 +45,13 @@ counts_sql="SELECT format('-- %s: %s rows', tablename,
 gzip -t "$file" || { echo "Backup failed: $file is not a valid gzip archive." >&2; rm -f "$file"; exit 1; }
 echo "Verified gzip archive: $file ($(du -h "$file" | cut -f1))"
 
+# Tell the app this run happened, so a broken nightly job shows up as broken rather than as a
+# green tick nobody checked. A failure here must not throw away a good dump.
+bytes="$(stat -c%s "$file" 2>/dev/null || echo 0)"
+"$PGBIN/psql" "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -qtA \
+  -c "INSERT INTO public.backup_runs (kind, ok, file_name, bytes) VALUES ('dump', true, '$(basename "$file")', $bytes)" \
+  >/dev/null || echo "Warning: the dump is good, but this run could not be recorded (see the Admin page)."
+
 # Retention: the newest KEEP dumps, by date, never by age alone. Daily history lives in the
 # GitHub workflow's artifacts (90 days); keeping weeks of 28 MB dumps in the project fills the
 # workspace for no extra safety. The newest dump is never deleted, even if KEEP is 0.
