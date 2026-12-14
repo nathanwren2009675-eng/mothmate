@@ -1431,7 +1431,16 @@ const loadCache = new Map();          // user id -> { t, body }
 const loadVersion = new Map();        // user id -> counter, so a slow load can't cache an out-of-date answer
 const loadInFlight = new Map();       // user id -> { version, promise }, to coalesce simultaneous cold loads
 const LOAD_TTL_MS = 5 * 60 * 1000, LOAD_CACHE_USERS = 5, LOAD_PAGE = 1000, LOAD_PARALLEL = 6;
-function dropLoadCache(uid) { loadVersion.set(uid, (loadVersion.get(uid) || 0) + 1); loadCache.delete(uid); }
+const dashboardCache = new Map();     // user id + filters -> { t, body }
+const DASHBOARD_TTL_MS = 60 * 1000;
+// Same invalidation as the full list: any write for an account drops its cached totals.
+function dropLoadCache(uid) {
+  loadVersion.set(uid, (loadVersion.get(uid) || 0) + 1);
+  loadCache.delete(uid);
+  for (const key of dashboardCache.keys()) {
+    if (key.startsWith(uid + '|')) dashboardCache.delete(key);
+  }
+}
 function getSharedLoad(uid, version, loader) {
   const active = loadInFlight.get(uid);
   if (active && active.version === version) return active.promise;
@@ -1632,6 +1641,87 @@ app.get('/api/load', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('Load error:', err);
     res.status(500).json({ error: 'Could not load records.' });
+  }
+});
+
+// One page of records, in the order the table shows them. The page itself comes from
+// list_records() so the database does the sorting; see supabase/migrations/20261214120000.
+const pageLimiter = rateLimit(600, 15 * 60 * 1000);
+app.get('/api/records', requireAuth, pageLimiter, async (req, res) => {
+  try {
+    const limit = Number(req.query.limit === undefined ? 10 : req.query.limit);
+    const offset = Number(req.query.offset === undefined ? 0 : req.query.offset);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+      return res.status(400).json({ error: 'Invalid page size.' });
+    }
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1000000) {
+      return res.status(400).json({ error: 'Invalid page offset.' });
+    }
+    const sort = ['date', 'taxon', 'common', 'location', 'code', 'quantity', 'id'].includes(req.query.sort)
+      ? req.query.sort : 'date';
+    const dir = req.query.dir === 'asc' ? 'asc' : 'desc';
+    const { data, error } = await dataDb.rpc('list_records', {
+      p_user_id: req.user.id, p_limit: limit, p_offset: offset, p_sort: sort, p_dir: dir
+    });
+    if (error) throw error;
+    const records = (data || []).map(({ user_id, ...record }) => record);
+    res.json({ records, hasMore: records.length === limit, limit, offset });
+  } catch (err) {
+    console.error('Records page failed:', err);
+    res.status(500).json({ error: 'Could not load that page of records.' });
+  }
+});
+
+// The dashboard's numbers, counted in the database. Same rules as the page: species is the
+// taxon or, when there is none, the common name; a site is a location trimmed and compared
+// without case. Avoids sending every record just to count them.
+app.get('/api/stats', requireAuth, pageLimiter, async (req, res) => {
+  try {
+    const { data, error } = await dataDb.rpc('record_stats', { p_user_id: req.user.id });
+    if (error) throw error;
+    res.json(data || {});
+  } catch (err) {
+    console.error('Stats failed:', err);
+    res.status(500).json({ error: 'Could not load the totals.' });
+  }
+});
+
+// Everything the dashboard shows, counted in the database so it does not have to wait for
+// the record list. Cached per account and filter combination for a minute; any write clears
+// that account's entries (see dropLoadCache), so a new record shows up straight away.
+app.get('/api/dashboard', requireAuth, pageLimiter, async (req, res) => {
+  try {
+    const uid = req.user.id;
+    const group = GROUPS.includes(req.query.group) ? req.query.group : null;
+    let year = null;
+    if (req.query.year && req.query.year !== 'all') {
+      const y = Number(req.query.year);
+      if (!Number.isInteger(y) || y < 1000 || y > 9999) {
+        return res.status(400).json({ error: 'Invalid year.' });
+      }
+      year = y;
+    }
+    const site = typeof req.query.site === 'string' && req.query.site.trim()
+      ? req.query.site.trim().toLowerCase().slice(0, 200) : null;
+    const metric = ['records', 'moths', 'species'].includes(req.query.metric) ? req.query.metric : 'records';
+    const speciesMetric = req.query.speciesMetric === 'moths' ? 'moths' : 'records';
+
+    const key = [uid, group || '', year || '', site || '', metric, speciesMetric].join('|');
+    const hit = dashboardCache.get(key);
+    if (hit && Date.now() - hit.t < DASHBOARD_TTL_MS) return res.json(hit.body);
+
+    const { data, error } = await dataDb.rpc('dashboard_data', {
+      p_user_id: uid, p_group: group, p_year: year, p_site: site,
+      p_metric: metric, p_species_metric: speciesMetric
+    });
+    if (error) throw error;
+    const body = data || {};
+    dashboardCache.set(key, { t: Date.now(), body });
+    if (dashboardCache.size > 200) dashboardCache.delete(dashboardCache.keys().next().value);
+    res.json(body);
+  } catch (err) {
+    console.error('Dashboard failed:', err);
+    res.status(500).json({ error: 'Could not load the dashboard totals.' });
   }
 });
 
@@ -2222,6 +2312,24 @@ function searchAbh(q, limit) {
   return scored.slice(0, limit).map(s => ({ ...s.r, matchedSynonym: s.matchedSynonym }));
 }
 
+// Same lookup against the shared reference list (see supabase/migrations/20261214110000).
+// Returns the same shape as searchAbh so the route does not care where a hit came from.
+// Throws on a database problem: the caller falls back to the in-memory checklist.
+async function searchTaxaDb(q, limit) {
+  const { data, error } = await dataDb.rpc('search_taxa', { p_query: q, p_limit: limit });
+  if (error) throw new Error(error.message);
+  return (data || []).map(r => ({
+    taxon: r.scientific_name,
+    vernacular: r.vernacular || '',
+    code: r.code || '',
+    taxonId: r.taxon_key || '',
+    taxonListItemKey: '',
+    matchedSynonym: r.matched_kind === 'synonym' ? r.matched_name : '',
+    matchedKind: r.matched_kind || '',
+    synonyms: []
+  }));
+}
+
 // ---- NBN Atlas (occurrence records, licence-checked) --------------------------
 const nbnCache = new Map();               // query -> { time, data }
 const NBN_CACHE_MS = 10 * 60 * 1000;
@@ -2301,13 +2409,24 @@ app.get('/api/species-search', requireAuth, async (req, res) => {
   if (q.length < 2 || q.length > 80) return res.json([]);
 
   const group = GROUPS.includes(req.query.group) ? req.query.group : 'Moths';
-  const abh = group === 'Moths' ? searchAbh(q, 20) : [];   // the checklist only covers moths
-  let nbn = [];
-  try {
-    nbn = await searchNbn(q, group);
-  } catch (err) {
+  // Both lookups go out together: the external one is the slower of the two, so the
+  // reference-list query costs nothing extra in wall-clock time.
+  const nbnPromise = searchNbn(q, group).catch(err => {
     console.error('NBN Atlas lookup failed (continuing with ABH only):', err.message);
+    return [];
+  });
+  let abh = [];
+  if (group === 'Moths') {
+    // The reference list is the source of truth; the CSV is only a fallback for a database
+    // that has not been seeded yet or is unreachable.
+    try {
+      abh = await searchTaxaDb(q, 20);
+    } catch (err) {
+      console.error('taxa search failed (using the CSV checklist):', err.message);
+    }
+    if (!abh.length) abh = searchAbh(q, 20);
   }
+  const nbn = await nbnPromise;
   const nbnByTaxon = new Map(nbn.map(n => [n.taxon.toLowerCase(), n]));
 
   const out = abh.map(a => {
@@ -2324,8 +2443,9 @@ app.get('/api/species-search', requireAuth, async (req, res) => {
       source: n ? attributionText(n.dataProviderName) : ''
     };
   });
-  const have = new Set(out.flatMap(o => [o.taxon, ...(abh.find(a => a.taxon === o.taxon)?.synonyms || [])])
-    .map(name => name.toLowerCase()));
+  // Names already covered, so the NBN list cannot add the same species under a synonym.
+  const have = new Set(out.flatMap(o => [o.taxon, o.matchedSynonym]).filter(Boolean).map(n => n.toLowerCase()));
+  for (const r of abhList) for (const s of r.synonyms || []) have.add(s.toLowerCase());
   for (const n of nbn) {
     if (out.length >= 20) break;
     if (have.has(n.taxon.toLowerCase())) continue;

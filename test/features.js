@@ -72,8 +72,36 @@ function record(uuid, taxon) {
   const B = await makeUser('b');
   const uuid = crypto.randomUUID();
 
+  // --- shared reference list -------------------------------------------------
+  // The search now reads taxa/taxon_names, so these prove the app is actually using the
+  // seeded reference rather than only the CSV that ships with it.
+  let r = await call('/api/species-search?q=' + encodeURIComponent('Noctua pronuba'), { token: A.token });
+  const exact = (r.data || [])[0] || {};
+  ok(r.status === 200 && String(exact.taxon).toLowerCase() === 'noctua pronuba',
+    'species search finds an exact scientific name in the reference list', JSON.stringify(exact));
+  ok(exact.taxonId && exact.code, 'the hit carries the stable key and checklist number',
+    JSON.stringify({ taxonId: exact.taxonId, code: exact.code }));
+
+  r = await call('/api/species-search?q=' + encodeURIComponent('Large Yellow Underwing'), { token: A.token });
+  const byEnglish = (r.data || []).find(x => String(x.taxon).toLowerCase() === 'noctua pronuba');
+  ok(r.status === 200 && byEnglish && String(byEnglish.matchedSynonym) === ''
+    && String(byEnglish.vernacular).toLowerCase() === 'large yellow underwing',
+    'species search finds a species by its English name', JSON.stringify(byEnglish || {}));
+
+  r = await call('/api/species-search?q=' + encodeURIComponent('73.342'), { token: A.token });
+  ok(r.status === 200 && (r.data || []).some(x => String(x.taxon).toLowerCase() === 'noctua pronuba'),
+    'species search finds a species by its checklist number', JSON.stringify(r.data));
+
+  r = await call('/api/species-search?q=' + encodeURIComponent('%'), { token: A.token });
+  ok(r.status === 200 && Array.isArray(r.data) && r.data.length === 0,
+    'a wildcard character is searched literally, not as a pattern', JSON.stringify(r.data));
+
+  r = await call('/api/species-search?q=' + encodeURIComponent('zzzz not a moth'), { token: A.token });
+  ok(r.status === 200 && Array.isArray(r.data) && r.data.length === 0,
+    'species search returns nothing for text that is not a name', JSON.stringify(r.data));
+
   // --- import ---------------------------------------------------------------
-  let r = await call('/api/records/batch', { method: 'POST', token: A.token, body: { records: [record(uuid, 'Probe moth')] } });
+  r = await call('/api/records/batch', { method: 'POST', token: A.token, body: { records: [record(uuid, 'Probe moth')] } });
   ok(r.status === 200 && r.data.saved === 1 && r.data.skipped === 0, 'import stores a new record', JSON.stringify(r.data));
 
   r = await call('/api/records/batch', { method: 'POST', token: A.token, body: { records: [record(uuid, 'Probe moth')] } });
