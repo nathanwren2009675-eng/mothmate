@@ -113,7 +113,7 @@ const server = http.createServer(async (req, res) => {
       });
       return json({ sites: siteDb, conflicts: [], invalid: [] });
     }
-    if (u.pathname === '/api/sites/nearest') return json({ threshold_m: 100, nearest: nearbySite });
+    if (u.pathname === '/api/sites/nearest') return json({ threshold_m: 100, nearest: nearbySite ? { ...nearbySite, threshold_m: 100 } : null });
     if (u.pathname === '/api/dashboard/sites') {
       const group = u.searchParams.get('group'), year = u.searchParams.get('year');
       const rows = new Map();
@@ -441,6 +441,9 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   // ---------- Sites page: add, search, sort, rename with a consequence prompt, remove ----------
   { await page.click('#btnSites');
     await page.waitForSelector('#siteList tr');
+    check(await page.locator('#btnSites').getAttribute('aria-current') === 'page' &&
+      await page.locator('#btnDashboard').getAttribute('aria-current') === null,
+    'navigation: the showing page is the one marked current');
     await page.fill('#site-vc', 'VC Test');            // typed first, so no lookup is needed
     await page.fill('#site-name', 'Garden');
     await page.fill('#site-grid', 'TM59');
@@ -515,6 +518,19 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   const mapAttribution = await page.locator('#siteMap .maplibregl-ctrl-attrib').innerText();
   check(mapAttribution.includes('OpenFreeMap') && mapAttribution.includes('OpenStreetMap'),
     'site map: map attribution identifies the tile provider and OpenStreetMap contributors');
+  { const sizes = await page.locator('#siteMap .maplibregl-ctrl-group button').evaluateAll(els =>
+      els.map(el => el.getBoundingClientRect().height));
+    check(sizes.length > 0 && sizes.every(h => h >= 44), 'site map: zoom controls are at least 44px tall ' + JSON.stringify(sizes));
+    check(await page.locator('#siteMap').getAttribute('role') === 'region' &&
+      (await page.locator('#siteMapKeys').innerText()).includes('arrow keys'),
+    'site map: the map is a labelled region with keyboard instructions');
+    const url = page.url();
+    check(!/\d{1,3}\.\d{3,}/.test(url), 'site map: coordinates never appear in the page address');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const moved = await page.evaluate(() => getComputedStyle(document.getElementById('toggleSiteMap')).transitionDuration);
+    check(parseFloat(moved) <= 0.001, 'motion: reduced motion switches transitions off, got ' + moved);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+  }
   await page.click('#toggleSiteMap');
   check(await page.locator('#siteMap').isHidden() && await page.locator('#toggleSiteMap').getAttribute('aria-expanded') === 'false',
     'site map: hide control preserves a collapsed accessible state');

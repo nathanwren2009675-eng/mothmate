@@ -2070,13 +2070,23 @@ const isAdmin = Boolean(auth && auth.user && auth.user.role === 'admin');
 adminMenuButton.hidden = !isAdmin;
 adminMenuDivider.hidden = !isAdmin;
 document.querySelectorAll('nav button, #btnSettings, #btnAdmin').forEach(btn => {
-  btn.onclick = () => {
-    document.querySelectorAll('nav button, #btnSettings, #btnAdmin').forEach(b => b.classList.remove('active'));
+  btn.onclick = event => {
+    document.querySelectorAll('nav button, #btnSettings, #btnAdmin').forEach(b => {
+      b.classList.remove('active');
+      b.removeAttribute('aria-current');       // screen readers hear which page is showing
+    });
     btn.classList.add('active');
+    btn.setAttribute('aria-current', 'page');
     const pageId = btn.id.replace('btn', 'page');
     document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
     document.getElementById(pageId).classList.add('active');
     closeHeaderMenu();
+    // A keyboard user lands on the new page's heading rather than staying on the menu.
+    const heading = document.querySelector(`#${pageId} h2`);
+    if (heading && event && event.detail === 0 && pageId !== 'pageAdd') {
+      heading.setAttribute('tabindex', '-1');
+      heading.focus();
+    }
     
     if (pageId === 'pageAll') loadRecordsIfNeeded().then(renderAllRecords);
     if (pageId === 'pageSites') loadServerSites().then(renderSiteList).catch(() => {});
@@ -3851,7 +3861,8 @@ function openSiteDecision(record, point, nearest, lookupError) {
     status.textContent = `Nearby sites could not be checked: ${lookupError}. You can save the record without a site.${accuracy}`;
     addButton.hidden = true;
   } else if (nearest) {
-    status.textContent = `A saved site is about ${Math.round(nearest.distance_m)} m away.${accuracy} Add a new site, use the nearby site, or save without a site.`;
+    const within = nearest.threshold_m || 100;
+    status.textContent = `A saved site is about ${Math.round(nearest.distance_m)} m away, within the ${within} m match distance.${accuracy} Add a new site, use the nearby site, or save without a site.`;
     addButton.hidden = false;
   } else {
     status.textContent = `No saved site was found within 100 m.${accuracy} Add this as a new site or save without a site.`;
@@ -3885,7 +3896,7 @@ async function prepareNewRecord(record) {
   let nearest = null, lookupError = null;
   try {
     const result = await siteRequest('/api/sites/nearest', 'POST', { latitude: point.lat, longitude: point.lng });
-    nearest = result.nearest || null;
+    nearest = result.nearest ? { ...result.nearest, threshold_m: result.threshold_m } : null;
   } catch (error) {
     lookupError = error.message;
   }

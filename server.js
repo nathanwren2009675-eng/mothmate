@@ -242,6 +242,12 @@ const refreshLimiter = rateLimit(120, 15 * 60 * 1000);
 // itself out after the same period.
 const SESSION_IDLE_MS = 30 * 60 * 1000;
 const LAST_SEEN_WRITE_MS = 60 * 1000;          // at most one write a minute per account
+// How close a record's location must be to a saved site before the page offers that site.
+// 100 m by default; set NEARBY_SITE_RADIUS_M to change it (5 m to 5 km).
+const NEARBY_SITE_RADIUS_M = (() => {
+  const n = Number(process.env.NEARBY_SITE_RADIUS_M);
+  return Number.isFinite(n) && n >= 5 && n <= 5000 ? Math.round(n) : 100;
+})();
 const IDLE_MESSAGE = 'You were signed out after 30 minutes of inactivity. Please sign in again.';
 
 // ---- authentication -----------------------------------------------------------
@@ -1383,10 +1389,10 @@ app.post('/api/sites/nearest', requireAuth, async (req, res) => {
       p_user_id: req.user.id,
       p_latitude: latitude,
       p_longitude: longitude,
-      p_radius_m: 100
+      p_radius_m: NEARBY_SITE_RADIUS_M
     });
     if (error) throw error;
-    res.json({ threshold_m: 100, nearest: Array.isArray(data) ? data[0] || null : null });
+    res.json({ threshold_m: NEARBY_SITE_RADIUS_M, nearest: Array.isArray(data) ? data[0] || null : null });
   } catch (err) {
     console.error('Nearest site lookup failed:', err);
     res.status(500).json({ error: 'Could not check nearby sites.' });

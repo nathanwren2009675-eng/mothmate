@@ -56,6 +56,10 @@ function fitToFeatures(map, features) {
   });
 }
 
+// Movement is switched off when the operating system asks for reduced motion: the map still
+// works, it just jumps instead of gliding.
+const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 export async function createSiteMap(container, featureCollection) {
   await loadStylesheet();
   const map = new MapLibreMap({
@@ -65,7 +69,8 @@ export async function createSiteMap(container, featureCollection) {
     zoom: 5.3,
     minZoom: 4,
     maxZoom: 13,
-    attributionControl: false
+    attributionControl: false,
+    keyboard: true
   });
   map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
   map.addControl(new AttributionControl({ compact: false, customAttribution: ATTRIBUTION }), 'bottom-right');
@@ -125,16 +130,21 @@ export async function createSiteMap(container, featureCollection) {
           });
           map.on('click', 'site-clusters', event => {
             const feature = event.features && event.features[0];
-            if (feature) map.easeTo({ center: feature.geometry.coordinates, zoom: Math.min(map.getZoom() + 2, 13) });
+            if (!feature) return;
+            const next = { center: feature.geometry.coordinates, zoom: Math.min(map.getZoom() + 2, 13) };
+            if (reduceMotion()) map.jumpTo(next); else map.easeTo(next);
           });
           map.on('click', 'site-points', event => {
             const feature = event.features && event.features[0];
             if (!feature) return;
             const { siteName, recordCount } = feature.properties;
-            new Popup({ closeButton: true, closeOnClick: true })
+            const popup = new Popup({ closeButton: true, closeOnClick: true })
               .setLngLat(feature.geometry.coordinates)
-              .setHTML(`<strong>${escapeHtml(siteName)}</strong><br>${Number(recordCount).toLocaleString()} record${Number(recordCount) === 1 ? '' : 's'}`)
-              .addTo(map);
+              .setHTML(`<strong>${escapeHtml(siteName)}</strong><br>${Number(recordCount).toLocaleString()} record${Number(recordCount) === 1 ? '' : 's'}`);
+            popup.addTo(map);
+            // The popup is the only place a site name appears on the map, so it is announced.
+            const el = popup.getElement();
+            if (el) { el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Site details'); }
           });
           for (const layer of ['site-clusters', 'site-points']) {
             map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });

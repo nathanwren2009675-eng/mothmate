@@ -32,10 +32,12 @@
   --green-line: #b8f0d0;
   --green-wash: #d4f8e4;
 }
-* { margin: 0; padding: 0; box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+* { margin: 0; padding: 0; box-sizing: border-box; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
 body { background: var(--bg-main); color: var(--green-dark); line-height: 1.6; min-height: 100vh; display: flex; flex-direction: column; }
-h2 { color: var(--green-dark); font-weight: 600; font-size: 20px; }
-.subtle { color: #0a4022; font-size: 13px; margin-top: 2px; max-width: 900px; line-height: 1.45; }
+h2 { color: var(--green-dark); font-weight: 650; font-size: clamp(1.15rem, 1rem + .6vw, 1.45rem); line-height: 1.25; letter-spacing: -.01em; }
+h3 { color: var(--green-dark); font-weight: 650; line-height: 1.3; }
+table td, .stat-value, .counts strong, #setCount { font-variant-numeric: tabular-nums; }
+.subtle { color: #0a4022; font-size: 13.5px; margin-top: 2px; max-width: 72ch; line-height: 1.55; }
 .top-header {
   background: var(--header-bg);
   color: #fff;
@@ -169,7 +171,7 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
 .btn-ghost { background: transparent; border: none; color: var(--header-bg); font-size: 14px; cursor: pointer; padding: 10px 6px; }
 .btn-ghost:hover { color: #031f0e; }
 .status { margin-top: 8px; font-size: 14px; min-height: 20px; }
-.error { color: #e04040; }
+.error { color: #b3261e; }
 .success { color: var(--header-bg); }
 .counts { display: flex; gap: 20px; margin: 4px 0 8px; font-size: 14px; }
 .count-total { color: #0a4022; }
@@ -691,6 +693,20 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 .dl-format select { max-width: 100%; }
 .set-actions .dl-format { flex: 1 1 260px; }
 @media (max-width: 700px) { .set-actions .dl-format { flex-basis: 100%; } .dl-format select { width: 100%; } }
+#siteMap .maplibregl-ctrl-group button { width: 44px; height: 44px; }
+#siteMap .maplibregl-ctrl-attrib { font-size: 12px; line-height: 1.45; }
+#siteMap canvas:focus-visible { outline: 3px solid var(--green-main); outline-offset: 2px; }
+#siteMap .maplibregl-popup-content { color: var(--green-dark); font-size: 13px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}
+/* touch screens: every navigation target is at least 44px tall */
+@media (pointer: coarse) {
+  nav button { min-height: 44px; }
+  .header-menu button { min-height: 44px; }
+}
+/* long commentary is easier to read at a sensible measure */
+.page > p, .dash-card > p, .set-card > p { max-width: 72ch; }
 </style>
 </head>
 <body class="logged-out">
@@ -756,7 +772,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     </div>
   </div>
   <nav>
-    <button id="btnDashboard" aria-keyshortcuts="Alt+1" title="Alt+1" class="active">Dashboard</button>
+    <button id="btnDashboard" aria-keyshortcuts="Alt+1" title="Alt+1" class="active" aria-current="page">Dashboard</button>
     <button id="btnAdd" aria-keyshortcuts="Alt+2" title="Alt+2">Add Record</button>
     <button id="btnAll" aria-keyshortcuts="Alt+3" title="Alt+3">All Records</button>
     <button id="btnSites" aria-keyshortcuts="Alt+4" title="Alt+4">Sites</button>
@@ -828,7 +844,8 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <p class="subtle">Map tiles load from <a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> only when you choose to show the map. The tile provider can infer the approximate area being viewed; OpenFreeMap says it does not store IP addresses in access logs by default, but may process them in error or security logs. <a href="https://openfreemap.org/privacy/" target="_blank" rel="noopener noreferrer">Privacy</a> · <a href="https://openfreemap.org/tos/" target="_blank" rel="noopener noreferrer">Terms</a>. Site markers use grid-square centres and are not sent as record data.</p>
     <p class="subtle">Map rendering library: MapLibre GL JS, licensed under <a href="/licenses/maplibre-gl.txt">BSD-3-Clause</a>.</p>
     <p id="siteMapStatus" class="subtle" role="status" aria-live="polite">The map is not loaded. Choose “Load site map” to request map tiles.</p>
-    <div id="siteMap" hidden aria-label="Map of recording sites"></div>
+    <p class="subtle" id="siteMapKeys">When the map has focus, the arrow keys move it, plus and minus zoom, and Tab reaches the zoom buttons. Each site is also listed below the map in text.</p>
+    <div id="siteMap" role="region" aria-label="Map of recording sites" aria-describedby="siteMapKeys" hidden></div>
     <ul id="siteMapSummary" class="subtle" aria-label="Recording site summary" hidden></ul>
   </section>
 </div>
@@ -1475,6 +1492,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=28"></script>
+<script src="/app.js?v=31"></script>
 </body>
 </html>

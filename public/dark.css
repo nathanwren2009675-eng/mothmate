@@ -2,6 +2,7 @@
 html[data-theme="dark"] { color-scheme: dark; }
 html[data-theme="dark"] body { background: #122117; color: #d4f4e1; }
 html[data-theme="dark"] h2 { color: #d4f4e1; }
+html[data-theme="dark"] h3 { color: #d4f4e1; }
 html[data-theme="dark"] .subtle { color: #caf2dc; }
 html[data-theme="dark"] .logo { background: #1c2920; }
 html[data-theme="dark"] nav button.active { border-bottom-color: #203126; }
@@ -39,6 +40,7 @@ html[data-theme="dark"] .btn-secondary { background: #1c2920; color: #d4f4e1; bo
 html[data-theme="dark"] .btn-secondary:hover { background: #15271d; }
 html[data-theme="dark"] .btn-ghost { color: #d4f4e1; }
 html[data-theme="dark"] .btn-ghost:hover { color: #dcf6e6; }
+html[data-theme="dark"] .error { color: #e3938f; }
 html[data-theme="dark"] .success { color: #d4f4e1; }
 html[data-theme="dark"] .count-total { color: #caf2dc; }
 html[data-theme="dark"] .count-filtered { color: #d4f4e1; }
@@ -246,6 +248,8 @@ html[data-theme="dark"] .species-list .sp-meta { color: #a8e4c3; }
 html[data-theme="dark"] .species-list .sp-empty { color: #a8e4c3; }
 html[data-theme="dark"] .top-list button.top-site { color: #d4f4e1; }
 html[data-theme="dark"] .dl-format { color: #d4f4e1; }
+html[data-theme="dark"] #siteMap canvas:focus-visible { outline: 3px solid #6ecf99; }
+html[data-theme="dark"] #siteMap .maplibregl-popup-content { color: #d4f4e1; }
 
 /* Buttons and chips that are dark green in the light theme become a clearer mid green on the dark page. */
 html[data-theme="dark"] .btn-primary, html[data-theme="dark"] .import-btn { background: #14803f; border-color: #14803f; color: #fff; }
