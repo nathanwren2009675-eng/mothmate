@@ -311,6 +311,17 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await page.click('#btnMenuToggle');
     check(await page.isVisible('#headerMenu') && await page.getAttribute('#btnMenuToggle', 'aria-expanded') === 'true',
       'navigation: hamburger opens the manage menu on a phone');
+    // Every page must fit a 375px phone without sideways scrolling, including the new
+    // header row that holds each page's own controls.
+    { const wide = [];
+      for (const id of ['btnDashboard', 'btnAdd', 'btnAll', 'btnImport']) {
+        await page.click('#' + id);
+        await page.waitForTimeout(120);
+        const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        if (over > 1) wide.push(id + ':' + over + 'px');
+      }
+      check(wide.length === 0, 'phone: no page scrolls sideways at 375px ' + JSON.stringify(wide)); }
+    await page.click('#btnMenuToggle');
     await page.click('#btnManageSites');
     check(await page.locator('#pageSites').evaluate(el => el.classList.contains('active')),
       'navigation: phone hamburger opens Manage sites');
