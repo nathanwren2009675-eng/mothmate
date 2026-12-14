@@ -481,6 +481,25 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await page.locator('#siteList tr').count() > 0, 'navigation: Manage sites opens the Sites page');
   check(await page.locator('nav #btnSites').count() === 0 && await page.locator('#headerMenu #btnSites').count() === 1,
     'navigation: Sites sits in the Manage menu, not the main bar');
+  // Horizontal alignment: a page title, the panels under it and the right-hand controls share
+  // one pair of edges, and the whole page stays centred on a wide screen.
+  { const drift = [];
+    for (const id of ['btnDashboard', 'btnAll']) {
+      await page.click('#' + id); await page.waitForTimeout(150);
+      const r = await page.evaluate(() => {
+        const pageId = [...document.querySelectorAll('.page')].find(p => p.classList.contains('active')).id;
+        const page = document.getElementById(pageId);
+        const head = page.querySelector('.page-head h2');
+        const panel = page.querySelector('.set-card, .dash-card, .filter-panel, .table-wrap');
+        const tools = page.querySelector('.page-tools');
+        const box = page.getBoundingClientRect();
+        return { pageId, head: head && head.getBoundingClientRect().left, panel: panel && panel.getBoundingClientRect().left,
+          toolsRight: tools && tools.getBoundingClientRect().right, pageRight: box.right, pageLeft: box.left };
+      });
+      if (r.head !== null && r.panel !== null && Math.abs(r.head - r.panel) > 1) drift.push(`${r.pageId} left ${r.head} vs ${r.panel}`);
+      if (r.toolsRight !== null && Math.abs(r.toolsRight - (r.pageRight - 24)) > 1) drift.push(`${r.pageId} right ${r.toolsRight}`);
+    }
+    check(drift.length === 0, 'layout: page titles, panels and header controls share their edges ' + JSON.stringify(drift)); }
 
   // ---------- Sites page: add, search, sort, rename with a consequence prompt, remove ----------
   { await page.click('#btnMenuToggle'); await page.click('#btnSites');

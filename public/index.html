@@ -74,7 +74,7 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
 .header-menu button { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--green-dark); text-align: left; font: inherit; cursor: pointer; }
 .header-menu button:hover, .header-menu button:focus-visible { background: var(--green-wash); }
 .header-menu hr { margin: 8px 0; border: 0; border-top: 1px solid var(--green-pale); }
-.page { display: none; padding: var(--space-4) var(--space-5) var(--space-6); max-width: 1600px; }
+.page { display: none; padding: var(--space-4) var(--space-5) var(--space-6); max-width: 1600px; width: 100%; margin-inline: auto; }
 .page-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-3) var(--space-5); align-items: end; padding-bottom: var(--space-4); margin-bottom: var(--space-4); border-bottom: 1px solid var(--green-line); }
 .page-head h2 { margin: 0; }
 .page-help > summary { cursor: pointer; color: var(--green-mid); font-size: 14px; font-weight: 600; margin-top: var(--space-1); }
@@ -191,7 +191,7 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
 .status { margin-top: 8px; font-size: 14px; min-height: 20px; }
 .error { color: #b3261e; }
 .success { color: var(--header-bg); }
-.counts { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0 0 var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid var(--green-line); border-radius: 10px; background: rgba(255,255,255,0.55); font-size: 14px; }
+.counts { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0 0 var(--space-3); padding: var(--space-2) var(--space-4); border: 1px solid var(--green-line); border-radius: 10px; background: rgba(255,255,255,0.55); font-size: 14px; }
 .count-total { color: #0a4022; }
 .count-filtered { color: var(--header-bg); font-weight: 600; }
 .clear-btn {
@@ -255,8 +255,8 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
   text-transform: uppercase;
   white-space: nowrap;
 }
-.records-table thead .head-row th:first-child { border-top-left-radius: 14px; padding-left: 20px; }
-.records-table thead .head-row th:last-child { border-top-right-radius: 14px; padding-right: 20px; }
+.records-table thead .head-row th:first-child { border-top-left-radius: 14px; padding-left: 16px; }
+.records-table thead .head-row th:last-child { border-top-right-radius: 14px; padding-right: 16px; }
 .records-table td {
   padding: 12px 10px;
   border-bottom: 1px solid #b8f0d0;
@@ -266,8 +266,8 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
   vertical-align: top;
   letter-spacing: 0.2px;
 }
-.records-table td:first-child { padding-left: 20px; }
-.records-table td:last-child { padding-right: 20px; }
+.records-table td:first-child { padding-left: 16px; }
+.records-table td:last-child { padding-right: 16px; }
 .records-table tbody tr:hover { background: #d4f8e4; }
 .records-table .c-date { white-space: nowrap; }
 .records-table .c-common { font-weight: 700; color: var(--green-dark); }
@@ -1619,6 +1619,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=43"></script>
+<script src="/app.js?v=44"></script>
 </body>
 </html>
