@@ -4,9 +4,7 @@ node_modules/
 .DS_Store
 backups/*.sql.gz
 
-# initial Next.js/CRA build output (unused)
-.next/
-out/
+# benchmark output is regenerated, never committed
 benchmark/*.json
 .freecode-source-ready
 .freecode/
