@@ -87,6 +87,22 @@ const server = http.createServer(async (req, res) => {
       adminDeletionCalls++; adminTarget.deletion_requested_at = new Date().toISOString();
       return json({ success: true, deletion_requested_at: adminTarget.deletion_requested_at, permanent_deletion_at: new Date(Date.now() + 30 * 86400000).toISOString() });
     }
+    if (u.pathname === '/api/sites' && req.method === 'GET') return json({ sites: siteDb });
+    if (u.pathname === '/api/sites' && req.method === 'POST') {
+      const b = await body(req);
+      const site = { id: '00000000-0000-4000-8000-' + String(siteDb.length + 1).padStart(12, '0'), ...b };
+      siteDb.push(site);
+      return json({ site }, 201);
+    }
+    if (/^\/api\/sites\/[^/]+$/.test(u.pathname) && (req.method === 'PATCH' || req.method === 'DELETE')) {
+      const id = u.pathname.split('/').pop();
+      const index = siteDb.findIndex(site => site.id === id);
+      if (index === -1) return json({ error: 'Site not found.' }, 404);
+      if (req.method === 'DELETE') { siteDb.splice(index, 1); return json({ success: true }); }
+      const b = await body(req);
+      siteDb[index] = { ...siteDb[index], ...b };
+      return json({ site: siteDb[index] });
+    }
     if (u.pathname === '/api/sites/sync') {
       siteSyncCalls++;
       const b = await body(req);
@@ -142,7 +158,7 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === '/api/species-search') {
       speciesSearchCalls++;
       const q = String(u.searchParams.get('q') || '').toLowerCase();
-      if (q === 'noctua oldname') return json([{
+      if (q === 'noctua pronuba' || q === 'noctua oldname') return json([{
         taxon: 'Noctua pronuba', vernacular: 'Large Yellow Underwing', code: '73.342',
         taxonId: 'NBNSYS0001', taxonListItemKey: '100', matchedSynonym: 'Noctua oldname'
       }]);
@@ -272,7 +288,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     check(await page.isVisible('#headerMenu') && await page.getAttribute('#btnMenuToggle', 'aria-expanded') === 'true',
       'navigation: hamburger opens the manage menu on a phone');
     await page.click('#btnManageSites');
-    check(await page.locator('#pageAdd').evaluate(el => el.classList.contains('active')),
+    check(await page.locator('#pageSites').evaluate(el => el.classList.contains('active')),
       'navigation: phone hamburger opens Manage sites');
     await ctx.close(); }
 
@@ -418,9 +434,56 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.locator('#headerMenu').isVisible() && await page.locator('#btnMenuToggle').getAttribute('aria-expanded') === 'true',
     'navigation: hamburger opens the accessible manage menu');
   await page.click('#btnManageSites');
-  check(await page.locator('#pageAdd').evaluate(el => el.classList.contains('active')) &&
-    await page.locator('#panelSites').isVisible(), 'navigation: Manage sites opens its panel from the hamburger');
-  await page.click('#btnCloseSites');
+  check(await page.locator('#pageSites').evaluate(el => el.classList.contains('active')) &&
+    await page.locator('#siteList tr').count() > 0, 'navigation: Manage sites opens the Sites page');
+  check(await page.locator('nav #btnSites').count() === 1, 'navigation: Sites has its own tab');
+
+  // ---------- Sites page: add, search, sort, rename with a consequence prompt, remove ----------
+  { await page.click('#btnSites');
+    await page.waitForSelector('#siteList tr');
+    await page.fill('#site-vc', 'VC Test');            // typed first, so no lookup is needed
+    await page.fill('#site-name', 'Garden');
+    await page.fill('#site-grid', 'TM59');
+    await page.click('#btnAddSite');
+    await page.waitForFunction(() => document.getElementById('siteList').textContent.includes('Garden'));
+    const gardenRow = page.locator('#siteList tr', { hasText: 'Garden' }).first();
+    check((await gardenRow.innerText()).includes('TM59'), 'sites: a new site is listed with its grid reference');
+    check((await gardenRow.locator('td.c-count').innerText()).trim() === '3',
+      'sites: each site shows how many saved records carry its name');
+
+    await page.fill('#siteSearch', 'zzz-no-such-site');
+    check((await page.locator('#siteList').innerText()).includes('No sites saved yet'),
+      'sites: search hides sites that do not match');
+    await page.fill('#siteSearch', '');
+    await page.waitForFunction(() => document.getElementById('siteList').textContent.includes('Garden'));
+
+    await page.selectOption('#siteSortField', 'count');
+    check((await page.locator('#siteSortDir').innerText()).includes('High to low'), 'sites: sorting by record count starts with the largest');
+    await page.click('#siteSortDir');
+    check((await page.locator('#siteSortDir').innerText()).includes('Low to high'), 'sites: the sort direction button flips the order');
+    await page.selectOption('#siteSortField', 'name');
+
+    await gardenRow.locator('button[data-edit]').click();
+    check(await page.inputValue('#site-name') === 'Garden' && await page.inputValue('#site-grid') === 'TM59',
+      'sites: Edit loads the site into the form');
+    await page.fill('#site-name', 'Garden renamed');
+    let dialogText = '';
+    page.once('dialog', dialog => { dialogText = dialog.message(); dialog.accept(); });
+    await page.click('#btnAddSite');
+    await page.waitForFunction(() => document.getElementById('siteList').textContent.includes('Garden renamed'));
+    check(dialogText.includes('3 records') && dialogText.includes('keep the place name'),
+      'sites: renaming warns how many records keep their original place name ' + JSON.stringify(dialogText));
+    check(db.every(r => r.location !== 'Garden renamed'), 'sites: renaming a site never rewrites saved records');
+    check(siteDb.some(s => s.name === 'Garden renamed'), 'sites: the rename is saved to the account');
+
+    dialogText = '';
+    page.once('dialog', dialog => { dialogText = dialog.message(); dialog.accept(); });
+    await page.locator('#siteList tr', { hasText: 'Garden renamed' }).first().locator('button[data-site]').click();
+    await page.waitForFunction(() => !document.getElementById('siteList').textContent.includes('Garden renamed'));
+    check(dialogText.includes('Remove “Garden renamed”') && !siteDb.some(s => s.name === 'Garden renamed'),
+      'sites: removing a saved site is confirmed and removes only the site entry');
+    await page.click('#btnAll'); }
+  await page.click('#btnAll');
   const mapTileRequests = [];
   await page.route('https://tiles.openfreemap.org/**', async route => {
     mapTileRequests.push(route.request().url());
@@ -461,6 +524,18 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await page.locator('#addHeading').innerText() === 'Edit biological record' &&
     await page.locator('#f-taxon').inputValue() === 'Taxon 1' &&
     await page.locator('#f-qty').inputValue() === '1', 'edit record: opens the shared form with the selected record populated');
+  // Every stored box must come back exactly as saved, and nothing may be auto-filled over it.
+  { const expect = db.find(r => String(r.id) === '1');
+    const got = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#addForm [name]')]
+      .map(el => [el.name, el.value])));
+    const wrong = Object.keys(got).filter(k => k !== 'record_group' && String(expect[k] ?? '') !== got[k]);
+    check(wrong.length === 0, 'edit record: every field is populated from the record ' + JSON.stringify(wrong.map(k => [k, expect[k], got[k]])));
+    await page.waitForTimeout(700);   // long enough for a debounced autofill to fire if one were triggered
+    const after = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#addForm [name]')]
+      .map(el => [el.name, el.value])));
+    const drifted = Object.keys(after).filter(k => after[k] !== got[k]);
+    check(drifted.length === 0, 'edit record: opening the form does not trigger autofill ' + JSON.stringify(drifted));
+  }
   await page.locator('#f-comment').fill('Edited from the records list');
   await page.locator('#addForm button[type="submit"]').click();
   await page.waitForFunction(() => window.location.pathname === '/' && document.getElementById('pageAll').classList.contains('active') && document.querySelector('#allList tr'));
@@ -469,6 +544,20 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(db.length === 3 && db.find(r => String(r.id) === '1').comment === 'Edited from the records list',
     'edit record: saves changes to the existing record without adding a new row');
   check(await page.locator('#pageAll').evaluate(el => el.classList.contains('active')), 'edit record: returns to the records list after saving');
+  // Editing a record whose group differs from the one showing in the form must still
+  // populate exactly, including the stage options that get rebuilt for the group.
+  { await page.click('#btnAdd');
+    await page.locator('.group-row .seg[data-group="Plants"]').click();
+    await page.click('#btnAll');
+    await page.locator('.row-edit[data-id="1"]').click();
+    const got = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#addForm [name]')]
+      .map(el => [el.name, el.value])));
+    const expect = db.find(r => String(r.id) === '1');
+    const wrong = ['record_group', 'stage', 'taxon', 'common', 'code', 'method', 'sex']
+      .filter(k => String(expect[k] ?? '') !== got[k]);
+    check(wrong.length === 0, 'edit record: switching group first still populates the record ' + JSON.stringify(wrong.map(k => [k, expect[k], got[k]])));
+    await page.click('#btnCancelEdit');
+  }
   await page.locator('.row-edit[data-id="2"]').click();
   await page.click('#btnCancelEdit');
   check(await page.locator('#pageAll').evaluate(el => el.classList.contains('active')) &&
@@ -737,7 +826,8 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
 
   // shortcuts
   await page.keyboard.press('Alt+2'); check(await page.locator('#btnAdd.active').count() === 1, 'shortcut Alt+2 opens Add Record');
-  await page.keyboard.press('Alt+5'); check(await page.locator('#btnSettings.active').count() === 1, 'shortcut Alt+5 opens Settings');
+  await page.keyboard.press('Alt+6'); check(await page.locator('#btnSettings.active').count() === 1, 'shortcut Alt+6 opens Settings');
+  await page.keyboard.press('Alt+4'); check(await page.locator('#btnSites.active').count() === 1, 'shortcut Alt+4 opens Sites');
   await page.keyboard.press('Alt+1'); check(await page.locator('#btnDashboard.active').count() === 1, 'shortcut Alt+1 opens Dashboard');
   await page.keyboard.press('Alt+3');
 
@@ -779,7 +869,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.click('#deletedRecordsClose');
 
   // text size, column search, download dialog (features that were already in the app)
-  await page.keyboard.press('Alt+5');
+  await page.keyboard.press('Alt+6');
   const fs0 = await page.evaluate(() => document.body.style.zoom);
   await page.selectOption('#pf-size', 'large');
   const fs1 = await page.evaluate(() => document.body.style.zoom);
@@ -870,7 +960,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.locator('#searchRecordsHeading').innerText() === 'Search records', 'search: Clear All Filters removes multi-value selections');
 
   // colour theme: Match my device / Light / Dark
-  await page.keyboard.press('Alt+5');
+  await page.keyboard.press('Alt+6');
   const dark = () => page.evaluate(() => { const c = getComputedStyle(document.body).backgroundColor.match(/\d+/g).map(Number); return c.reduce((a, b) => a + b, 0) / 3 < 80; });
   const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
   check(await theme() === 'light' && !(await dark()), 'theme: starts light on a light device');
@@ -909,7 +999,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.evaluate(() => localStorage.getItem('mothmate.theme')) === 'dark', 'theme: the choice is remembered');
   await page.reload({ waitUntil: 'domcontentloaded' });
   check(await theme() === 'dark', 'theme: still dark straight after a reload (no flash of light)');
-  await page.waitForSelector('#btnAll'); await page.keyboard.press('Alt+5');
+  await page.waitForSelector('#btnAll'); await page.keyboard.press('Alt+6');
   await page.selectOption('#pf-theme', 'auto'); await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark', null, { timeout: 3000 }).catch(() => {});
   check(await theme() === 'dark' && await dark(), 'theme: "Match my device" follows a dark device');
@@ -1080,6 +1170,23 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.locator('.settings-fields').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 1), 'settings: preference controls stack on mobile');
   const small = await page.evaluate(() => [...document.querySelectorAll('nav button, .toast button')].filter(b => b.offsetParent && b.getBoundingClientRect().height < 32).length);
   check(small === 0, 'phone width: main buttons are at least 32px tall');
+
+  // An imported record can hold a name but no code or vernacular. Editing it must fill those
+  // two boxes from the species reference and leave the stored name alone.
+  { const original = { ...db[2] };
+    db[2] = { ...db[2], taxon: 'Noctua pronuba', common: '', code: '' };
+    const c3 = await browser.newContext(); await c3.addInitScript(a => { try { localStorage.setItem('mothmate.auth', JSON.stringify(a)); } catch {} }, auth);
+    const p3 = await c3.newPage(); await p3.goto(base + '/'); await p3.click('#btnAll');
+    await p3.waitForSelector('.row-edit[data-id="3"]');
+    await p3.locator('.row-edit[data-id="3"]').click();
+    await p3.waitForFunction(() => document.getElementById('f-code').value === '73.342');
+    const filled = await p3.evaluate(() => ({
+      taxon: document.getElementById('f-taxon').value, common: document.getElementById('f-common').value,
+      code: document.getElementById('f-code').value
+    }));
+    check(filled.taxon === 'Noctua pronuba' && filled.common === 'Large Yellow Underwing' && filled.code === '73.342',
+      'edit record: a missing code and vernacular are filled from the species reference ' + JSON.stringify(filled));
+    await c3.close(); db[2] = original; }
 
   check(errs.length === 0, 'whole signed-in run: no script or CSP errors ' + JSON.stringify(errs));
   await browser.close(); server.close();

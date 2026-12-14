@@ -187,6 +187,7 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
 .filter-help { margin: 3px 0 0; color: #557061; font-size: 12px; }
 .record-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 12px; padding-top: 12px; }
 .filter-control { min-width: 0; }
+.filter-control.filter-wide { grid-column: span 2; }
 .filter-control label { display: block; margin-bottom: 4px; }
 .multi-filter { position: relative; }
 .multi-filter > summary {
@@ -638,6 +639,31 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 @media (max-width: 700px) {
   .admin-search, .admin-user { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ===== Sites page ===== */
+.site-editor { margin: 12px 0 4px; padding: 12px 14px; border: 1px solid var(--green-line); border-radius: 14px; background: rgba(255,255,255,0.7); }
+.site-editor h3 { margin: 0 0 4px; }
+.site-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; margin: 14px 0 8px; }
+.site-tools .field { min-width: 240px; max-width: 380px; flex: 1 1 240px; }
+.site-table-wrap { overflow-x: auto; border-radius: 14px; background: rgba(255,255,255,0.7); padding: 1px; }
+.records-table.sites-table { min-width: 720px; }
+.sites-table .c-coords { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sites-table .c-count, .sites-table .c-count-head { text-align: right; font-weight: 700; color: var(--green-dark); }
+.sites-table td.c-actions { text-align: right; white-space: nowrap; }
+.sites-table .row-edit, .sites-table .row-del { min-height: 36px; padding: 8px 16px; }
+.sites-table tr.local-only td:first-child { color: var(--green-mid); }
+@media (max-width: 700px) {
+  .site-table-wrap { overflow: visible; background: none; padding: 0; }
+  .records-table.sites-table { min-width: 0; }
+  .sites-table thead { display: none; }
+  .sites-table, .sites-table tbody, .sites-table tr, .sites-table td { display: block; width: 100%; }
+  .sites-table tr { margin-bottom: 10px; padding: 10px 12px; border: 1px solid #70d4a0; border-radius: 14px; background: rgba(255,255,255,0.75); }
+  .sites-table td { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; padding: 4px 0; border: 0; }
+  .sites-table td::before { content: attr(data-label); color: var(--green-soft); font-size: 11px; font-weight: 700; text-transform: uppercase; }
+  .sites-table td.c-actions { display: flex; gap: 8px; padding-top: 8px; justify-content: flex-start; }
+  .sites-table td.c-actions::before { content: none; }
+  .sites-table .row-edit, .sites-table .row-del { min-height: 44px; }
+}
 </style>
 </head>
 <body class="logged-out">
@@ -706,7 +732,8 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <button id="btnDashboard" aria-keyshortcuts="Alt+1" title="Alt+1" class="active">Dashboard</button>
     <button id="btnAdd" aria-keyshortcuts="Alt+2" title="Alt+2">Add Record</button>
     <button id="btnAll" aria-keyshortcuts="Alt+3" title="Alt+3">All Records</button>
-    <button id="btnImport" aria-keyshortcuts="Alt+4" title="Alt+4">Import Data</button>
+    <button id="btnSites" aria-keyshortcuts="Alt+4" title="Alt+4">Sites</button>
+    <button id="btnImport" aria-keyshortcuts="Alt+5" title="Alt+5">Import Data</button>
   </nav>
   <div id="headerMenu" class="header-menu" hidden>
     <h2>Manage</h2>
@@ -717,7 +744,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <hr>
     <button type="button" id="btnAdmin" hidden>Admin workspace</button>
     <hr id="adminMenuDivider" hidden>
-    <button type="button" id="btnSettings" aria-keyshortcuts="Alt+5" title="Alt+5">Settings</button>
+    <button type="button" id="btnSettings" aria-keyshortcuts="Alt+6" title="Alt+6">Settings</button>
   </div>
 </div>
 
@@ -842,7 +869,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       </div>
       <div class="field span-2">
         <label for="f-vc">Vice county</label>
-        <input id="f-vc" name="vice_county" data-list="dl-vc" placeholder="e.g. 20">
+        <input id="f-vc" name="vice_county" data-list="dl-vc" placeholder="Vice county number">
         <div class="grid-msg" id="f-vc-msg"></div>
       </div>
       <div class="field span-2 req">
@@ -895,22 +922,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <datalist id="dl-determiner"></datalist>
     <datalist id="dl-sex"><option value="Not Recorded"><option value="Male"><option value="Female"><option value="Unknown"></datalist>
   </form>
-
-  <div id="panelSites" class="manage-panel" style="display:none">
-    <h3>Your sites</h3>
-    <p class="subtle">Sites belong to your account and are synced when you sign in. Pick a saved site in Add Record to fill in its grid reference and vice county. You can enter an OS grid reference or paste a Google Maps link; coordinates are converted to an OS grid reference.</p>
-    <div class="form-grid" style="margin-top:8px">
-      <div class="field span-2"><label for="site-name">Site name</label><input id="site-name"></div>
-      <div class="field span-2"><label for="site-grid">Grid reference</label><input id="site-grid" placeholder="OS grid reference or Google Maps link" autocomplete="off"><div class="grid-msg" id="site-grid-msg"></div></div>
-      <div class="field span-2"><label for="site-vc">Vice county</label><input id="site-vc" placeholder="Fills in from the grid reference" autocomplete="off"><div class="grid-msg" id="site-vc-msg"></div></div>
-    </div>
-    <p id="siteSyncStatus" class="status" role="status" aria-live="polite"></p>
-    <p id="siteSaveStatus" class="status" role="status" aria-live="polite"></p>
-    <button type="button" class="btn-secondary" id="btnAddSite" style="margin-top:8px">Add / update site</button>
-    <button type="button" class="btn-ghost" id="btnCancelSiteEdit" hidden>Cancel edit</button>
-    <ul id="siteList" class="manage-list"></ul>
-    <button type="button" class="btn-ghost" id="btnCloseSites">Close</button>
-  </div>
 
   <div id="panelMethods" class="manage-panel" style="display:none">
     <h3>Your methods</h3>
@@ -973,24 +984,24 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
   </div>
   <section class="filter-panel" id="advancedFilters" aria-labelledby="searchRecordsHeading">
     <h3 id="searchRecordsHeading">Search records</h3>
-    <p class="filter-help">Choose several values in one filter to match any of them. Different filters combine together.</p>
+    <p class="filter-help">Name, date and site come first; the rest are below. Choose several values in one filter to match any of them, or combine different filters.</p>
     <div class="record-filter-grid">
+      <div class="filter-control filter-wide"><label for="s-vernacular">Common (English) name</label><input type="text" id="s-vernacular" data-list="dl-search-vernacular" autocomplete="off" title="Exact name by default. Use * as a wildcard, e.g. shark*" placeholder="Name or taxon"></div>
+      <div class="filter-control filter-wide"><label for="s-taxon">Scientific name</label><input type="text" id="s-taxon" data-list="dl-search-taxon" autocomplete="off" title="Exact name by default. Use * as a wildcard, e.g. cucullia*" placeholder="Taxon or name"></div>
       <div class="filter-control"><label for="s-date">Date or range</label><input type="text" id="s-date" title="Examples: 21 Dec 2025, 2018-2019, March-June" placeholder="Date / range"></div>
-      <div class="filter-control"><label for="s-code">Code</label><input type="text" id="s-code" placeholder="Code"></div>
-      <div class="filter-control"><label for="s-vernacular">Vernacular</label><input type="text" id="s-vernacular" data-list="dl-search-vernacular" autocomplete="off" title="Exact name by default. Use * as a wildcard, e.g. shark*" placeholder="Name or taxon"></div>
-      <div class="filter-control"><label for="s-taxon">Taxon</label><input type="text" id="s-taxon" data-list="dl-search-taxon" autocomplete="off" title="Exact name by default. Use * as a wildcard, e.g. cucullia*" placeholder="Taxon or name"></div>
       <div class="filter-control"><label id="site-filter-label">Site</label><details class="multi-filter" id="filter-site" aria-label="Site filter"><summary>Any site</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="site-filter-search" placeholder="Find a site" aria-label="Find a site"><div class="multi-filter-options" id="site-filter-options" role="group" aria-label="Site options"></div></div></details></div>
-      <div class="filter-control"><label id="gridref-filter-label">Grid reference</label><details class="multi-filter" id="filter-gridref" aria-label="Grid reference filter"><summary>Any grid reference</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="gridref-filter-search" placeholder="Find a grid reference" aria-label="Find a grid reference"><div class="multi-filter-options" id="gridref-filter-options" role="group" aria-label="Grid reference options"></div></div></details></div>
-      <div class="filter-control"><label id="vice-filter-label">Vice county</label><details class="multi-filter" id="filter-vice" aria-label="Vice county filter"><summary>Any vice county</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="vice-filter-search" placeholder="Find a vice county" aria-label="Find a vice county"><div class="multi-filter-options" id="vice-filter-options" role="group" aria-label="Vice county options"></div></div></details></div>
+      <div class="filter-control"><label id="group-filter-label">Group</label><details class="multi-filter" id="filter-group" aria-label="Group filter"><summary>Any group</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="group-filter-search" placeholder="Find a group" aria-label="Find a group"><div class="multi-filter-options" id="group-filter-options" role="group" aria-label="Group options"></div></div></details></div>
       <div class="filter-control"><label for="s-qty">Quantity</label><input type="text" id="s-qty" placeholder="e.g. 1, >30"></div>
+      <div class="filter-control"><label for="s-code">Recording code</label><input type="text" id="s-code" placeholder="Code"></div>
       <div class="filter-control"><label id="stage-filter-label">Life stage</label><details class="multi-filter" id="filter-stage" aria-label="Life stage filter"><summary>Any life stage</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="stage-filter-search" placeholder="Find a life stage" aria-label="Find a life stage"><div class="multi-filter-options" id="stage-filter-options" role="group" aria-label="Life stage options"></div></div></details></div>
       <div class="filter-control"><label id="status-filter-label">Status</label><details class="multi-filter" id="filter-status" aria-label="Status filter"><summary>Any status</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="status-filter-search" placeholder="Find a status" aria-label="Find a status"><div class="multi-filter-options" id="status-filter-options" role="group" aria-label="Status options"></div></div></details></div>
+      <div class="filter-control"><label id="method-filter-label">Method</label><details class="multi-filter" id="filter-method" aria-label="Method filter"><summary>Any method</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="method-filter-search" placeholder="Find a method" aria-label="Find a method"><div class="multi-filter-options" id="method-filter-options" role="group" aria-label="Method options"></div></div></details></div>
       <div class="filter-control"><label id="sex-filter-label">Sex</label><details class="multi-filter" id="filter-sex" aria-label="Sex filter"><summary>Any sex</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="sex-filter-search" placeholder="Find a sex" aria-label="Find a sex"><div class="multi-filter-options" id="sex-filter-options" role="group" aria-label="Sex options"></div></div></details></div>
+      <div class="filter-control"><label id="gridref-filter-label">Grid reference</label><details class="multi-filter" id="filter-gridref" aria-label="Grid reference filter"><summary>Any grid reference</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="gridref-filter-search" placeholder="Find a grid reference" aria-label="Find a grid reference"><div class="multi-filter-options" id="gridref-filter-options" role="group" aria-label="Grid reference options"></div></div></details></div>
+      <div class="filter-control"><label id="vice-filter-label">Vice county</label><details class="multi-filter" id="filter-vice" aria-label="Vice county filter"><summary>Any vice county</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="vice-filter-search" placeholder="Find a vice county" aria-label="Find a vice county"><div class="multi-filter-options" id="vice-filter-options" role="group" aria-label="Vice county options"></div></div></details></div>
       <div class="filter-control"><label id="recorder-filter-label">Recorder</label><details class="multi-filter" id="filter-recorder" aria-label="Recorder filter"><summary>Any recorder</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="recorder-filter-search" placeholder="Find a recorder" aria-label="Find a recorder"><div class="multi-filter-options" id="recorder-filter-options" role="group" aria-label="Recorder options"></div></div></details></div>
       <div class="filter-control"><label id="determiner-filter-label">Determiner</label><details class="multi-filter" id="filter-determiner" aria-label="Determiner filter"><summary>Any determiner</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="determiner-filter-search" placeholder="Find a determiner" aria-label="Find a determiner"><div class="multi-filter-options" id="determiner-filter-options" role="group" aria-label="Determiner options"></div></div></details></div>
-      <div class="filter-control"><label id="method-filter-label">Method</label><details class="multi-filter" id="filter-method" aria-label="Method filter"><summary>Any method</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="method-filter-search" placeholder="Find a method" aria-label="Find a method"><div class="multi-filter-options" id="method-filter-options" role="group" aria-label="Method options"></div></div></details></div>
       <div class="filter-control"><label id="reference-filter-label">Reference</label><details class="multi-filter" id="filter-reference" aria-label="Reference filter"><summary>Any reference</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="reference-filter-search" placeholder="Find a reference" aria-label="Find a reference"><div class="multi-filter-options" id="reference-filter-options" role="group" aria-label="Reference options"></div></div></details></div>
-      <div class="filter-control"><label id="group-filter-label">Group</label><details class="multi-filter" id="filter-group" aria-label="Group filter"><summary>Any group</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="group-filter-search" placeholder="Find a group" aria-label="Find a group"><div class="multi-filter-options" id="group-filter-options" role="group" aria-label="Group options"></div></div></details></div>
       <div class="filter-control"><label for="s-comment">Comment</label><input type="text" id="s-comment" placeholder="Comment"></div>
     </div>
     <datalist id="dl-search-taxon"></datalist>
@@ -1046,6 +1057,35 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <button type="button" class="btn-secondary" id="btnShowAll" hidden>Show all records</button>
     <button type="button" class="btn-secondary" id="btnShowMore" hidden>Show more</button>
     <span class="show-all-note" id="showAllNote"></span>
+  </div>
+</div>
+
+<div id="pageSites" class="page">
+  <h2>Sites</h2>
+  <p class="subtle">Saved sites fill in the grid reference and vice county when you pick them in Add Record. A site belongs to your account. Changing or removing a site never rewrites records you have already saved: each record keeps the place name and grid reference it was recorded with.</p>
+  <section class="site-editor" aria-labelledby="siteEditorHeading">
+    <h3 id="siteEditorHeading">Add or edit a site</h3>
+    <div class="form-grid" style="margin-top:8px">
+      <div class="field span-2"><label for="site-name">Site name</label><input id="site-name" maxlength="120"></div>
+      <div class="field span-2"><label for="site-grid">Grid reference</label><input id="site-grid" placeholder="OS grid reference or Google Maps link" autocomplete="off"><div class="grid-msg" id="site-grid-msg"></div></div>
+      <div class="field span-2"><label for="site-vc">Vice county</label><input id="site-vc" placeholder="Fills in from the grid reference" autocomplete="off"><div class="grid-msg" id="site-vc-msg"></div></div>
+    </div>
+    <p id="siteSyncStatus" class="status" role="status" aria-live="polite"></p>
+    <p id="siteSaveStatus" class="status" role="status" aria-live="polite"></p>
+    <div class="set-actions">
+      <button type="button" class="btn-secondary" id="btnAddSite">Add / update site</button>
+      <button type="button" class="btn-ghost" id="btnCancelSiteEdit" hidden>Cancel edit</button>
+    </div>
+  </section>
+  <div class="site-tools">
+    <div class="field"><label for="siteSearch">Search sites</label><input id="siteSearch" type="search" autocomplete="off" placeholder="Name, grid reference or vice county"></div>
+    <div class="sort-bar"><label for="siteSortField">Sort by</label><select id="siteSortField"></select><button type="button" class="clear-btn" id="siteSortDir"></button></div>
+  </div>
+  <div class="site-table-wrap" role="region" aria-label="Saved sites" tabindex="0">
+    <table class="records-table sites-table">
+      <thead><tr class="head-row"><th scope="col">Site</th><th scope="col">Grid reference</th><th scope="col">Vice county</th><th scope="col">Coordinates</th><th scope="col">Records</th><th scope="col">Actions</th></tr></thead>
+      <tbody id="siteList"></tbody>
+    </table>
   </div>
 </div>
 
@@ -1166,7 +1206,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <h3 id="setListsH">Your lists</h3>
       <p class="subtle">Sites are stored with your account. Methods, references and presets are stored in this browser; back them up before changing computers.</p>
       <div class="set-actions">
-        <button type="button" class="chip" data-manage="btnManageSites" data-panel="panelSites">Manage sites</button>
+        <button type="button" class="chip" data-page="btnSites">Manage sites</button>
         <button type="button" class="chip" data-manage="btnManageMethods" data-panel="panelMethods">Manage methods</button>
         <button type="button" class="chip" data-manage="btnManageReferences" data-panel="panelReferences">Manage references</button>
         <button type="button" class="chip" data-manage="btnManagePresets" data-panel="panelPresets">Manage presets</button>
@@ -1198,7 +1238,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <details><summary>Padlocks</summary><ul><li>Click a padlock to keep that value for the next record.</li><li><strong>Lock all</strong> locks every filled box; <strong>Clear form</strong> unlocks everything.</li></ul></details>
       <details><summary>Recording plants and other wildlife</summary><p>Pick <strong>Plants</strong> or <strong>Other wildlife</strong> above the form. Names are looked up on the NBN Atlas, the life stages change to suit plants, and the moth-only links and sex box are hidden. Everything else works the same.</p></details>
       <details><summary>Finding records</summary><ul><li>Use the labeled filters on <strong>All Records</strong> to combine a date, name, site, method or other field.</li><li>Dates accept 21/12/25, 21 Dec 2025 or Dec 2025. Date ranges include years (2018-2019) or months (March-June, across all years).</li><li>Use * as a wildcard in the name filters, for example shark*.</li><li>Select records and choose <strong>Edit Selected Records</strong> to apply the fields you fill in to every selected record. Leave other fields blank to keep them unchanged.</li></ul></details>
-      <details><summary>Keyboard shortcuts</summary><p>Press <strong>Alt+1</strong> to <strong>Alt+5</strong> to jump to Dashboard, Add Record, All Records, Import Data and Settings.</p></details>
+      <details><summary>Keyboard shortcuts</summary><p>Press <strong>Alt+1</strong> to <strong>Alt+6</strong> to jump to Dashboard, Add Record, All Records, Sites, Import Data and Settings.</p></details>
       <details><summary>Where is my data kept?</summary><p>Records and sites are stored securely against your account. Methods, references, presets and these settings are stored in this browser, so use <strong>Back up my lists</strong> before changing computers.</p></details>
     </section>
 
@@ -1383,6 +1423,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=23"></script>
+<script src="/app.js?v=25"></script>
 </body>
 </html>

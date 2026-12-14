@@ -650,6 +650,7 @@ async function loadAllRecords() {
   buildSuggestions();
   buildSearchNameOptions();
   if (typeof renderSiteOptions === 'function') renderSiteOptions();
+  if (typeof renderSiteList === 'function') renderSiteList();
   if (typeof renderMethodOptions === 'function') renderMethodOptions();
   if (typeof renderReferenceOptions === 'function') renderReferenceOptions();
   renderMultiFilterOptions();
@@ -1921,6 +1922,7 @@ document.querySelectorAll('nav button, #btnSettings, #btnAdmin').forEach(btn => 
     closeHeaderMenu();
     
     if (pageId === 'pageAll') loadRecordsIfNeeded().then(renderAllRecords);
+    if (pageId === 'pageSites') loadServerSites().then(renderSiteList).catch(() => {});
     if (pageId === 'pageAdd') loadRecordsIfNeeded().catch(() => {});
     if (pageId === 'pageAdd') setTimeout(() => {     // start typing straight away: vernacular name first
       const c = formControl('common').readOnly ? formControl('taxon') : formControl('common');
@@ -2273,12 +2275,40 @@ function startEditRecord(id) {
   }
   document.getElementById('datePicker').value = '';
   resetAutofillState();
+  fillMissingSpeciesFields();
   applyLockUI();
   refreshSpeciesLinks();
   setRecordEditMode(true);
   document.getElementById('addStatus').textContent = '';
   document.getElementById('btnAdd').click();
   formControl('taxon').focus();
+}
+
+// Some imported records hold a name but no recording code or vernacular name. On opening such
+// a record, look the name up in the species reference and fill only the boxes that are empty.
+// Nothing already in the form is replaced, and the name itself is never changed.
+async function fillMissingSpeciesFields() {
+  const taxon = formControl('taxon').value.trim();
+  const common = formControl('common').value.trim();
+  const code = formControl('code').value.trim();
+  if ((taxon && code && common) || (!taxon && !common)) return;
+  const idAtStart = editingRecordId, seq = lookupSeq;
+  try {
+    const res = await authFetch('/api/species-search?q=' + encodeURIComponent(taxon || common) +
+      '&group=' + encodeURIComponent(formControl('record_group').value));
+    if (!res.ok || editingRecordId !== idAtStart || lookupSeq !== seq) return;   // form moved on
+    const rows = await res.json();
+    const lc = v => String(v || '').toLowerCase();
+    const hit = (Array.isArray(rows) ? rows : []).find(r =>
+      (taxon && lc(r.taxon) === lc(taxon)) || (!taxon && lc(r.vernacular) === lc(common)));
+    if (!hit) return;
+    if (isFree('code') && !formControl('code').value.trim() && hit.code) {
+      formControl('code').value = hit.code; autoFilled.code = hit.code;
+    }
+    if (isFree('common') && !formControl('common').value.trim() && hit.vernacular) {
+      formControl('common').value = hit.vernacular; autoFilled.common = hit.vernacular;
+    }
+  } catch { /* the boxes simply stay as they are */ }
 }
 
 document.getElementById('btnCancelEdit').onclick = () => {
@@ -2523,16 +2553,79 @@ function renderSiteOptions() {
   dl.innerHTML = [...names].sort().map(v => `<option value="${escapeHtml(v)}">`).join('');
   renderMultiFilterOptions(MULTI_FILTERS.find(filter => filter.field === 'location'));
 }
+const SITE_SORTS = {
+  name:  { label: 'Site name', type: 'text' },
+  grid:  { label: 'Grid reference', type: 'text' },
+  vc:    { label: 'Vice county', type: 'text' },
+  count: { label: 'Records', type: 'number' }
+};
+let siteSort = loadJSON(NS + 'siteSort', { field: 'name', dir: 'asc' });
+let siteQuery = '';
+// How many of your records belong to each site: the ones linked to the site entry, plus older
+// records saved before sites were stored, which are matched on the place name they carry.
+function siteRecordCounts() {
+  const counts = new Map();
+  if (!recordsLoaded) return null;
+  allRecords.forEach(r => {
+    const key = r.site_id ? 'id:' + r.site_id : String(r.location || '').trim().toLowerCase();
+    if (key) counts.set(key, (counts.get(key) || 0) + 1);
+  });
+  return counts;
+}
+function siteRecordCount(name, counts = siteRecordCounts()) {
+  if (!counts) return null;
+  const site = sites[name] || {};
+  return (site.id ? counts.get('id:' + site.id) || 0 : 0) + (counts.get(String(name || '').trim().toLowerCase()) || 0);
+}
+// Records keep their own copy of the place name and grid reference, so a site change never edits them.
+// This sentence says that plainly, and how many records are affected.
+function siteKeepSentence(count) {
+  if (count === null) return 'Any records you have already saved keep the place name and grid reference they were recorded with.';
+  if (count === 0) return 'No records use this site yet.';
+  if (count === 1) return '1 record you have already saved keeps the place name and grid reference it was recorded with.';
+  return `${count.toLocaleString()} records you have already saved keep the place names and grid references they were recorded with.`;
+}
 function renderSiteList() {
-  const ul = document.getElementById('siteList');
-  ul.innerHTML = Object.entries(sites).sort(([a],[b]) => a.localeCompare(b)).map(([name, s]) =>
-    `<li><span><strong>${escapeHtml(name)}</strong>: ${escapeHtml(s.grid||'')} ${escapeHtml(s.vc||'')}${s.localOnly ? ' <em>(browser-only)</em>' : ''}</span><span class="row-actions"><button type="button" class="edit" data-edit="${escapeHtml(name)}">Edit</button><button type="button" data-site="${escapeHtml(name)}">Remove</button></span></li>`
-  ).join('') || '<li>No sites saved yet.</li>';
-  ul.querySelectorAll('button[data-edit]').forEach(btn => { btn.onclick = () => startEditSite(btn.dataset.edit); });
-  ul.querySelectorAll('button[data-site]').forEach(btn => {
+  const tbody = document.getElementById('siteList');
+  if (!tbody) return;
+  const counts = siteRecordCounts();
+  const q = siteQuery.trim().toLowerCase();
+  const rows = Object.entries(sites).map(([name, s]) => ({
+    name,
+    s,
+    grid: s.grid || '',
+    vc: s.vc || '',
+    count: recordsLoaded ? siteRecordCount(name, counts) : null
+  })).filter(row => !q || [row.name, row.grid, row.vc].some(v => String(v).toLowerCase().includes(q)));
+  rows.sort((a, b) => {
+    const type = SITE_SORTS[siteSort.field] ? SITE_SORTS[siteSort.field].type : 'text';
+    const c = type === 'number'
+      ? (a.count || 0) - (b.count || 0)
+      : String(a[siteSort.field] || '').localeCompare(String(b[siteSort.field] || ''), 'en-GB', { sensitivity: 'base', numeric: true });
+    const sign = siteSort.dir === 'desc' ? -1 : 1;
+    return sign * (c || a.name.localeCompare(b.name, 'en-GB'));
+  });
+  tbody.innerHTML = rows.length ? rows.map(({ name, s, grid, vc, count }) => {
+    const coords = Number.isFinite(s.latitude) && Number.isFinite(s.longitude)
+      ? `${s.latitude.toFixed(4)}, ${s.longitude.toFixed(4)}`
+      : 'Not set';
+    const shown = count === null ? 'Loading' : count.toLocaleString();
+    return `<tr${s.localOnly ? ' class="local-only"' : ''}>` +
+      `<td data-label="Site"><strong>${escapeHtml(name)}</strong>${s.localOnly ? ' <em>(browser-only)</em>' : ''}</td>` +
+      `<td data-label="Grid reference">${escapeHtml(grid || 'Not set')}</td>` +
+      `<td data-label="Vice county">${escapeHtml(vc || 'Not set')}</td>` +
+      `<td data-label="Coordinates" class="c-coords">${escapeHtml(coords)}</td>` +
+      `<td data-label="Records" class="c-count">${shown}</td>` +
+      `<td data-label="Actions" class="c-actions"><button type="button" class="row-edit" data-edit="${escapeHtml(name)}">Edit</button><button type="button" class="row-del" data-site="${escapeHtml(name)}">Remove</button></td>` +
+      `</tr>`;
+  }).join('') : '<tr><td colspan="6" class="empty">No sites saved yet. Add one above, and it will fill in the grid reference and vice county next time you use it.</td></tr>';
+  tbody.querySelectorAll('button[data-edit]').forEach(btn => { btn.onclick = () => startEditSite(btn.dataset.edit); });
+  tbody.querySelectorAll('button[data-site]').forEach(btn => {
     btn.onclick = async () => {
       const name = btn.dataset.site;
       const site = sites[name];
+      const keeps = siteKeepSentence(siteRecordCount(name));
+      if (!window.confirm(`Remove “${name}” from your saved sites?\n\n${keeps} Nothing else changes.`)) return;
       btn.disabled = true;
       try {
         if (site && site.id) await siteRequest('/api/sites/' + encodeURIComponent(site.id), 'DELETE');
@@ -2549,6 +2642,33 @@ function renderSiteList() {
       }
     };
   });
+  const fieldEl = document.getElementById('siteSortField');
+  if (fieldEl) {
+    fieldEl.value = siteSort.field;
+    const type = (SITE_SORTS[siteSort.field] || SITE_SORTS.name).type;
+    document.getElementById('siteSortDir').textContent = type === 'number'
+      ? (siteSort.dir === 'asc' ? 'Low to high' : 'High to low')
+      : (siteSort.dir === 'asc' ? 'A to Z' : 'Z to A');
+  }
+  const searchEl = document.getElementById('siteSearch');
+  if (searchEl && searchEl.dataset.wired !== 'yes') {
+    searchEl.dataset.wired = 'yes';
+    searchEl.oninput = () => { siteQuery = searchEl.value; renderSiteList(); };
+  }
+}
+{
+  const fieldEl = document.getElementById('siteSortField');
+  fieldEl.innerHTML = Object.entries(SITE_SORTS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
+  fieldEl.onchange = () => {
+    siteSort = { field: fieldEl.value, dir: (SITE_SORTS[fieldEl.value] || {}).type === 'number' ? 'desc' : 'asc' };
+    saveJSON(NS + 'siteSort', siteSort);
+    renderSiteList();
+  };
+  document.getElementById('siteSortDir').onclick = () => {
+    siteSort.dir = siteSort.dir === 'asc' ? 'desc' : 'asc';
+    saveJSON(NS + 'siteSort', siteSort);
+    renderSiteList();
+  };
 }
 // Editing: Edit loads a saved site into the boxes above; "Save changes" stores it (a new name renames the site).
 let editingSite = null, editingGrid = '';
@@ -2570,16 +2690,16 @@ function startEditSite(name) {
   document.getElementById('btnAddSite').textContent = 'Save changes';
   document.getElementById('btnCancelSiteEdit').hidden = false;
   document.getElementById('site-name').focus();
+  const editor = document.querySelector('.site-editor');
+  if (editor) editor.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 }
 document.getElementById('btnCancelSiteEdit').onclick = resetSiteForm;
 document.getElementById('btnManageSites').onclick = async () => {
-  document.getElementById('btnAdd').click();
+  document.getElementById('btnSites').click();
   closeHeaderMenu();
-  document.getElementById('panelSites').style.display = 'block';
-  renderSiteList();
   if (!sitesLoaded) await loadServerSites();
+  renderSiteList();
 };
-document.getElementById('btnCloseSites').onclick = () => { document.getElementById('panelSites').style.display = 'none'; };
 // ========== GRID REFERENCE CONVERTER ==========
 // Accepts an OS grid reference (left alone), a Google Maps link or "lat, long", and turns it into an
 // Ordnance Survey National Grid reference. It also finds the vice county for the location.
@@ -2811,6 +2931,19 @@ document.getElementById('btnAddSite').onclick = async () => {
   };
   const button = document.getElementById('btnAddSite');
   const status = document.getElementById('siteSaveStatus');
+  // Renaming or moving a saved site changes the entry used for new records. Records already saved
+  // carry their own copy of the place name and grid reference, so say how many and ask first.
+  if (current && current.id) {
+    const changes = [];
+    if (name.toLowerCase() !== editingSite.trim().toLowerCase()) changes.push(`name from “${editingSite}” to “${name}”`);
+    const oldGrid = String(current.grid || '').replace(/\s+/g, '').toUpperCase();
+    const newGrid = String(gridRef || '').replace(/\s+/g, '').toUpperCase();
+    if (oldGrid !== newGrid) changes.push(`grid reference from “${current.grid || 'not set'}” to “${gridRef || 'not set'}”`);
+    if (changes.length) {
+      const keeps = siteKeepSentence(siteRecordCount(editingSite));
+      if (!window.confirm(`Change this site's ${changes.join(' and ')}?\n\n${keeps} Only the saved site entry, and records you add from now on, use the new details.`)) return;
+    }
+  }
   button.disabled = true;
   status.textContent = 'Saving site...';
   status.className = 'status';
@@ -4543,9 +4676,9 @@ const stageSel = formControl('stage'), STAGE_MOTH_HTML = stageSel.innerHTML;
 const STAGE_PLANT_HTML = ['Not recorded', 'Seedling', 'Vegetative', 'Flowering', 'Fruiting', 'Seeding', 'Dormant', 'Dead']
   .map((v, i) => `<option value="${v}"${i === 0 ? ' selected' : ''}>${v}</option>`).join('');
 const GROUP_TEXT = {
-  'Moths': { taxon: 'e.g. Noctua pronuba', common: 'e.g. Large Yellow Underwing', qty: 'Quantity' },
-  'Plants': { taxon: 'e.g. Digitalis purpurea', common: 'e.g. Foxglove', qty: 'Count' },
-  'Other wildlife': { taxon: 'e.g. Vulpes vulpes', common: 'e.g. Red Fox', qty: 'Count' }
+  'Moths': { taxon: 'Scientific name', common: 'Common name', qty: 'Quantity' },
+  'Plants': { taxon: 'Scientific name', common: 'Common name', qty: 'Count' },
+  'Other wildlife': { taxon: 'Scientific name', common: 'Common name', qty: 'Count' }
 };
 function setGroup(g) {
   if (!GROUP_TEXT[g]) g = 'Moths';
@@ -4649,6 +4782,7 @@ function armIdle(force) {
   // lists live on the Add Record page: take the person there and open the one they chose
   document.querySelectorAll('#pageSettings [data-manage]').forEach(b => {
     b.onclick = () => {
+      if (b.dataset.page) { $s(b.dataset.page).click(); return; }
       $s('btnAdd').click();
       const panel = $s(b.dataset.panel);
       if (panel.style.display === 'none') $s(b.dataset.manage).click();
@@ -4890,11 +5024,11 @@ window.addEventListener('online', showConnection);
 window.addEventListener('offline', showConnection);
 if (!navigator.onLine) showConnection();
 
-// Alt+1 ... Alt+5 jump between the main tabs (it only acts on that exact key combination, so typing is never affected).
-const SHORTCUT_TABS = ['btnDashboard', 'btnAdd', 'btnAll', 'btnImport', 'btnSettings'];
+// Alt+1 ... Alt+6 jump between the main tabs (it only acts on that exact key combination, so typing is never affected).
+const SHORTCUT_TABS = ['btnDashboard', 'btnAdd', 'btnAll', 'btnSites', 'btnImport', 'btnSettings'];
 document.addEventListener('keydown', (e) => {
   if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || document.body.classList.contains('logged-out')) return;
-  const m = /^Digit([1-5])$/.exec(e.code);
+  const m = /^Digit([1-6])$/.exec(e.code);
   if (!m) return;
   const btn = document.getElementById(SHORTCUT_TABS[Number(m[1]) - 1]);
   if (btn && !btn.hidden) { e.preventDefault(); btn.click(); btn.focus(); }
