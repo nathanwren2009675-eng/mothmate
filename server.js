@@ -1459,6 +1459,20 @@ app.get('/api/dashboard/first-records', requireAuth, async (req, res) => {
   }
 });
 
+// Save a site for every place name that appears in this account's records. Additive only:
+// site rows are created, records and saved sites are never changed. Safe to repeat.
+app.post('/api/sites/from-records', requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await dataDb.rpc('sync_user_sites_from_records', { p_user_id: req.user.id });
+    if (error) throw error;
+    const row = Array.isArray(data) ? data[0] || {} : data || {};
+    res.json({ created: Number(row.created) || 0, already: Number(row.already) || 0 });
+  } catch (err) {
+    console.error('Sites from records failed:', err);
+    res.status(500).json({ error: 'Could not save sites from your records.' });
+  }
+});
+
 app.post('/api/records/create', requireAuth, async (req, res) => {
   try {
     const body = req.body || {};
@@ -2100,11 +2114,14 @@ app.post('/api/records/batch', requireAuth, oneImportAtATime, bigJson, async (re
         ? requested : crypto.randomUUID();
       return row;
     });
+    // Only an identical record_uuid is a duplicate. Two records that merely look alike (same
+    // species, date and place, but caught on separate occasions) are separate records, so they
+    // must never be merged here: doing that once turned a 25,000-record import into 40.
     const seen = new Set();
     let skipped = 0;
     const rows = [];
     submitted.forEach(row => {
-      const key = serverRecordKey(row);
+      const key = String(row.record_uuid).toLowerCase();
       if (seen.has(key)) { skipped++; return; }
       seen.add(key);
       rows.push(row);
@@ -2113,17 +2130,26 @@ app.post('/api/records/batch', requireAuth, oneImportAtATime, bigJson, async (re
     // none is, so a crash or a bad row can never leave a half-saved import that the
     // browser would report as complete. Repeating the same request is safe because
     // record_uuid is unique and clashes are skipped, not duplicated.
-    let saved = 0;
-    if (rows.length) {
-      const { data: stored, error: importError } = await dataDb.rpc('import_records', {
+    // A very large chunk can outrun the database's statement timeout. Rather than fail the whole
+    // import, halve the chunk and save both halves: each half is still one transaction, and
+    // record_uuid makes a repeat safe. This is why a 125,000-record upload no longer dies.
+    const store = async batch => {
+      const { data: stored, error } = await dataDb.rpc('import_records', {
         p_user_id: req.user.id,
         p_actor_id: req.user.id,
-        p_rows: rows
+        p_rows: batch
       });
-      dropLoadCache(req.user.id);
-      if (importError) throw importError;
-      saved = Number(stored) || 0;
-    }
+      if (!error) return Number(stored) || 0;
+      const timeout = error.code === '57014' || /statement timeout/i.test(error.message || '');
+      if (!timeout || batch.length <= 500) throw error;
+      const half = Math.ceil(batch.length / 2);
+      const first = await store(batch.slice(0, half));
+      const second = await store(batch.slice(half));
+      return first + second;
+    };
+    let saved = 0;
+    if (rows.length) saved = await store(rows);
+    dropLoadCache(req.user.id);
     res.json({ success: true, saved, skipped: skipped + (rows.length - saved) });
   } catch (err) {
     console.error('Batch error:', err);

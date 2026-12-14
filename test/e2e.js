@@ -457,10 +457,11 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.click('#btnManageSites');
   check(await page.locator('#pageSites').evaluate(el => el.classList.contains('active')) &&
     await page.locator('#siteList tr').count() > 0, 'navigation: Manage sites opens the Sites page');
-  check(await page.locator('nav #btnSites').count() === 1, 'navigation: Sites has its own tab');
+  check(await page.locator('nav #btnSites').count() === 0 && await page.locator('#headerMenu #btnSites').count() === 1,
+    'navigation: Sites sits in the Manage menu, not the main bar');
 
   // ---------- Sites page: add, search, sort, rename with a consequence prompt, remove ----------
-  { await page.click('#btnSites');
+  { await page.click('#btnMenuToggle'); await page.click('#btnSites');
     await page.waitForSelector('#siteList tr');
     check(await page.locator('#btnSites').getAttribute('aria-current') === 'page' &&
       await page.locator('#btnDashboard').getAttribute('aria-current') === null,

@@ -2207,9 +2207,9 @@ const adminMenuDivider = document.getElementById('adminMenuDivider');
 const isAdmin = Boolean(auth && auth.user && auth.user.role === 'admin');
 adminMenuButton.hidden = !isAdmin;
 adminMenuDivider.hidden = !isAdmin;
-document.querySelectorAll('nav button, #btnSettings, #btnAdmin').forEach(btn => {
+document.querySelectorAll('nav button, #headerMenu #btnSites, #btnSettings, #btnAdmin').forEach(btn => {
   btn.onclick = event => {
-    document.querySelectorAll('nav button, #btnSettings, #btnAdmin').forEach(b => {
+    document.querySelectorAll('nav button, #headerMenu #btnSites, #btnSettings, #btnAdmin').forEach(b => {
       b.classList.remove('active');
       b.removeAttribute('aria-current');       // screen readers hear which page is showing
     });
@@ -2999,6 +2999,29 @@ function startEditSite(name) {
   if (editor) editor.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 }
 document.getElementById('btnCancelSiteEdit').onclick = resetSiteForm;
+document.getElementById('btnSitesFromRecords').onclick = async event => {
+  const button = event.currentTarget;
+  const status = document.getElementById('siteSaveStatus');
+  button.disabled = true;
+  status.className = 'status';
+  status.textContent = 'Looking through your records\u2026';
+  try {
+    const result = await siteRequest('/api/sites/from-records', 'POST', {});
+    const created = Number(result.created) || 0;
+    const already = Number(result.already) || 0;
+    status.className = 'status success';
+    status.textContent = created
+      ? `${created} site${created === 1 ? '' : 's'} saved from your records. ${already ? `${already} place name${already === 1 ? ' was' : 's were'} already saved.` : ''}`
+      : (already ? 'Every place name in your records is already a saved site.' : 'No place names found in your records yet.');
+    if (created) { await loadServerSites(); renderSiteList(); }
+  } catch (err) {
+    status.className = 'status error';
+    status.textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+
 document.getElementById('btnManageSites').onclick = async () => {
   document.getElementById('btnSites').click();
   closeHeaderMenu();
@@ -4792,8 +4815,10 @@ document.getElementById('doImport').onclick = async () => {
       importUuids.add(String(r.record_uuid).toLowerCase());
     });
 
-    // Send in chunks so a big file doesn't become one enormous request
-    const CHUNK = 25000;
+    // Send in chunks so a big file doesn't become one enormous request. 5,000 keeps each
+    // database transaction well inside its timeout (measured: about 3.4 s). The server will
+    // split a chunk further if one is ever too big.
+    const CHUNK = 5000;
     const result = { saved: 0, skipped: 0 };
     for (let i = 0; i < fresh.length; i += CHUNK) {
       status.textContent = `Saving... ${Math.min(i, fresh.length).toLocaleString()} of ${fresh.length.toLocaleString()}`;
@@ -4809,6 +4834,18 @@ document.getElementById('doImport').onclick = async () => {
     document.getElementById('fileInput').value = '';
     document.getElementById('import-reference').value = '';
     previewRecords = [];
+
+    // Any place name in the imported records becomes a saved site, so the Sites page and the
+    // dashboard map fill themselves in without extra typing.
+    let sitesSaved = 0;
+    try {
+      const made = await siteRequest('/api/sites/from-records', 'POST', {});
+      sitesSaved = Number(made.created) || 0;
+      if (sitesSaved) await loadServerSites();
+    } catch (siteErr) {
+      console.warn('Could not save sites from the import:', siteErr);
+    }
+    if (sitesSaved) status.textContent += ` ${sitesSaved} new site${sitesSaved === 1 ? '' : 's'} saved from those records.`;
 
     await refreshAfterWrite();
 
