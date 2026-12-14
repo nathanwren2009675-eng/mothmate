@@ -1419,16 +1419,43 @@ app.get('/api/dashboard/sites', requireAuth, async (req, res) => {
     const year = yearValue && /^\d{4}$/.test(yearValue) ? Number(yearValue) : null;
     if (group && !GROUPS.includes(group)) return res.status(400).json({ error: 'Invalid recording group.' });
     if (yearValue && (!year || year < 1800 || year > 2200)) return res.status(400).json({ error: 'Invalid year.' });
+    const site = typeof req.query.site === 'string' ? req.query.site.trim().toLowerCase().slice(0, 200) : '';
     const { data, error } = await dataDb.rpc('aggregate_user_sites', {
       p_user_id: req.user.id,
       p_record_group: group || null,
-      p_year: year
+      p_year: year,
+      p_site: site || null
     });
     if (error) throw error;
     res.json({ sites: data || [] });
   } catch (err) {
     console.error('Dashboard site aggregation failed:', err);
     res.status(500).json({ error: 'Could not load the site summary.' });
+  }
+});
+
+// Where each species was recorded for the first time. One row per distinct recorded name, so
+// nothing is merged by guesswork: a name that is now a synonym stays its own pin. Never the
+// whole record list, and always the signed-in account.
+app.get('/api/dashboard/first-records', requireAuth, async (req, res) => {
+  try {
+    const group = typeof req.query.group === 'string' ? req.query.group : '';
+    const yearValue = typeof req.query.year === 'string' ? req.query.year : '';
+    const year = yearValue && /^\d{4}$/.test(yearValue) ? Number(yearValue) : null;
+    const site = typeof req.query.site === 'string' ? req.query.site.trim().toLowerCase().slice(0, 200) : '';
+    if (group && !GROUPS.includes(group)) return res.status(400).json({ error: 'Invalid recording group.' });
+    if (yearValue && (!year || year < 1800 || year > 2200)) return res.status(400).json({ error: 'Invalid year.' });
+    const { data, error } = await dataDb.rpc('first_record_sites', {
+      p_user_id: req.user.id,
+      p_record_group: group || null,
+      p_year: year,
+      p_site: site || null
+    });
+    if (error) throw error;
+    res.json({ records: data || [], year });
+  } catch (err) {
+    console.error('First-record aggregation failed:', err);
+    res.status(500).json({ error: 'Could not load the first records.' });
   }
 });
 

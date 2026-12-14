@@ -250,6 +250,13 @@ html[data-theme="dark"] .top-list button.top-site { color: #d4f4e1; }
 html[data-theme="dark"] .dl-format { color: #d4f4e1; }
 html[data-theme="dark"] #siteMap canvas:focus-visible { outline: 3px solid #6ecf99; }
 html[data-theme="dark"] #siteMap .maplibregl-popup-content { color: #d4f4e1; }
+html[data-theme="dark"] .map-mode { border: 1px solid #6ecf99; }
+html[data-theme="dark"] .map-mode button { color: #d4f4e1; }
+html[data-theme="dark"] .map-mode button + button { border-left: 1px solid #6ecf99; }
+html[data-theme="dark"] .map-legend { color: #caf2dc; }
+html[data-theme="dark"] .map-legend .swatch { border: 1px solid rgba(158,158,158,0.25); }
+html[data-theme="dark"] #siteMap .map-open-site { border: 1px solid #6ecf99; background: #1c2920; color: #d4f4e1; }
+html[data-theme="dark"] #siteMapSummary button { color: #c0efd5; }
 
 /* Buttons and chips that are dark green in the light theme become a clearer mid green on the dark page. */
 html[data-theme="dark"] .btn-primary, html[data-theme="dark"] .import-btn { background: #14803f; border-color: #14803f; color: #fff; }

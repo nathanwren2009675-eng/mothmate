@@ -713,6 +713,25 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 }
 /* long commentary is easier to read at a sensible measure */
 .page > p, .dash-card > p, .set-card > p { max-width: 72ch; }
+/* the map fills the space under the monthly chart, and does not shove the layout when it loads */
+.dash-grid > .dash-card.site-map-card { grid-column: 1; grid-row: 2; margin-top: 0; }
+.site-map-card #siteMap { height: min(46vh, 340px); min-height: 260px; margin-top: 8px; }
+.map-mode { display: inline-flex; border: 1px solid var(--green-main); border-radius: 999px; overflow: hidden; }
+.map-mode button {
+  background: transparent; border: 0; color: var(--green-dark); font: inherit; font-size: 13px;
+  font-weight: 600; padding: 7px 12px; min-height: 36px; cursor: pointer;
+}
+.map-mode button + button { border-left: 1px solid var(--green-main); }
+.map-mode button.active { background: var(--green-main); color: #fff; }
+.map-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 8px; font-size: 12px; color: var(--green-mid); }
+.map-legend .swatch { display: inline-block; width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(0,0,0,.25); margin-right: 4px; vertical-align: -2px; }
+.map-legend span.item { display: inline-flex; align-items: center; }
+.map-note { font-size: 12px; margin-top: 6px; }
+#siteMap .map-open-site { margin-top: 6px; min-height: 32px; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--green-main); background: #fff; color: var(--green-dark); font: inherit; font-size: 12px; cursor: pointer; }
+#siteMapSummary { list-style: none; margin: 8px 0 0; padding: 0; max-height: 132px; overflow: auto; }
+#siteMapSummary li { padding: 2px 0; }
+#siteMapSummary button { background: none; border: 0; padding: 0; font: inherit; color: var(--green-main); text-decoration: underline; cursor: pointer; }
+@media (max-width: 700px) { .map-mode button { min-height: 44px; padding: 8px 12px; } }
 </style>
 </head>
 <body class="logged-out">
@@ -815,6 +834,21 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <div class="dash-card-head"><h3 id="monthTitle">Records by month</h3><div class="dash-ctl"><select id="dashMetric" aria-label="Show records, moths, or species"><option value="records">Records</option><option value="moths">Moths</option><option value="species">Species</option></select><select id="dashSite" aria-label="Site"></select><select id="dashYear" aria-label="Year"></select></div></div>
       <div class="month-chart" id="monthChart"></div>
     </section>
+    <section class="dash-card site-map-card" aria-labelledby="siteMapTitle">
+      <div class="dash-card-head">
+        <h3 id="siteMapTitle">Where your species were found</h3>
+        <div class="map-mode" role="group" aria-label="What the map shows">
+          <button type="button" id="mapModeRichness" aria-pressed="true" class="active">Species richness</button>
+          <button type="button" id="mapModeFirst" aria-pressed="false">First records</button>
+        </div>
+      </div>
+      <p class="subtle" id="siteMapStatus" role="status" aria-live="polite">Loading your sites&hellip;</p>
+      <div id="siteMap" role="region" aria-label="Map of where species were recorded" aria-describedby="siteMapKeys"></div>
+      <div id="mapLegend" class="map-legend" aria-hidden="true"></div>
+      <p class="subtle" id="siteMapKeys">When the map has focus, the arrow keys move it, plus and minus zoom, and Tab reaches the zoom buttons. Every site and species on the map is also listed below it in text.</p>
+      <ul id="siteMapSummary" class="subtle" aria-label="Map summary"></ul>
+      <p class="subtle map-note">Tiles from <a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> load with this page, so the provider sees your IP address and the approximate area on screen. Site names and records are never sent to it. <a href="https://openfreemap.org/privacy/" target="_blank" rel="noopener noreferrer">Privacy</a> · <a href="https://openfreemap.org/tos/" target="_blank" rel="noopener noreferrer">Terms</a>. Map rendering: MapLibre GL JS, <a href="/licenses/maplibre-gl.txt">BSD-3-Clause</a>.</p>
+    </section>
     <div>
       <section class="dash-card">
         <h3 style="margin-bottom:6px">Recent sightings</h3>
@@ -845,16 +879,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <ul class="top-list" id="topSitesList"></ul>
     </section>
   </div>
-  <section class="dash-card site-map-card" aria-labelledby="siteMapTitle">
-    <div class="dash-card-head"><h3 id="siteMapTitle">Recording sites</h3><button type="button" class="btn-secondary" id="toggleSiteMap" aria-expanded="false" aria-controls="siteMap">Load site map</button></div>
-    <p class="subtle">Map tiles load from <a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> only when you choose to show the map. The tile provider can infer the approximate area being viewed; OpenFreeMap says it does not store IP addresses in access logs by default, but may process them in error or security logs. <a href="https://openfreemap.org/privacy/" target="_blank" rel="noopener noreferrer">Privacy</a> · <a href="https://openfreemap.org/tos/" target="_blank" rel="noopener noreferrer">Terms</a>. Site markers use grid-square centres and are not sent as record data.</p>
-    <p class="subtle">Map rendering library: MapLibre GL JS, licensed under <a href="/licenses/maplibre-gl.txt">BSD-3-Clause</a>.</p>
-    <p id="siteMapStatus" class="subtle" role="status" aria-live="polite">The map is not loaded. Choose “Load site map” to request map tiles.</p>
-    <p class="subtle" id="siteMapKeys">When the map has focus, the arrow keys move it, plus and minus zoom, and Tab reaches the zoom buttons. Each site is also listed below the map in text.</p>
-    <div id="siteMap" role="region" aria-label="Map of recording sites" aria-describedby="siteMapKeys" hidden></div>
-    <ul id="siteMapSummary" class="subtle" aria-label="Recording site summary" hidden></ul>
-  </section>
-</div>
+  </div>
 
 <div id="pageAdd" class="page">
   <h2 id="addHeading">New biological record</h2>
@@ -1498,6 +1523,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=32"></script>
+<script src="/app.js?v=34"></script>
 </body>
 </html>

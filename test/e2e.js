@@ -122,11 +122,28 @@ const server = http.createServer(async (req, res) => {
         if (year && !String(record.date).includes(year)) return;
         if (!record.grid_reference) return;
         const key = `${record.location}|${record.grid_reference}`;
-        const row = rows.get(key) || { site_name: record.location || 'Unnamed site', grid_reference: record.grid_reference, latitude: null, longitude: null, record_count: 0 };
+        const row = rows.get(key) || { site_name: record.location || 'Unnamed site', grid_reference: record.grid_reference, latitude: null, longitude: null, record_count: 0, _taxa: new Set() };
         row.record_count++;
+        if (record.taxon) row._taxa.add(String(record.taxon).toLowerCase());
         rows.set(key, row);
       });
-      return json({ sites: [...rows.values()] });
+      return json({ sites: [...rows.values()].map(r => ({ ...r, species_count: r._taxa.size, _taxa: undefined })) });
+    }
+    if (u.pathname === '/api/dashboard/first-records') {
+      const group = u.searchParams.get('group'), year = u.searchParams.get('year'), site = u.searchParams.get('site');
+      const first = new Map();
+      db.forEach(record => {
+        if (!record.taxon || !record.grid_reference) return;
+        if (group && (record.record_group || 'Moths') !== group) return;
+        if (year && !String(record.date).includes(year)) return;
+        if (site && String(record.location || '').toLowerCase() !== site) return;
+        const key = String(record.taxon).toLowerCase();
+        const seen = first.get(key);
+        if (!seen || String(record.date) < String(seen.date)) {
+          first.set(key, { taxon: record.taxon, common: record.common || '', first_date: record.date, site_name: record.location || 'Unnamed site', grid_reference: record.grid_reference, latitude: null, longitude: null });
+        }
+      });
+      return json({ records: [...first.values()] });
     }
     if (u.pathname === '/api/records/create') {
       const b = await body(req), id = nextId++, record = { ...b.record, id };
@@ -396,7 +413,10 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   // ---------- load failure shows a Try again button ----------
   { const c2 = await browser.newContext(); await c2.addInitScript(a => { try { localStorage.setItem('mothmate.auth', JSON.stringify(a)); } catch {} }, auth);
     // The record list is only fetched when All Records is opened, so the failure surfaces there.
-    const p2 = await c2.newPage(); failLoads = 99; await p2.goto(base + '/'); await p2.click('#btnAll');
+    const p2 = await c2.newPage();
+    // The map is part of the dashboard now, so keep its tiles off the real provider in this context.
+    await p2.route('https://tiles.openfreemap.org/**', route => route.abort());
+    failLoads = 99; await p2.goto(base + '/'); await p2.click('#btnAll');
     await p2.waitForSelector('#retryLoad', { state: 'attached' });
     check(true, 'load failure: a Try again button is shown');
     failLoads = 0; await p2.click('#retryLoad'); await p2.waitForFunction(() => document.querySelectorAll('.row-checkbox').length > 0);
@@ -510,11 +530,21 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     return route.fulfill({ status: 404, contentType: 'text/plain', headers: { 'Access-Control-Allow-Origin': '*' }, body: 'No mock resource' });
   });
   await page.keyboard.press('Alt+1');
-  check(mapTileRequests.length === 0, 'site map: map tiles are not requested before the user chooses to load the map');
-  await page.click('#toggleSiteMap');
-  await page.waitForFunction(() => document.getElementById('siteMapStatus').textContent.includes('Showing 1 mapped site'));
-  check(await page.locator('#siteMap canvas.maplibregl-canvas').count() === 1 && mapTileRequests.some(url => url.endsWith('/styles/liberty')),
-    'site map: MapLibre renders site markers after explicit opt-in');
+  await page.waitForSelector('#siteMap canvas.maplibregl-canvas', { timeout: 20000 });
+  check(mapTileRequests.some(url => url.endsWith('/styles/liberty')),
+    'dashboard map: the map loads by itself, with no button to press');
+  check(await page.evaluate(() => {
+    const map = document.getElementById('siteMap').getBoundingClientRect();
+    const chart = document.getElementById('monthChart').getBoundingClientRect();
+    const page = document.getElementById('pageDashboard').getBoundingClientRect();
+    return map.top >= chart.top && map.width > 200 && map.left < page.left + page.width * 0.6;
+  }), 'dashboard map: sits directly under the monthly chart, in the left column');
+  await page.waitForFunction(() => document.getElementById('siteMapStatus').textContent.includes('shaded by how many'));
+  { const swatches = await page.locator('#mapLegend .swatch').count();
+    check(swatches === 5, 'dashboard map: the richness legend shows five steps, got ' + swatches);
+    const summary = await page.locator('#siteMapSummary').innerText();
+    check(summary.includes('Sites with the most species') && summary.includes('species,'),
+      'dashboard map: a text list stands in for the map and names the busiest sites'); }
   const mapAttribution = await page.locator('#siteMap .maplibregl-ctrl-attrib').innerText();
   check(mapAttribution.includes('OpenFreeMap') && mapAttribution.includes('OpenStreetMap'),
     'site map: map attribution identifies the tile provider and OpenStreetMap contributors');
@@ -527,13 +557,19 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     const url = page.url();
     check(!/\d{1,3}\.\d{3,}/.test(url), 'site map: coordinates never appear in the page address');
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    const moved = await page.evaluate(() => getComputedStyle(document.getElementById('toggleSiteMap')).transitionDuration);
+    const moved = await page.evaluate(() => getComputedStyle(document.getElementById('mapModeFirst')).transitionDuration);
     check(parseFloat(moved) <= 0.001, 'motion: reduced motion switches transitions off, got ' + moved);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
   }
-  await page.click('#toggleSiteMap');
-  check(await page.locator('#siteMap').isHidden() && await page.locator('#toggleSiteMap').getAttribute('aria-expanded') === 'false',
-    'site map: hide control preserves a collapsed accessible state');
+  await page.click('#mapModeFirst');
+  await page.waitForFunction(() => document.getElementById('siteMapStatus').textContent.includes('where each was first recorded') ||
+    document.getElementById('siteMapStatus').textContent.includes('at the place each was first recorded'));
+  check(await page.locator('#mapModeFirst').getAttribute('aria-pressed') === 'true' &&
+    await page.locator('#mapModeRichness').getAttribute('aria-pressed') === 'false',
+  'dashboard map: the first-records view can be chosen and is announced as pressed');
+  check((await page.locator('#siteMapSummary').innerText()).includes('Latest first records'),
+    'dashboard map: the first-records view has its own text list');
+  await page.click('#mapModeRichness');
   await page.keyboard.press('Alt+3');
   await page.locator('.row-edit[data-id="1"]').click();
   check(await page.locator('#pageAdd').evaluate(el => el.classList.contains('active')) &&

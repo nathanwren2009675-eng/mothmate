@@ -9,6 +9,12 @@ const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 const ATTRIBUTION = '<a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> · ' +
   '© <a href="https://openmaptiles.org/" target="_blank" rel="noopener noreferrer">OpenMapTiles</a> · ' +
   '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>';
+
+// Sequential greens. Chosen in OKLCH for even lightness steps, then pinned as hex so the browser
+// does not need to support oklch() to draw them.
+export const RICHNESS_COLOURS = ['#dff3e5', '#a8e0bd', '#63c391', '#2f9463', '#0c552d'];
+const FIRST_COLOUR = '#0c552d';
+
 let stylesheetPromise;
 
 function loadStylesheet() {
@@ -37,30 +43,49 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+function formatDate(iso) {
+  if (!iso) return 'a date not recorded';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 function fitToFeatures(map, features) {
   const coordinates = features.map(feature => feature.geometry.coordinates);
+  if (!coordinates.length) return;
   if (coordinates.length === 1) {
-    map.easeTo({ center: coordinates[0], zoom: 9 });
+    map.jumpTo({ center: coordinates[0], zoom: 9 });
     return;
   }
   const bounds = coordinates.reduce((out, point) => ({
-    west: Math.min(out.west, point[0]),
-    south: Math.min(out.south, point[1]),
-    east: Math.max(out.east, point[0]),
-    north: Math.max(out.north, point[1])
+    west: Math.min(out.west, point[0]), south: Math.min(out.south, point[1]),
+    east: Math.max(out.east, point[0]), north: Math.max(out.north, point[1])
   }), { west: Infinity, south: Infinity, east: -Infinity, north: -Infinity });
   map.fitBounds([[bounds.west, bounds.south], [bounds.east, bounds.north]], {
-    padding: 48,
-    maxZoom: 10,
-    duration: 0
+    padding: 48, maxZoom: 10, duration: 0
   });
 }
 
-// Movement is switched off when the operating system asks for reduced motion: the map still
-// works, it just jumps instead of gliding.
-const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+// Shades a site by how many different species were recorded there. Radius grows with the same
+// value as the colour, so the pattern still reads without colour.
+function richnessPaint(counts) {
+  const [p20, p40, p60, p80] = counts;
+  const colour = ['step', ['get', 'speciesCount'],
+    RICHNESS_COLOURS[0], p20, RICHNESS_COLOURS[1], p40, RICHNESS_COLOURS[2],
+    p60, RICHNESS_COLOURS[3], p80, RICHNESS_COLOURS[4]];
+  const radius = ['step', ['get', 'speciesCount'], 9, p20, 13, p40, 17, p60, 22, p80, 27];
+  return {
+    'circle-color': colour,
+    'circle-radius': radius,
+    'circle-opacity': 0.88,
+    'circle-stroke-width': 1.5,
+    'circle-stroke-color': '#ffffff'
+  };
+}
 
-export async function createSiteMap(container, featureCollection) {
+export async function createDashboardMap(container, { onOpenSite } = {}) {
   await loadStylesheet();
   const map = new MapLibreMap({
     container,
@@ -75,117 +100,126 @@ export async function createSiteMap(container, featureCollection) {
   map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
   map.addControl(new AttributionControl({ compact: false, customAttribution: ATTRIBUTION }), 'bottom-right');
 
-  try {
-    await new Promise((resolve, reject) => {
-      let settled = false;
-      const timeout = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        reject(new Error('The map provider did not respond in time.'));
-      }, 20000);
-      map.once('load', () => {
-        if (settled) return;
-        try {
-          map.addSource('recording-sites', {
-            type: 'geojson',
-            data: featureCollection,
-            cluster: true,
-            clusterRadius: 42,
-            clusterMaxZoom: 12
-          });
-          map.addLayer({
-            id: 'site-clusters',
-            type: 'circle',
-            source: 'recording-sites',
-            filter: ['has', 'point_count'],
-            paint: {
-              'circle-color': '#17633c',
-              'circle-radius': ['step', ['get', 'point_count'], 18, 25, 23, 100, 29],
-              'circle-stroke-width': 2,
-              'circle-stroke-color': '#ffffff'
-            }
-          });
-          map.addLayer({
-            id: 'site-cluster-count',
-            type: 'symbol',
-            source: 'recording-sites',
-            filter: ['has', 'point_count'],
-            layout: {
-              'text-field': ['get', 'point_count_abbreviated'],
-              'text-size': 12
-            },
-            paint: { 'text-color': '#ffffff' }
-          });
-          map.addLayer({
-            id: 'site-points',
-            type: 'circle',
-            source: 'recording-sites',
-            filter: ['!', ['has', 'point_count']],
-            paint: {
-              'circle-color': '#17633c',
-              'circle-radius': 8,
-              'circle-stroke-width': 2,
-              'circle-stroke-color': '#ffffff'
-            }
-          });
-          map.on('click', 'site-clusters', event => {
-            const feature = event.features && event.features[0];
-            if (!feature) return;
-            const next = { center: feature.geometry.coordinates, zoom: Math.min(map.getZoom() + 2, 13) };
-            if (reduceMotion()) map.jumpTo(next); else map.easeTo(next);
-          });
-          map.on('click', 'site-points', event => {
-            const feature = event.features && event.features[0];
-            if (!feature) return;
-            const { siteName, recordCount } = feature.properties;
-            const popup = new Popup({ closeButton: true, closeOnClick: true })
-              .setLngLat(feature.geometry.coordinates)
-              .setHTML(`<strong>${escapeHtml(siteName)}</strong><br>${Number(recordCount).toLocaleString()} record${Number(recordCount) === 1 ? '' : 's'}`);
-            popup.addTo(map);
-            // The popup is the only place a site name appears on the map, so it is announced.
-            const el = popup.getElement();
-            if (el) { el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Site details'); }
-          });
-          for (const layer of ['site-clusters', 'site-points']) {
-            map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
-            map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = ''; });
-          }
-          fitToFeatures(map, featureCollection.features);
-          settled = true;
-          clearTimeout(timeout);
-          resolve();
-        } catch (error) {
-          settled = true;
-          clearTimeout(timeout);
-          reject(error);
-        }
-      });
-      map.on('error', event => {
-        if (settled) {
-          if (event.error) console.error('Site map resource failed:', event.error);
-          return;
-        }
-        if (!event.error) return;
-        settled = true;
-        clearTimeout(timeout);
-        reject(event.error);
-      });
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('The map provider did not respond in time.'));
+    }, 12000);
+    map.once('load', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve();
     });
-  } catch (error) {
-    map.remove();
-    throw error;
+    map.on('error', event => {
+      if (settled) {
+        if (event.error) console.error('Dashboard map resource failed:', event.error);
+        return;
+      }
+      if (!event.error) return;
+      settled = true;
+      clearTimeout(timeout);
+      reject(event.error);
+    });
+  });
+
+  const SOURCE = 'dashboard-points';
+  let generation = 0;
+
+  function clearLayers() {
+    for (const id of ['dash-clusters', 'dash-cluster-count', 'dash-points']) {
+      if (map.getLayer(id)) map.removeLayer(id);
+    }
+    if (map.getSource(SOURCE)) map.removeSource(SOURCE);
+  }
+
+  function popupFor(feature, mode) {
+    const p = feature.properties || {};
+    if (mode === 'first') {
+      return `<strong>${escapeHtml(p.taxon)}</strong>` +
+        (p.common ? `<br><span>${escapeHtml(p.common)}</span>` : '') +
+        `<br>First recorded ${escapeHtml(formatDate(p.firstDate))}` +
+        `<br>at ${escapeHtml(p.siteName)}` +
+        (p.gridRef ? ` (${escapeHtml(p.gridRef)})` : '');
+    }
+    return `<strong>${escapeHtml(p.siteName)}</strong>` +
+      (p.gridRef ? `<br><span>${escapeHtml(p.gridRef)}</span>` : '') +
+      `<br>${Number(p.speciesCount || 0).toLocaleString()} species` +
+      `<br>${Number(p.recordCount || 0).toLocaleString()} record${Number(p.recordCount) === 1 ? '' : 's'}` +
+      `<br><button type="button" class="map-open-site" data-site="${escapeHtml(p.rawSite || p.siteName)}">Open these records</button>`;
+  }
+
+  // Draws one view. Called again whenever the filters change.
+  function render(featureCollection, { mode = 'richness', counts = [] } = {}) {
+    generation += 1;
+    clearLayers();
+    const collection = featureCollection || { type: 'FeatureCollection', features: [] };
+    if (!collection.features.length) return;
+
+    map.addSource(SOURCE, {
+      type: 'geojson',
+      data: collection,
+      // Clustering only in the first-records view, where many species share one site centre.
+      cluster: mode === 'first',
+      clusterRadius: 40,
+      clusterMaxZoom: 11
+    });
+
+    if (mode === 'first') {
+      map.addLayer({ id: 'dash-clusters', type: 'circle', source: SOURCE, filter: ['has', 'point_count'],
+        paint: { 'circle-color': FIRST_COLOUR, 'circle-radius': ['step', ['get', 'point_count'], 16, 25, 21, 100, 26],
+          'circle-stroke-width': 2, 'circle-stroke-color': '#ffffff' } });
+      map.addLayer({ id: 'dash-cluster-count', type: 'symbol', source: SOURCE, filter: ['has', 'point_count'],
+        layout: { 'text-field': ['get', 'point_count_abbreviated'], 'text-size': 12 }, paint: { 'text-color': '#ffffff' } });
+      map.addLayer({ id: 'dash-points', type: 'circle', source: SOURCE, filter: ['!', ['has', 'point_count']],
+        paint: { 'circle-color': FIRST_COLOUR, 'circle-radius': 7, 'circle-stroke-width': 1.5,
+          'circle-stroke-color': '#ffffff' } });
+    } else {
+      map.addLayer({ id: 'dash-points', type: 'circle', source: SOURCE, paint: richnessPaint(counts) });
+    }
+
+    const myGeneration = generation;
+    map.on('click', 'dash-clusters', event => {
+      if (myGeneration !== generation) return;
+      const feature = event.features && event.features[0];
+      if (!feature) return;
+      const next = { center: feature.geometry.coordinates, zoom: Math.min(map.getZoom() + 2, 13) };
+      if (reduceMotion()) map.jumpTo(next); else map.easeTo(next);
+    });
+    map.on('click', 'dash-points', event => {
+      if (myGeneration !== generation) return;
+      const feature = event.features && event.features[0];
+      if (!feature) return;
+      const popup = new Popup({ closeButton: true, closeOnClick: true, maxWidth: '280px' })
+        .setLngLat(feature.geometry.coordinates)
+        .setHTML(popupFor(feature, mode));
+      popup.addTo(map);
+      // The popup is the only place a site or species name appears on the map, so it is announced.
+      const el = popup.getElement();
+      if (el) {
+        el.setAttribute('role', 'dialog');
+        el.setAttribute('aria-label', mode === 'first' ? 'First record details' : 'Site details');
+        el.addEventListener('click', click => {
+          const button = click.target.closest('.map-open-site');
+          if (button && onOpenSite) {
+            click.preventDefault();
+            onOpenSite(button.dataset.site);
+          }
+        });
+      }
+    });
+    for (const layer of ['dash-clusters', 'dash-points']) {
+      map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
+      map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = ''; });
+    }
+    fitToFeatures(map, collection.features);
   }
 
   return {
-    update(nextFeatures) {
-      const source = map.getSource('recording-sites');
-      if (source) source.setData(nextFeatures);
-    },
-    show() {
-      map.resize();
-    },
-    destroy() {
-      map.remove();
-    }
+    render,
+    resize() { map.resize(); },
+    destroy() { map.remove(); }
   };
 }

@@ -821,177 +821,249 @@ const savedSpeciesMetric = loadJSON(NS + 'dashSpeciesMetric', 'moths');
 let speciesMetric = savedSpeciesMetric === 'records' ? 'records' : 'moths';
 function monthLabelLong(i) { return MONTHS[i].charAt(0).toUpperCase() + MONTHS[i].slice(1); }
 let dashSet = allRecords;
+// ---- dashboard map: two views, both counted in the database -------------------
+// "Species richness" shades a site by how many different species were recorded there. "First
+// records" pins one species where it was first recorded. The server sends counts only, never a
+// record list, and always for the signed-in account.
+const savedMapMode = loadJSON(NS + 'mapMode', 'richness');
+let mapMode = savedMapMode === 'first' ? 'first' : 'richness';
 let siteMapController = null, siteMapModulePromise = null;
-let siteMapRefreshToken = 0;
-async function loadSiteMapFeatures() {
+let siteMapBusy = false, siteMapToken = 0;
+const mapCache = new Map();          // filter+mode -> payload, so changing view does not re-ask
+
+function mapRequestKey() {
+  return [document.getElementById('dashGroup').value, dashYear === null ? '' : dashYear, dashSite, mapMode].join('|');
+}
+function mapPoint(row) {
+  const gridRef = String(row.grid_reference || '').replace(/\s+/g, '').toUpperCase();
+  const hasCoordinates = row.latitude !== null && row.latitude !== undefined && row.latitude !== '' &&
+    row.longitude !== null && row.longitude !== undefined && row.longitude !== '';
+  const coords = hasCoordinates && Number.isFinite(Number(row.latitude)) && Number.isFinite(Number(row.longitude))
+    ? { lat: Number(row.latitude), lng: Number(row.longitude) }
+    : gridRefToLatLon(gridRef);
+  return coords ? { coords, gridRef } : null;
+}
+
+// Even steps for the colour ramp: the 20th, 40th, 60th and 80th percentile of the sites shown.
+function richnessSteps(values) {
+  const sorted = values.filter(v => Number.isFinite(v)).sort((a, b) => a - b);
+  if (!sorted.length) return [1, 2, 3, 4];
+  const at = p => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
+  const steps = [at(0.2), at(0.4), at(0.6), at(0.8)].map(n => Math.max(1, Math.round(n)));
+  return steps.map((n, i) => Math.max(n, (steps[i - 1] || 0) + 1));
+}
+
+async function fetchMapRichness() {
   const params = new URLSearchParams();
   const group = document.getElementById('dashGroup').value;
   if (group) params.set('group', group);
   if (dashYear !== 'all' && dashYear !== null) params.set('year', String(dashYear));
+  if (dashSite) params.set('site', dashSite);
   const response = await authFetch('/api/dashboard/sites?' + params.toString());
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'Could not load the site summary.');
-  const sites = (data.sites || []).map(site => {
-    const gridRef = String(site.grid_reference || '').replace(/\s+/g, '').toUpperCase();
-    const hasCoordinates = site.latitude !== null && site.latitude !== undefined && site.latitude !== '' &&
-      site.longitude !== null && site.longitude !== undefined && site.longitude !== '';
-    const coords = hasCoordinates && Number.isFinite(Number(site.latitude)) && Number.isFinite(Number(site.longitude))
-      ? { lat: Number(site.latitude), lng: Number(site.longitude) }
-      : gridRefToLatLon(gridRef);
-    if (!coords) return null;
+  const sites = [];
+  for (const site of data.sites || []) {
+    const point = mapPoint(site);
+    if (!point) continue;
+    sites.push({
+      name: String(site.site_name || '').trim() || 'Unnamed site',
+      raw: String(site.site_name || '').trim(),
+      gridRef: point.gridRef,
+      point: point.coords,
+      recordCount: Number(site.record_count) || 0,
+      speciesCount: Number(site.species_count) || 0
+    });
+  }
+  return { sites };
+}
+
+async function fetchMapFirstRecords() {
+  const params = new URLSearchParams();
+  const group = document.getElementById('dashGroup').value;
+  if (group) params.set('group', group);
+  if (dashYear !== 'all' && dashYear !== null) params.set('year', String(dashYear));
+  if (dashSite) params.set('site', dashSite);
+  const response = await authFetch('/api/dashboard/first-records?' + params.toString());
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'Could not load the first records.');
+  const records = [];
+  for (const row of data.records || []) {
+    const point = mapPoint(row);
+    if (!point) continue;
+    records.push({
+      taxon: String(row.taxon || '').trim(),
+      common: String(row.common || '').trim(),
+      firstDate: row.first_date || '',
+      name: String(row.site_name || '').trim() || 'Unnamed site',
+      gridRef: point.gridRef,
+      point: point.coords
+    });
+  }
+  return { records };
+}
+
+function featureCollectionFor(payload) {
+  if (mapMode === 'first') {
     return {
-      location: String(site.site_name || '').trim() || 'Unnamed site',
-      gridRef,
-      point: coords,
-      recordCount: Number(site.record_count) || 0
+      type: 'FeatureCollection',
+      features: payload.records.map(row => ({
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [row.point.lng, row.point.lat] },
+        properties: { taxon: row.taxon, common: row.common, firstDate: row.firstDate, siteName: row.name, gridRef: row.gridRef }
+      }))
     };
-  }).filter(Boolean);
-  const mappedRecords = sites.reduce((sum, site) => sum + site.recordCount, 0);
-  const featureCollection = {
+  }
+  return {
     type: 'FeatureCollection',
-    features: sites.map(site => ({
+    features: payload.sites.map(site => ({
       type: 'Feature',
       geometry: { type: 'Point', coordinates: [site.point.lng, site.point.lat] },
-      properties: { siteName: `${site.location} (${site.gridRef})`, recordCount: site.recordCount }
+      properties: { siteName: `${site.name} (${site.gridRef})`, rawSite: site.raw, recordCount: site.recordCount, speciesCount: site.speciesCount }
     }))
   };
-  return {
-    mappedRecords,
-    sites,
-    featureCollection
-  };
-}
-async function refreshSiteMapData() {
-  if (!siteMapController) return;
-  const token = ++siteMapRefreshToken;
-  const status = document.getElementById('siteMapStatus');
-  status.textContent = 'Updating the account site summary...';
-  try {
-    const { mappedRecords, sites, featureCollection } = await loadSiteMapFeatures();
-    if (token !== siteMapRefreshToken) return;
-    siteMapController.update(featureCollection);
-    document.getElementById('siteMapSummary').innerHTML = sites.map(site =>
-      `<li>${escapeHtml(site.location)} (${escapeHtml(site.gridRef)}): ${site.recordCount.toLocaleString()} record${site.recordCount === 1 ? '' : 's'}</li>`
-    ).join('');
-    document.getElementById('siteMapSummary').hidden = !sites.length;
-    status.textContent = featureCollection.features.length
-      ? `Showing ${featureCollection.features.length} mapped site${featureCollection.features.length === 1 ? '' : 's'} from ${mappedRecords.toLocaleString()} record${mappedRecords === 1 ? '' : 's'}.`
-      : 'No records with a valid grid reference are available for these filters.';
-  } catch (error) {
-    if (token !== siteMapRefreshToken) return;
-    status.textContent = 'Could not refresh the account site summary: ' + error.message;
-  }
-}
-// The dashboard is painted from /api/dashboard, which counts in the database. It no longer
-// waits for every record to arrive, so it appears immediately even on a very large account.
-async function updateDashboard() {
-  const dg = document.getElementById('dashGroup').value;
-  const params = new URLSearchParams();
-  if (dg) params.set('group', dg);
-  if (dashYear !== null) params.set('year', String(dashYear));
-  if (dashSite) params.set('site', dashSite);
-  params.set('metric', dashMetric);
-  params.set('speciesMetric', speciesMetric);
-  try {
-    const res = await authFetch('/api/dashboard?' + params.toString());
-    if (!res.ok) return;
-    dashData = await res.json();
-    paintDashboard();
-  } catch (err) {
-    console.error('Dashboard totals failed:', err);
-  }
 }
 
-function paintDashboard() {
-  const d = dashData;
-  if (!d) return;
-  const row = document.getElementById('statRow');
-  if (row) row.setAttribute('aria-busy', 'false');
-  document.getElementById('totalRecords').textContent = Number(d.total || 0).toLocaleString();
-  document.getElementById('totalSpecies').textContent = Number(d.species || 0).toLocaleString();
-  document.getElementById('totalSites').textContent = Number(d.sites || 0).toLocaleString();
-  document.getElementById('thisMonth').textContent = Number(d.thisMonth || 0).toLocaleString();
-
-  const now = new Date();
-  const currentYear = now.getFullYear();
-
-  // site picker: All sites, or one site. Values are lower-case so they match the query.
-  const names = (d.siteNames || []).filter(Boolean);
-  if (dashSite && !names.some(n => String(n).toLowerCase() === dashSite)) dashSite = '';
-  const siteSel = document.getElementById('dashSite');
-  siteSel.innerHTML = `<option value="">All sites</option>` +
-    names.slice().sort((a, b) => String(a).localeCompare(String(b), 'en-GB', { sensitivity: 'base' }))
-      .map(n => {
-        const k = String(n).toLowerCase();
-        return `<option value="${escapeHtml(k)}"${k === dashSite ? ' selected' : ''}>${escapeHtml(n)}</option>`;
-      }).join('');
-
-  // year picker: every year in the account, whatever year is selected now
-  const list = (d.years || []).map(Number).sort((a, b) => b - a);
-  if (!list.length) list.push(currentYear);
-  if (dashYear === null || (dashYear !== 'all' && !list.includes(dashYear))) dashYear = list.includes(currentYear) ? currentYear : list[0];
-  const sel = document.getElementById('dashYear');
-  sel.innerHTML = `<option value="all"${dashYear === 'all' ? ' selected' : ''}>All Time</option>` +
-    list.map(y => `<option value="${y}"${y === dashYear ? ' selected' : ''}>${y}</option>`).join('');
-
-  renderMonthChart();
-  renderRecent();
-  renderTopSpecies();
-  renderSpeciesList();
-  renderTopSites();
-  refreshSiteMapData();
+function formatMapDate(value) {
+  if (!value) return 'a date not recorded';
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-document.getElementById('toggleSiteMap').onclick = async event => {
-  const button = event.currentTarget;
-  const container = document.getElementById('siteMap');
-  const status = document.getElementById('siteMapStatus');
-  if (siteMapController && !container.hidden) {
-    container.hidden = true;
-    document.getElementById('siteMapSummary').hidden = true;
-    button.textContent = 'Show site map';
-    button.setAttribute('aria-expanded', 'false');
-    status.textContent = 'Map hidden. Its site markers and view are kept in this browser.';
+function mapLegend(steps) {
+  const legend = document.getElementById('mapLegend');
+  if (!legend) return;
+  if (mapMode === 'first') {
+    legend.innerHTML = `<span class="item"><span class="swatch" style="background:#0c552d"></span>one pin per species, where it was first recorded</span>` +
+      `<span class="item">Numbered circles group nearby species; choose one to zoom in.</span>`;
     return;
   }
-  button.disabled = true;
-  status.textContent = 'Loading account site summary...';
+  const colours = ['#dff3e5', '#a8e0bd', '#63c391', '#2f9463', '#0c552d'];
+  const bounds = [1, ...steps];
+  legend.innerHTML = colours.map((colour, i) => {
+    const from = bounds[i];
+    const to = i === colours.length - 1 ? null : bounds[i + 1] - 1;
+    const label = to === null ? `${from}+` : (from === to ? `${from}` : `${from}–${to}`);
+    return `<span class="item"><span class="swatch" style="background:${colour}"></span>${label} species</span>`;
+  }).join('');
+}
+
+function mapSummary(payload) {
+  const list = document.getElementById('siteMapSummary');
+  if (!list) return;
+  const openButton = (name, label) =>
+    `<button type="button" data-site="${escapeHtml(name)}" class="map-open">${escapeHtml(label)}</button>`;
+  if (mapMode === 'first') {
+    const rows = payload.records.slice().sort((a, b) => String(b.firstDate).localeCompare(String(a.firstDate)));
+    const shown = rows.slice(0, 12);
+    list.innerHTML = shown.length
+      ? `<li><strong>Latest first records</strong></li>` + shown.map(row =>
+        `<li>${escapeHtml(row.taxon)}${row.common ? ` (${escapeHtml(row.common)})` : ''} in ${escapeHtml(formatMapDate(row.firstDate))} at ${openButton(row.name, row.name)}</li>`
+      ).join('') + (rows.length > shown.length ? `<li>${(rows.length - shown.length).toLocaleString()} more species are on the map.</li>` : '')
+      : '';
+    return;
+  }
+  const rows = payload.sites.slice().sort((a, b) => b.speciesCount - a.speciesCount || b.recordCount - a.recordCount);
+  const shown = rows.slice(0, 12);
+  list.innerHTML = shown.length
+    ? `<li><strong>Sites with the most species</strong></li>` + shown.map(site =>
+      `<li>${openButton(site.raw || site.name, site.name)} (${escapeHtml(site.gridRef)}): ${site.speciesCount.toLocaleString()} species, ${site.recordCount.toLocaleString()} record${site.recordCount === 1 ? '' : 's'}</li>`
+    ).join('') + (rows.length > shown.length ? `<li>${(rows.length - shown.length).toLocaleString()} more sites are on the map.</li>` : '')
+    : '';
+}
+
+async function paintSiteMap() {
+  const status = document.getElementById('siteMapStatus');
+  if (!siteMapController) return;
+  const token = ++siteMapToken;
+  const key = mapRequestKey();
   try {
-    const { mappedRecords, sites, featureCollection } = await loadSiteMapFeatures();
-    if (!featureCollection.features.length) {
-      status.textContent = 'No records with a valid grid reference are available for these filters.';
+    status.textContent = mapMode === 'first' ? 'Finding where each species was first recorded…' : 'Counting species at each site…';
+    let payload = mapCache.get(key);
+    if (!payload) {
+      payload = mapMode === 'first' ? await fetchMapFirstRecords() : await fetchMapRichness();
+      mapCache.set(key, payload);
+    }
+    if (token !== siteMapToken) return;
+    const collection = featureCollectionFor(payload);
+    const steps = mapMode === 'first' ? [] : richnessSteps(payload.sites.map(site => site.speciesCount));
+    siteMapController.render(collection, { mode: mapMode, counts: steps });
+    mapLegend(steps);
+    mapSummary(payload);
+    if (!collection.features.length) {
+      status.textContent = 'No records with a grid reference or saved coordinates match these filters yet.';
       return;
     }
-    container.hidden = false;
-    button.setAttribute('aria-expanded', 'true');
-    status.textContent = `Loading map for ${featureCollection.features.length} site${featureCollection.features.length === 1 ? '' : 's'} (${mappedRecords.toLocaleString()} records)…`;
-    if (!siteMapModulePromise) siteMapModulePromise = import('/map.js');
-    const { createSiteMap } = await siteMapModulePromise;
-    if (!siteMapController) siteMapController = await createSiteMap(container, featureCollection);
-    else {
-      siteMapController.update(featureCollection);
-      siteMapController.show();
-    }
-    document.getElementById('siteMapSummary').innerHTML = sites.map(site =>
-      `<li>${escapeHtml(site.location)} (${escapeHtml(site.gridRef)}): ${site.recordCount.toLocaleString()} record${site.recordCount === 1 ? '' : 's'}</li>`
-    ).join('');
-    document.getElementById('siteMapSummary').hidden = !sites.length;
-    button.textContent = 'Hide site map';
-    status.textContent = `Showing ${featureCollection.features.length} mapped site${featureCollection.features.length === 1 ? '' : 's'} from ${mappedRecords.toLocaleString()} record${mappedRecords === 1 ? '' : 's'}.`;
+    status.textContent = mapMode === 'first'
+      ? `${collection.features.length.toLocaleString()} species shown at the place each was first recorded${dashSite ? ' at this site' : ''}.`
+      : `${payload.sites.length.toLocaleString()} site${payload.sites.length === 1 ? '' : 's'}, shaded by how many different species each has.`;
   } catch (error) {
-    console.error('Site map failed to load:', error);
+    if (token !== siteMapToken) return;
+    status.textContent = 'Could not load the map: ' + error.message;
+  }
+}
+
+async function ensureSiteMap() {
+  // If the records themselves could not be loaded, the page is already offering Try again.
+  // The map stays quiet rather than adding a second failure to the same screen.
+  if (document.getElementById('retryLoad')) return;
+  if (siteMapController) { paintSiteMap(); return; }
+  if (siteMapBusy) return;
+  siteMapBusy = true;
+  const container = document.getElementById('siteMap');
+  const status = document.getElementById('siteMapStatus');
+  try {
+    status.textContent = 'Loading the map…';
+    if (!siteMapModulePromise) siteMapModulePromise = import('/map.js');
+    const { createDashboardMap } = await siteMapModulePromise;
+    siteMapController = await createDashboardMap(container, {
+      onOpenSite: name => openRecordsWith({ site: name })
+    });
+    siteMapBusy = false;
+    await paintSiteMap();
+  } catch (error) {
+    siteMapBusy = false;
+    console.error('Dashboard map failed to load:', error);
     if (siteMapController) siteMapController.destroy();
     siteMapController = null;
     siteMapModulePromise = null;
-    container.hidden = true;
-    document.getElementById('siteMapSummary').hidden = true;
-    button.setAttribute('aria-expanded', 'false');
-    button.textContent = 'Try map again';
-    status.textContent = 'Could not load the site map. Check your connection and try again.';
-  } finally {
-    button.disabled = false;
+    status.textContent = 'The map could not load. The list below still works. Check your connection and reload the page to try again.';
+    try {
+      mapSummary(mapMode === 'first' ? await fetchMapFirstRecords() : await fetchMapRichness());
+    } catch (listError) { /* the status line already explains what happened */ }
   }
-};
+}
+
+// Nothing here runs until the dashboard figures are on screen, and never while another page is
+// showing, so the map cannot delay the first paint.
+function scheduleSiteMap() {
+  const page = document.getElementById('pageDashboard');
+  if (!page || !page.classList.contains('active')) return;
+  if (siteMapController) { paintSiteMap(); return; }
+  const start = () => ensureSiteMap();
+  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(start, { timeout: 1500 });
+  else setTimeout(start, 400);
+}
+
+function setMapMode(next) {
+  mapMode = next === 'first' ? 'first' : 'richness';
+  saveJSON(NS + 'mapMode', mapMode);
+  for (const [id, mode] of [['mapModeRichness', 'richness'], ['mapModeFirst', 'first']]) {
+    const button = document.getElementById(id);
+    const on = mode === mapMode;
+    button.classList.toggle('active', on);
+    button.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  paintSiteMap();
+}
+document.getElementById('mapModeRichness').onclick = () => setMapMode('richness');
+document.getElementById('mapModeFirst').onclick = () => setMapMode('first');
+
+// A text list stands in for the map for screen readers, and its buttons open those records.
+document.getElementById('siteMapSummary').addEventListener('click', event => {
+  const button = event.target.closest('button.map-open');
+  if (button) openRecordsWith({ site: button.dataset.site });
+});
 
 const siteMatches = r => !dashSite || String(r.location || '').trim().toLowerCase() === dashSite;
 const siteLabel = () => dashSite ? ' at ' + (document.getElementById('dashSite').selectedOptions[0]?.textContent || '') : '';
