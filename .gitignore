@@ -11,3 +11,6 @@ benchmark/*.json
 .freecode-source-ready
 .freecode/
 artifacts/*.zip
+
+# internal working notes, never published
+WORK-TRACKER.md
