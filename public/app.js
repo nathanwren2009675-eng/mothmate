@@ -4539,11 +4539,23 @@ bulkDeleteGo.onclick = async () => {
   await deleteSelectedRecords();
 };
 
+// Deleting should feel instant: take the rows out of the list straight away and hand back a
+// function that puts the exact same objects back if the server refuses. The server stays the
+// authority; this only avoids a wait that usually succeeds.
+function optimisticallyRemove(ids) {
+  const snapshot = allRecords;
+  const gone = new Set([...ids].map(String));
+  allRecords = allRecords.filter(r => !gone.has(String(r.id)));
+  if (recordsLoaded) renderAllRecords();
+  return () => { allRecords = snapshot; if (recordsLoaded) renderAllRecords(); };
+}
+
 async function deleteSelectedRecords() {
   const status = document.getElementById('deleteStatus');
   status.textContent = 'Deleting...';
   status.className = 'status';
   const removed = allRecords.filter(r => selectedRecords.has(String(r.id)));   // kept so Undo can put them back
+  const putBack = optimisticallyRemove(removed.map(r => r.id));
 
   try {
     await deleteRecords(selectedRecords);
@@ -4553,6 +4565,7 @@ async function deleteSelectedRecords() {
     offerUndo(removed);
     await refreshAfterWrite();
   } catch (err) {
+    putBack();
     status.textContent = 'Delete failed: ' + err.message;
     status.className = 'status error';
     toast('Delete failed: ' + err.message, { type: 'error' });
@@ -4570,6 +4583,7 @@ document.getElementById('confirmOk').onclick = async () => {
   const id = pendingDeleteId;
   pendingDeleteId = null;                        // a second click on Delete does nothing
   const removed = allRecords.filter(r => String(r.id) === String(id));
+  const putBack = optimisticallyRemove([id]);
 
   try {
     await deleteRecord(id);
@@ -4577,6 +4591,7 @@ document.getElementById('confirmOk').onclick = async () => {
     offerUndo(removed);
     await refreshAfterWrite();
   } catch (err) {
+    putBack();
     toast('Delete failed: ' + err.message, { type: 'error' });
   }
 };
