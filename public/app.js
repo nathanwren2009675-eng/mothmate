@@ -566,6 +566,12 @@ function parseDateRangeSearch(input) {
     const start = Number(yearRange[1]), end = Number(yearRange[2]);
     return start <= end ? { type: 'year', start, end } : null;
   }
+  // "December 2026" or "Dec 2026": one month of one year, used by the dashboard's This month box.
+  const monthYear = text.match(/^([a-z]{3,9})\s+(\d{4})$/i);
+  if (monthYear) {
+    const month = monthFromWord(monthYear[1].toLowerCase());
+    if (month !== null) return { type: 'monthYear', start: month + 1, end: month + 1, year: Number(monthYear[2]) };
+  }
   const monthRange = text.match(new RegExp(`^([a-z]{3,9})\\s*${separator}\\s*([a-z]{3,9})$`, 'i'));
   if (monthRange) {
     const startIndex = monthFromWord(monthRange[1].toLowerCase());
@@ -586,6 +592,7 @@ function dateMatches(recordDate, searchInput) {
     const record = parseDateParts(recordDate);
     if (!record) return false;
     if (range.type === 'year') return record.y !== undefined && record.y >= range.start && record.y <= range.end;
+    if (range.type === 'monthYear') return record.y === range.year && record.m === range.start;
     if (record.m === undefined) return false;
     return range.start <= range.end
       ? record.m >= range.start && record.m <= range.end
@@ -930,6 +937,8 @@ function paintDashboard() {
   renderMonthChart();
   renderRecent();
   renderTopSpecies();
+  renderSpeciesList();
+  renderTopSites();
   refreshSiteMapData();
 }
 
@@ -1107,6 +1116,154 @@ document.getElementById('speciesMetric').onchange = (e) => {
 };
 document.getElementById('dashSite').onchange = (e) => { dashSite = e.target.value; updateDashboard(); };
 document.getElementById('dashAdd').onclick = () => document.getElementById('btnAdd').click();
+
+// ========== DASHBOARD: SPECIES LIST, SITE RANKING, QUICK FILTERS ==========
+// The dashboard totals come from the database, but the lists below them are built from the
+// record list the page already holds. That keeps the dashboard to one extra request and lets
+// every row be clicked through to the matching records.
+let speciesQuery = '', speciesDate = '', speciesShown = 50;
+function dateKeyToText(key) {
+  if (!key) return '';
+  const y = Math.floor(key / 10000), m = Math.floor(key / 100) % 100, d = key % 100;
+  if (!y) return '';
+  return m ? `${d || 1} ${monthLabelLong(m - 1).slice(0, 3)} ${y}` : String(y);
+}
+function dashScope() {
+  const group = document.getElementById('dashGroup').value;
+  const year = dashYear === 'all' ? null : Number(dashYear);
+  const wanted = speciesDate ? parseDateParts(speciesDate) : null;
+  return allRecords.filter(r => {
+    if (group && (r.record_group || 'Moths') !== group) return false;
+    const p = parseDateParts(r.date);
+    if (year && (!p || p.y !== year)) return false;
+    if (dashSite && String(r.location || '').trim().toLowerCase() !== dashSite) return false;
+    if (wanted && (!p || p.y !== wanted.y || p.m !== wanted.m || p.d !== wanted.d)) return false;
+    return true;
+  });
+}
+function renderSpeciesList() {
+  const list = document.getElementById('speciesList');
+  const note = document.getElementById('speciesCardNote');
+  const more = document.getElementById('speciesMore');
+  const scope = [dashYear === 'all' ? 'all years' : dashYear,
+    dashSite ? (document.getElementById('dashSite').selectedOptions[0]?.textContent || dashSite) : 'all sites',
+    speciesDate ? 'on ' + speciesDate.split('-').reverse().join('/') : ''].filter(Boolean).join(' · ');
+  if (!recordsLoaded) {
+    note.textContent = 'Loading your records…';
+    list.innerHTML = Array.from({ length: 6 }, () => '<li class="skel-row" aria-hidden="true"><div class="skel-line"></div></li>').join('');
+    more.hidden = true;
+    if (loadRecordsIfNeeded) loadRecordsIfNeeded().catch(() => {});
+    return;
+  }
+  const scoped = dashScope();
+  const map = new Map();
+  scoped.forEach(r => {
+    const key = normName(r.taxon || r.common);
+    if (!key) return;
+    const row = map.get(key) || { key, name: '', taxon: '', common: '', records: 0, qty: 0, first: null, last: null };
+    if (!row.name) row.name = r.common || r.taxon;
+    if (r.taxon && !row.taxon) row.taxon = r.taxon;
+    if (r.common && !row.common) row.common = r.common;
+    row.records++;
+    row.qty += qtyOf(r);
+    const k = sortValue(r, 'date', 'date');
+    if (k) { if (!row.first || k < row.first) row.first = k; if (!row.last || k > row.last) row.last = k; }
+    map.set(key, row);
+  });
+  const q = speciesQuery.trim().toLowerCase();
+  const rows = [...map.values()]
+    .filter(row => !q || `${row.name} ${row.taxon} ${row.common}`.toLowerCase().includes(q))
+    .sort((a, b) => b.records - a.records || a.name.localeCompare(b.name, 'en-GB'));
+  document.getElementById('speciesCardTitle').textContent = speciesDate ? 'Species on this date' : 'Species recorded';
+  note.textContent = rows.length
+    ? `${rows.length.toLocaleString()} species · ${scoped.length.toLocaleString()} records · ${scope}`
+    : `No species match ${scope}.`;
+  if (!rows.length) { list.innerHTML = '<li class="sp-empty">Nothing recorded for these filters yet.</li>'; more.hidden = true; return; }
+  list.innerHTML = rows.slice(0, speciesShown).map(row => {
+    const qty = row.qty && row.qty !== row.records ? ` · ${row.qty.toLocaleString()} moths` : '';
+    const first = dateKeyToText(row.first), last = dateKeyToText(row.last);
+    const span = first ? (first === last ? `first and last ${first}` : `first ${first} · last ${last}`) : '';
+    const name = escapeHtml(row.name);
+    return `<li><button type="button" data-species="${escapeHtml(row.taxon || row.common || row.name)}">` +
+      `<span class="sp-name">${name}${row.taxon && row.taxon !== row.name ? ` <em>(${escapeHtml(row.taxon)})</em>` : ''}</span>` +
+      `<span class="sp-count">${row.records.toLocaleString()}</span>` +
+      `<span class="sp-meta">record${row.records === 1 ? '' : 's'}${qty}${span ? ' · ' + span : ''}</span></button></li>`;
+  }).join('');
+  list.querySelectorAll('button[data-species]').forEach(btn => {
+    btn.onclick = () => openRecordsWith({ taxon: btn.dataset.species });
+  });
+  more.hidden = rows.length <= speciesShown;
+  more.textContent = `Show ${Math.min(50, rows.length - speciesShown)} more of ${rows.length.toLocaleString()}`;
+}
+function renderTopSites() {
+  const ul = document.getElementById('topSitesList');
+  if (!recordsLoaded) { ul.innerHTML = '<li class="dash-empty">Loading your records…</li>'; return; }
+  const group = document.getElementById('dashGroup').value;
+  const counts = new Map();
+  allRecords.forEach(r => {
+    if (group && (r.record_group || 'Moths') !== group) return;
+    const name = String(r.location || '').trim();
+    if (!name) return;
+    const row = counts.get(name.toLowerCase()) || { name, n: 0 };
+    row.n++; counts.set(name.toLowerCase(), row);
+  });
+  const rows = [...counts.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name, 'en-GB')).slice(0, 8);
+  ul.innerHTML = rows.length ? rows.map((site, i) =>
+    `<li><button type="button" class="top-site" data-site="${escapeHtml(site.name)}"><span class="nm">${escapeHtml(site.name)}</span><span class="n">${site.n.toLocaleString()}</span></button>` +
+    `<div class="bar"><i style="width:${Math.round(site.n / rows[0].n * 100)}%"></i></div></li>`).join('')
+    : '<li class="dash-empty">No records with a site name yet.</li>';
+  ul.querySelectorAll('button[data-site]').forEach(btn => {
+    btn.onclick = () => openRecordsWith({ site: btn.dataset.site });
+  });
+}
+// Filters live in the All Records controls, so a jump sets those controls and lets the normal
+// search code draw the table. Nothing is sent to the server.
+function clearRecordFilters() {
+  SEARCH_FIELDS.forEach(filter => {
+    if (filter.type === 'multi') selectedMultiFilters.get(filter.field).clear();
+    else document.getElementById(filter.input).value = '';
+  });
+  document.querySelectorAll('#advancedFilters input[type="checkbox"]').forEach(box => { box.checked = false; });
+  renderMultiFilterOptions();
+}
+function openRecordsWith({ taxon = '', site = '', date = '' } = {}) {
+  clearRecordFilters();
+  if (taxon) document.getElementById('s-taxon').value = taxon;
+  if (date) document.getElementById('s-date').value = date;
+  if (site) selectedMultiFilters.get('location').add(site);
+  renderMultiFilterOptions();
+  showAllRecords = true;
+  document.getElementById('btnAll').click();
+  renderAllRecords();
+  document.getElementById('main').scrollIntoView({ block: 'start' });
+}
+document.getElementById('statTotal').onclick = () => openRecordsWith({});
+document.getElementById('statMonth').onclick = () => {
+  const now = new Date();
+  openRecordsWith({ date: `${monthLabelLong(now.getMonth())} ${now.getFullYear()}` });
+};
+document.getElementById('statSites').onclick = () => document.getElementById('btnSites').click();
+document.getElementById('statSpecies').onclick = () => {
+  const card = document.querySelector('.species-card');
+  card.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  document.getElementById('speciesSearch').focus({ preventScroll: true });
+};
+document.getElementById('topSitesLink').onclick = () => document.getElementById('btnSites').click();
+document.getElementById('speciesSearch').oninput = (e) => { speciesQuery = e.target.value; speciesShown = 50; renderSpeciesList(); };
+document.getElementById('speciesDate').onchange = (e) => {
+  speciesDate = e.target.value;
+  document.getElementById('speciesDateClear').hidden = !speciesDate;
+  speciesShown = 50;
+  renderSpeciesList();
+};
+document.getElementById('speciesDateClear').onclick = () => {
+  speciesDate = '';
+  document.getElementById('speciesDate').value = '';
+  document.getElementById('speciesDateClear').hidden = true;
+  renderSpeciesList();
+};
+document.getElementById('speciesMore').onclick = () => { speciesShown += 50; renderSpeciesList(); };
+
 
 // ========== SUGGESTIONS ==========
 function buildSuggestions() {

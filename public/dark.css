@@ -12,9 +12,12 @@ html[data-theme="dark"] .header-menu button:hover,
 html[data-theme="dark"] .header-menu button:focus-visible { background: #15271d; }
 html[data-theme="dark"] .header-menu hr { border-top: 1px solid #284631; }
 html[data-theme="dark"] .stat-item { border-top: 3px solid #6ecf9a; background: rgba(20,40,28,0.7); }
+html[data-theme="dark"] .stat-item:hover { background: #1c2920; }
+html[data-theme="dark"] .stat-go { color: #b8edcf; }
 html[data-theme="dark"] .stat-item:nth-child(1) { border-top-color: #6ecf9a; }
 html[data-theme="dark"] .stat-item:nth-child(3) { border-top-color: #6ecf9a; }
 html[data-theme="dark"] .stat-value { color: #d4f4e1; }
+html[data-theme="dark"] .stat-row[aria-busy="true"] .stat-value { color: var(--muted, #b6c1bc); }
 html[data-theme="dark"] .stat-label { color: #b8edcf; }
 html[data-theme="dark"] .field label { color: #d4f4e1; }
 html[data-theme="dark"] .field.req label::after { color: #e3938f; }
@@ -73,6 +76,8 @@ html[data-theme="dark"] .row-del { color: #e3938f; border: 1px solid #472a28; }
 html[data-theme="dark"] .row-del:hover { border-color: #cf736e; }
 html[data-theme="dark"] .row-edit { color: #d4f4e1; border: 1px solid #2e523f; }
 html[data-theme="dark"] .row-edit:hover { background: #15271d; }
+html[data-theme="dark"] .row-history { color: #caf2dc; border: 1px solid #254231; }
+html[data-theme="dark"] .row-history:hover { background: #172a1f; }
 html[data-theme="dark"] .records-table tbody tr.row-selected { background: #15271d; }
 html[data-theme="dark"] .record-card { border: 1px solid #2e523f; background: rgba(20,40,28,0.75); }
 html[data-theme="dark"] .record-card.row-selected { border: 2px solid #6ecf93; background: #15271d; }
@@ -85,6 +90,11 @@ html[data-theme="dark"] .record-card details { border-top: 1px solid #254231; }
 html[data-theme="dark"] .record-card details summary { color: #d4f4e1; }
 html[data-theme="dark"] .record-card-details dt { color: #a8e4c3; }
 html[data-theme="dark"] .record-card-details dd { color: #caf2dc; }
+html[data-theme="dark"] .record-history { border-top: 1px dashed #254231; }
+html[data-theme="dark"] .history-item { background: rgba(20,40,28,0.8); border: 1px solid #233f2f; }
+html[data-theme="dark"] .history-item-head { color: #a8e4c3; }
+html[data-theme="dark"] .history-values { color: #caf2dc; }
+html[data-theme="dark"] .history-empty { color: #a8e4c3; }
 html[data-theme="dark"] .record-cards .empty-state { background: rgba(20,40,28,0.75); }
 html[data-theme="dark"] .modal { background: #1c2920; }
 html[data-theme="dark"] .deleted-record-item { background: #15271d; }
@@ -97,7 +107,8 @@ html[data-theme="dark"] .modal h3 { color: #d4f4e1; }
 html[data-theme="dark"] .modal p { color: #caf2dc; }
 html[data-theme="dark"] .modal-detail { background: #15271d; color: #d4f4e1; }
 html[data-theme="dark"] .confirm-field { color: #d4f4e1; }
-html[data-theme="dark"] .confirm-field input { background: #15271d; color: #d4f4e1; border-color: #4d7c5f; }
+html[data-theme="dark"] .confirm-field input { border: 2px solid #6ecf93; background: #1c2920; color: #d4f4e1; }
+html[data-theme="dark"] .confirm-field input:focus { outline: 3px solid #6ecf93; }
 html[data-theme="dark"] .dropzone { border: 2px dashed #6ecf93; color: #d4f4e1; background: rgba(20,40,28,0.7); }
 html[data-theme="dark"] .dropzone:hover,
 html[data-theme="dark"] .dropzone:focus-visible,
@@ -216,6 +227,24 @@ html[data-theme="dark"] .dash-card select:focus { border-color: #6ecf93; }
 html[data-theme="dark"] .admin-user { border: 1px solid #254231; }
 html[data-theme="dark"] .admin-user-id { color: #b0ebcd; }
 html[data-theme="dark"] .admin-record { border: 1px solid #254231; }
+html[data-theme="dark"] .site-editor { border: 1px solid #254231; background: rgba(20,40,28,0.7); }
+html[data-theme="dark"] .site-table-wrap { background: rgba(20,40,28,0.7); }
+html[data-theme="dark"] .sites-table .c-count,
+html[data-theme="dark"] .sites-table .c-count-head { color: #d4f4e1; }
+html[data-theme="dark"] .sites-table tr.local-only td:first-child { color: #caf2dc; }
+@media (max-width: 700px) {
+html[data-theme="dark"] .sites-table tr { border: 1px solid #2e523f; background: rgba(20,40,28,0.75); }
+}
+@media (max-width: 700px) {
+html[data-theme="dark"] .sites-table td::before { color: #a8e4c3; }
+}
+html[data-theme="dark"] .species-list li { border-bottom: 1px solid #223c2e; }
+html[data-theme="dark"] .species-list button { color: #d4f4e1; }
+html[data-theme="dark"] .species-list button:hover,
+html[data-theme="dark"] .species-list button:focus-visible { background: #172a1f; }
+html[data-theme="dark"] .species-list .sp-meta { color: #a8e4c3; }
+html[data-theme="dark"] .species-list .sp-empty { color: #a8e4c3; }
+html[data-theme="dark"] .top-list button.top-site { color: #d4f4e1; }
 
 /* Buttons and chips that are dark green in the light theme become a clearer mid green on the dark page. */
 html[data-theme="dark"] .btn-primary, html[data-theme="dark"] .import-btn { background: #14803f; border-color: #14803f; color: #fff; }
@@ -246,21 +275,3 @@ html[data-theme="dark"] .field textarea.locked { border-color: #adca72; }
 html[data-theme="dark"] :where(input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]):not([type=color]), textarea, select) { background-color: #1c2920; color: #d4f4e1; border-color: #2e523f; }
 html[data-theme="dark"] :where(input, textarea)::placeholder { color: #8fbca4; }
 
-
-/* ---- sign-in security, sessions and read-only admin viewing (Phase 6) ---- */
-.mfa-qr { margin: 10px 0; min-height: 0; }
-.mfa-qr img { display: block; width: 180px; height: 180px; border-radius: 8px; background: #fff; padding: 6px; }
-.admin-viewing {
-  display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
-  margin: 0 0 14px; padding: 10px 14px; border-radius: 10px;
-  border: 1px solid #b4531f; background: rgba(180, 83, 31, 0.12);
-}
-.admin-viewing span { font-size: 0.95rem; }
-.session-list { display: grid; gap: 10px; margin: 10px 0; }
-.session-row {
-  display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
-  padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(128, 128, 128, 0.35);
-}
-.session-row p { margin: 2px 0; }
-.session-row .session-current { font-weight: 600; }
-.session-agent { font-size: 0.9rem; opacity: 0.85; word-break: break-word; }

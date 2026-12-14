@@ -74,7 +74,11 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
 .page { display: none; padding: 16px 24px; }
 .page.active { display: block; }
 #pageDashboard.active { display: block; }
-.stat-item { padding: 10px 16px 12px; border-top: 3px solid var(--green-bright); border-radius: 22px 22px 0 0; background: rgba(255,255,255,0.7); }
+.stat-item { display: block; width: 100%; text-align: left; border: 0; border-top: 3px solid var(--green-bright); border-radius: 22px 22px 0 0; background: rgba(255,255,255,0.7); padding: 10px 16px 12px; font: inherit; color: inherit; cursor: pointer; }
+.stat-item:hover { background: #fff; }
+.stat-item:hover .stat-go { text-decoration: underline; }
+.stat-go { display: block; margin-top: 2px; font-size: 11.5px; font-weight: 600; color: #0c6633; }
+.stat-label { display: block; }
 .stat-item:nth-child(1) { border-top-color: var(--green-bright); }
 .stat-item:nth-child(2) { border-top-color: var(--lime); }
 .stat-item:nth-child(3) { border-top-color: var(--green-bright); }
@@ -664,6 +668,25 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
   .sites-table td.c-actions::before { content: none; }
   .sites-table .row-edit, .sites-table .row-del { min-height: 44px; }
 }
+
+/* ===== Dashboard: species list and site ranking ===== */
+.dash-pair { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 12px; margin-top: 12px; align-items: start; }
+.species-card .dash-ctl input[type="search"] { min-width: 160px; }
+.species-list { list-style: none; margin: 6px 0 0; padding: 0; max-height: 420px; overflow-y: auto; }
+.species-list li { border-bottom: 1px solid #d8f3e4; }
+.species-list li:last-child { border-bottom: 0; }
+.species-list button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; width: 100%; padding: 8px 4px; border: 0; background: none; font: inherit; color: var(--green-dark); text-align: left; cursor: pointer; border-radius: 8px; }
+.species-list button:hover, .species-list button:focus-visible { background: #eafbf1; }
+.species-list .sp-name { font-weight: 600; overflow-wrap: anywhere; }
+.species-list .sp-count { font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }
+.species-list .sp-meta { grid-column: 1 / -1; font-size: 12px; color: var(--green-soft); }
+.species-list .sp-empty { padding: 10px 4px; color: var(--green-soft); }
+#speciesMore { margin-top: 8px; }
+@media (max-width: 900px) { .dash-pair { grid-template-columns: minmax(0, 1fr); } }
+.top-list button.top-site { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; width: 100%; padding: 0; border: 0; background: none; font: inherit; color: var(--green-dark); text-align: left; cursor: pointer; }
+.top-list button.top-site:hover .nm, .top-list button.top-site:focus-visible .nm { text-decoration: underline; }
+.top-list button.top-site .n { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.top-list li.dash-empty { padding: 6px 0; }
 </style>
 </head>
 <body class="logged-out">
@@ -756,10 +779,10 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <button type="button" class="btn-secondary" id="dashAdd">+ Add a record</button>
   </div>
   <div class="stat-row" id="statRow" aria-busy="true">
-    <div class="stat-item"><p class="stat-label">Total records</p><p class="stat-value" id="totalRecords">&hellip;</p></div>
-    <div class="stat-item"><p class="stat-label">Species recorded</p><p class="stat-value" id="totalSpecies">&hellip;</p></div>
-    <div class="stat-item"><p class="stat-label">Sites</p><p class="stat-value" id="totalSites">&hellip;</p></div>
-    <div class="stat-item"><p class="stat-label">This month</p><p class="stat-value" id="thisMonth">&hellip;</p></div>
+    <button type="button" class="stat-item" id="statTotal" title="Open All Records"><span class="stat-label">Total records</span><span class="stat-value" id="totalRecords">&hellip;</span><span class="stat-go">All Records</span></button>
+    <button type="button" class="stat-item" id="statSpecies" title="Jump to the species list"><span class="stat-label">Species recorded</span><span class="stat-value" id="totalSpecies">&hellip;</span><span class="stat-go">Species list</span></button>
+    <button type="button" class="stat-item" id="statSites" title="Open the Sites page"><span class="stat-label">Sites</span><span class="stat-value" id="totalSites">&hellip;</span><span class="stat-go">Sites</span></button>
+    <button type="button" class="stat-item" id="statMonth" title="Show this month's records"><span class="stat-label">This month</span><span class="stat-value" id="thisMonth">&hellip;</span><span class="stat-go">This month</span></button>
   </div>
   <div class="dash-grid">
     <section class="dash-card">
@@ -776,6 +799,25 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
         <ul class="top-list" id="topList"></ul>
       </section>
     </div>
+  </div>
+  <div class="dash-pair">
+    <section class="dash-card species-card" aria-labelledby="speciesCardTitle">
+      <div class="dash-card-head">
+        <h3 id="speciesCardTitle">Species recorded</h3>
+        <div class="dash-ctl">
+          <input id="speciesSearch" type="search" autocomplete="off" placeholder="Find a species" aria-label="Find a species in this list">
+          <input id="speciesDate" type="date" aria-label="Show only species recorded on this date">
+          <button type="button" class="btn-ghost" id="speciesDateClear" hidden>Clear date</button>
+        </div>
+      </div>
+      <p class="subtle" id="speciesCardNote">Loading your records&hellip;</p>
+      <ol class="species-list" id="speciesList" aria-live="polite"></ol>
+      <button type="button" class="btn-secondary" id="speciesMore" hidden>Show more species</button>
+    </section>
+    <section class="dash-card" aria-labelledby="topSitesTitle">
+      <div class="dash-card-head"><h3 id="topSitesTitle">Sites by records</h3><button type="button" class="btn-ghost" id="topSitesLink">All sites</button></div>
+      <ul class="top-list" id="topSitesList"></ul>
+    </section>
   </div>
   <section class="dash-card site-map-card" aria-labelledby="siteMapTitle">
     <div class="dash-card-head"><h3 id="siteMapTitle">Recording sites</h3><button type="button" class="btn-secondary" id="toggleSiteMap" aria-expanded="false" aria-controls="siteMap">Load site map</button></div>
@@ -1423,6 +1465,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=25"></script>
+<script src="/app.js?v=26"></script>
 </body>
 </html>
