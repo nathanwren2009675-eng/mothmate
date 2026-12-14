@@ -672,6 +672,11 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   const lightMenus = await menusMatch();
   check(lightMenus.matches, 'style: custom dropdown surfaces and options match in light theme ' + JSON.stringify(lightMenus));
   await page.click('#btnAdd');
+  { const sizes = await page.locator('#btnLockAll, #btnUnlockAll').evaluateAll(els =>
+      els.map(el => { const r = el.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }));
+    check(sizes.length === 2 && sizes.every(([w, h]) => w >= 44 && h >= 44),
+      'style: Lock all and Unlock all are comfortable to hit ' + JSON.stringify(sizes));
+  }
   const comboMenu = page.locator('#combo-menu');
   const openInputMenu = async selector => {
     await page.locator(selector).click();

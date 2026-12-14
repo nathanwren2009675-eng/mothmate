@@ -145,6 +145,12 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
   cursor: pointer;
 }
 .chip:hover { background: #b8f0d0; }
+/* Lock all / Unlock all sit above a full form, so they are comfortable to hit */
+#btnLockAll, #btnUnlockAll {
+  min-height: 44px; min-width: 44px; padding: 10px 18px; border-radius: 14px;
+  font-size: 14px; display: inline-flex; align-items: center; gap: 6px;
+}
+#btnLockAll svg, #btnUnlockAll svg { width: 16px; height: 16px; }
 .date-wrap { position: relative; }
 .date-wrap input[type="text"] { padding-right: 44px; }
 .cal-btn {
@@ -1492,6 +1498,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=31"></script>
+<script src="/app.js?v=32"></script>
 </body>
 </html>

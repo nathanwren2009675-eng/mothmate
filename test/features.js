@@ -53,7 +53,7 @@ async function makeUser(label) {
   const client = anon();
   const signIn = await client.auth.signInWithPassword({ email, password });
   if (signIn.error) throw new Error('signIn failed: ' + signIn.error.message);
-  return { id, token: signIn.data.session.access_token };
+  return { id, token: signIn.data.session.access_token, email, password };
 }
 
 function record(uuid, taxon) {
@@ -71,6 +71,22 @@ function record(uuid, taxon) {
   const A = await makeUser('a');
   const B = await makeUser('b');
   const uuid = crypto.randomUUID();
+
+  // --- coming back after a long break --------------------------------------
+  // Regression: signing in used to leave the idle clock where it was, so the first request
+  // after signing in was refused as idle and the page signed the user straight out again.
+  {
+    await pg.query('UPDATE public.profiles SET last_seen_at = now() - interval \'2 hours\' WHERE id = $1', [A.id]);
+    const again = await call('/api/auth/signin', {
+      method: 'POST', body: { identifier: A.email, password: A.password }
+    });
+    ok(again.status === 200 && Boolean(again.data.access_token),
+      'sign-in: a password sign-in after a long break is accepted', again.status);
+    if (again.data.access_token) {
+      const me = await call('/api/auth/me', { token: again.data.access_token });
+      ok(me.status === 200, 'sign-in: the first request after signing in is not refused as idle', me.status + ' ' + (me.data.code || ''));
+    }
+  }
 
   // --- shared reference list -------------------------------------------------
   // The search now reads taxa/taxon_names, so these prove the app is actually using the

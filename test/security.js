@@ -116,6 +116,23 @@ async function cleanup() {
     const b = await signIn(bob);
     const adm = await adminSession(admin);
 
+    // Regression: an admin who comes back after a long break used to be signed straight out,
+    // because signing in left the idle clock where it was. A fresh code window avoids the
+    // code that enrolment just used.
+    {
+      await pg.query("UPDATE public.profiles SET last_seen_at = now() - interval '2 hours' WHERE id = $1", [admin.id]);
+      await new Promise(r => setTimeout(r, 30000 - (Date.now() % 30000) + 500));
+      const again = await signIn(admin);
+      const verified = again.needsMfa
+        ? await call('/api/auth/mfa/verify', { method: 'POST', body: { challengeId: again.challengeId, code: totp(adm.secret) } })
+        : again;
+      check('admin: signing in after a long break is accepted',
+        verified.status === 200 && Boolean(verified.data.access_token), `status ${verified.status}`);
+      const meAgain = await call('/api/auth/me', { token: verified.data.access_token });
+      check('admin: the first request after signing in is not refused as idle',
+        meAgain.status === 200, `${meAgain.status} ${meAgain.data.code || ''}`);
+    }
+
     // ===== account isolation =====
     const loadA = await call('/api/load', { token: a.access_token });
     check('owner can load own records', loadA.status === 200 && JSON.stringify(loadA.data).includes('Noctua pronuba'));

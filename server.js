@@ -284,6 +284,15 @@ function touchLastSeen(profile) {
   dataDb.from('profiles').update({ last_seen_at: profile.last_seen_at }).eq('id', profile.id)
     .then(({ error }) => { if (error) console.error('Could not record last-seen time:', error.message); });
 }
+// Signing in counts as activity. Without this, an account left alone for longer than the idle
+// limit could never get back in: its first request after signing in would be refused as idle,
+// and the page would sign straight out again.
+async function markSignedIn(profile) {
+  if (!profile) return;
+  profile.last_seen_at = new Date().toISOString();
+  const { error } = await dataDb.from('profiles').update({ last_seen_at: profile.last_seen_at }).eq('id', profile.id);
+  if (error) console.error('Could not record sign-in time:', error.message);
+}
 function publicUser(u, profile) {
   return {
     id: u.id,
@@ -549,6 +558,7 @@ app.post('/api/auth/signin', authLimiter, async (req, res) => {
       });
       return res.json({ needsMfaEnrolment: true, challengeId });
     }
+    await markSignedIn(profile);
     res.json(await sessionPayload(data.session, profile));
   } catch (err) {
     console.error('Signin error:', err);
@@ -601,6 +611,7 @@ app.post('/api/auth/mfa/enrol-finish', authLimiter, async (req, res) => {
       return res.status(403).json({ error: 'Only admin accounts set this up during sign-in.' });
     }
     pendingMfa.delete(body.challengeId);
+    await markSignedIn(profile);
     res.json(await sessionPayload(sessionFromMfa(result.session), profile));
   } catch (err) {
     console.error('MFA enrol-finish failed:', err);
@@ -666,6 +677,7 @@ app.post('/api/auth/mfa/enrol-verify', authLimiter, requireAuth, async (req, res
     if (result.error) return res.status(400).json({ error: result.error });
     const profile = await getAccountProfile(req.user.id);
     if (!profile) return res.status(403).json({ error: 'Account setup is incomplete.' });
+    await markSignedIn(profile);
     res.json(await sessionPayload(sessionFromMfa(result.session), profile));
   } catch (err) {
     console.error('MFA enrol verify failed:', err);
@@ -691,6 +703,7 @@ app.post('/api/auth/mfa/verify', authLimiter, async (req, res) => {
     if (!profile) return res.status(403).json({ error: 'Account setup is incomplete.' });
     if (profile.suspended_at) return res.status(403).json({ error: 'This account is suspended.', code: 'ACCOUNT_SUSPENDED' });
     pendingMfa.delete(challengeId);
+    await markSignedIn(profile);
     res.json(await sessionPayload(sessionFromMfa(result.session), profile));
   } catch (err) {
     console.error('MFA verify failed:', err);
