@@ -4381,7 +4381,12 @@ function loadRecordsIfNeeded() {
 }
 
 function initialLoad() {
-  updateDashboard().catch(err => console.error('Failed to load the dashboard:', err));
+  // The dashboard paints from its own endpoint first so it is never held up by the record
+  // list. The list then loads straight after, in the background, so opening All Records
+  // shows the real totals at once instead of an empty table.
+  updateDashboard()
+    .catch(err => console.error('Failed to load the dashboard:', err))
+    .finally(() => { loadRecordsIfNeeded().catch(() => {}); });
 }
 if (auth) {
   loadServerSites().then(synced => {

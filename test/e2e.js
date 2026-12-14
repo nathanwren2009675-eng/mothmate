@@ -395,7 +395,9 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     contentType: 'application/javascript',
     body: 'window.readXlsxFile = function () { return Promise.resolve([["Taxon", "Vernacular", "Site", "Quantity", "Date"], ["Noctua pronuba", "Large Yellow Underwing", "Garden", 2, "12/07/2025"]]); };'
   }));
-  page.on('pageerror', e => errs.push(String(e))); page.on('console', m => { if (m.type() === 'error' && !/404|Failed to load resource/.test(m.text())) errs.push(m.text()); });
+  // "Failed to fetch" means a request was cut off by a navigation or a closing context, not a
+  // script or CSP failure. Anything else still counts.
+  page.on('pageerror', e => errs.push(String(e))); page.on('console', m => { if (m.type() === 'error' && !/404|Failed to load resource|Failed to fetch/.test(m.text())) errs.push(m.text()); });
   loadDelay = 900;
   await page.goto(base + '/'); await page.waitForSelector('#btnAll');
   await page.keyboard.press('Alt+3');
@@ -403,6 +405,10 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.waitForSelector('.row-checkbox'); loadDelay = 0;
   check(await page.locator('.skel-row').count() === 0, 'skeleton: gone once records have loaded');
   check(await page.locator('.row-checkbox').count() === 3, 'records: 3 rows shown');
+  // The list is prefetched after the dashboard paints, so opening All Records at once shows
+  // the real totals at the top of the page rather than zeros.
+  check(Number((await page.locator('#fullCount').innerText()).replace(/[^0-9]/g, '')) === db.length,
+    'records: totals at the top of All Records match the account');
   check(errs.length === 0, 'signed in: no script or CSP errors ' + JSON.stringify(errs));
   await page.waitForFunction(() => window.document.getElementById('siteSyncStatus').textContent.includes('synced'));
   check(siteSyncCalls > 0, 'sites: browser site list syncs to account sites after sign-in');
