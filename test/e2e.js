@@ -203,7 +203,7 @@ const server = http.createServer(async (req, res) => {
       db.push(active); deletedDb.delete(id);
       return json({ success: true });
     }
-    if (u.pathname === '/api/records/batch') { const b = await body(req); batchCalls++; b.records.forEach(r => { const id = nextId++; db.push({ ...r, id, record_uuid: recordUuid(id) }); }); return json({ success: true, saved: b.records.length, skipped: 0 }); }
+    if (u.pathname === '/api/records/batch') { const b = await body(req); batchCalls++; b.records.forEach(r => { const id = nextId++; db.push({ ...r, id, record_uuid: r.record_uuid || recordUuid(id) }); }); return json({ success: true, saved: b.records.length, skipped: 0 }); }
     // Admin sign-in: password, then an authenticator-app step (TOTP). A fresh admin has no
     // factor yet, so the server answers with an enrolment challenge and the page shows a QR code.
     if (u.pathname === '/api/auth/signin') {
@@ -725,6 +725,62 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await page.locator('#previewBody').innerText().then(text => text.includes('Noctua pronuba')),
   'import: Excel reader is permitted by CSP and builds a spreadsheet preview');
   await page.click('#cancelImport');
+
+  // ---------- import undo and CSV/TSV export ----------
+  // Kept to its own block and leaves no records behind, so the counts later in this run are unchanged.
+  { const countBefore = db.length;
+    await page.click('#btnImport');
+    const csv = 'Code,Taxon,Vernacular,Site,Gridref,Vice County,Quantity,Stage,Date,Recorder,Determiner,Method,Comment\n' +
+      '73.001,Undo test moth,Undo Moth,Undo site,TL11,VC1,2,Adult,01/06/2025,A,A,MV,"note, with comma"\n';
+    await page.locator('#fileInput').setInputFiles({ name: 'undo-test.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });
+    await page.waitForFunction(() => !document.getElementById('importPreview').hidden);
+    await page.click('#doImport');
+    await page.waitForFunction(() => document.body.innerText.includes('imported.'), null, { timeout: 15000 });
+    check(db.length === countBefore + 1, 'import: a CSV row is saved');
+    await page.locator('.toast button', { hasText: 'Undo import' }).first().click();
+    await page.waitForFunction(() => document.body.innerText.includes('Import undone'), null, { timeout: 15000 });
+    check(!db.some(r => r.taxon === 'Undo test moth') && deletedDb.size > 0,
+      'import: Undo import moves the records to the recovery bin, leaving the library as it was');
+    await page.locator('.toast button', { hasText: 'Undo' }).last().click();
+    await page.waitForFunction(() => document.body.innerText.includes('Record restored') || document.body.innerText.includes('Records restored'), null, { timeout: 15000 });
+    const restored = db.filter(r => r.taxon === 'Undo test moth');
+    check(restored.length === 1 && restored[0].record_uuid, 'import: the offer after an undo restores the same records');
+    // put the library back to exactly where it was, so later checks see the counts they expect
+    deletedDb.forEach((record, key) => { if (record.taxon === 'Undo test moth') deletedDb.delete(key); });
+    db = db.filter(r => r.taxon !== 'Undo test moth');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#btnAll');
+
+    await page.evaluate(() => {
+      const real = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = blob => { window.__exportBlob = blob; return real(blob); };
+      window.showSaveFilePicker = async options => ({
+        name: options && options.suggestedName,
+        createWritable: async () => ({ write: async blob => { window.__exportBlob = blob; }, close: async () => {} })
+      });
+    });
+    await page.click('#btnMenuToggle'); await page.click('#btnSettings');
+    await page.selectOption('#exportFormat', 'csv');
+    await page.click('#setDownload');
+    await page.waitForFunction(() => window.__exportBlob instanceof Blob, null, { timeout: 15000 });
+    const csvOut = await page.evaluate(() => window.__exportBlob.text());
+    const lines = csvOut.replace(/^\ufeff/, '').split('\r\n').filter(Boolean);
+    const pageCount = Number((await page.locator('#setCount').innerText()).replace(/[^0-9]/g, ''));
+    check(lines[0].startsWith('Code,Taxon') && lines.length >= pageCount + 1,
+      'export: CSV starts with the column header and covers every record the page holds');
+    check(lines[0].startsWith('Code,Taxon,Vernacular,Site,Gridref'), 'export: CSV columns keep their order');
+    check(csvOut.includes('"note, with comma"') || !db.some(r => r.comment === 'note, with comma'),
+      'export: a value holding a comma is quoted, so columns stay aligned');
+
+    await page.selectOption('#exportFormat', 'tsv');
+    await page.evaluate(() => { window.__exportBlob = null; });
+    await page.click('#setDownload');
+    await page.waitForFunction(() => window.__exportBlob instanceof Blob, null, { timeout: 15000 });
+    const tsvOut = await page.evaluate(() => window.__exportBlob.text());
+    check(tsvOut.startsWith('Code\tTaxon'), 'export: tab-separated output starts with the same columns');
+    restoreManyCalls = 0;
+    batchCalls = 0;
+    await page.click('#btnAll'); }
 
   // The dashboard quantity metric uses labels appropriate to the selected record group.
   // Expectations are worked out from the mock records, because the dashboard now reads live

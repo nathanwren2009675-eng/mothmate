@@ -4130,21 +4130,37 @@ async function pickSaveHandle(suggestedName) {
 }
 document.getElementById('fileNameHint').hidden = CAN_PICK_SAVE_LOCATION;
 
+// Tab-separated files open straight back in MothMate and match a MapMate export. CSV is for
+// spreadsheets; a cell is quoted when it holds a comma, a quote or a line break.
+let exportFormat = loadJSON(NS + 'exportFormat', 'tsv') === 'csv' ? 'csv' : 'tsv';
+function exportFile() {
+  const csv = exportFormat === 'csv';
+  const sep = csv ? ',' : '\t';
+  const cell = value => {
+    const text = String(value ?? '');
+    return csv && /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  };
+  return { csv, ext: csv ? '.csv' : '.txt', type: csv ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8',
+    line: r => EXPORT_COLUMNS.map(([, k]) => cell(exportCell(k, r))).join(sep),
+    head: EXPORT_COLUMNS.map(c => cell(c[0])).join(sep) };
+}
 async function downloadRows(rows, filtered, noteId) {   // rows: every record to save, in the order wanted (not just the rows on screen)
   if (!rows.length) return;
   const now = new Date();
   const stamp = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  const format = exportFile();
   const defaultBase = `Mothmate_records${filtered && hasActiveFilters() ? '_filtered' : ''}_${stamp}`;
   const note = document.getElementById(noteId || 'deleteStatus');
   const buildBlob = () => {
-    const lines = [EXPORT_COLUMNS.map(c => c[0]).join('\t')];
-    rows.forEach(r => lines.push(EXPORT_COLUMNS.map(([, k]) => exportCell(k, r)).join('\t')));
-    return new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/plain;charset=utf-8' });
+    const lines = [format.head];
+    rows.forEach(r => lines.push(format.line(r)));
+    // the byte-order mark is what makes Excel read the file as UTF-8 rather than mojibake
+    return new Blob([(format.csv ? '\ufeff' : '') + lines.join('\r\n') + '\r\n'], { type: format.type });
   };
 
   if (CAN_PICK_SAVE_LOCATION) {
     // opened straight from the click, which the browser requires
-    const handle = await pickSaveHandle(defaultBase + '.txt');
+    const handle = await pickSaveHandle(defaultBase + format.ext);
     if (handle === null) return;   // cancelled
     if (handle) {
       try {
@@ -4160,7 +4176,7 @@ async function downloadRows(rows, filtered, noteId) {   // rows: every record to
       return;
     }
   }
-  const filename = await askFileName(defaultBase, '.txt');
+  const filename = await askFileName(defaultBase, format.ext);
   if (!filename) return;   // cancelled
   saveBlobAs(buildBlob(), filename);
 }
@@ -4619,6 +4635,14 @@ document.getElementById('doImport').onclick = async () => {
       if (!references.includes(importRef)) { references.push(importRef); saveJSON(REFERENCES_KEY, references); }
     }
 
+    // Each new row gets its UUID here, not on the server, so this exact import can be found and
+    // undone afterwards. The server keeps a valid UUID it is given, so the marks survive the trip.
+    const importUuids = new Set();
+    fresh.forEach(r => {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(r.record_uuid || ''))) r.record_uuid = crypto.randomUUID();
+      importUuids.add(String(r.record_uuid).toLowerCase());
+    });
+
     // Send in chunks so a big file doesn't become one enormous request
     const CHUNK = 25000;
     const result = { saved: 0, skipped: 0 };
@@ -4638,6 +4662,10 @@ document.getElementById('doImport').onclick = async () => {
     previewRecords = [];
 
     await refreshAfterWrite();
+
+    // Undo puts this import in the recovery bin; nothing is erased and it can be restored for 30 days.
+    const added = allRecords.filter(r => importUuids.has(String(r.record_uuid || '').toLowerCase()));
+    if (added.length) offerImportUndo(added);
   } catch (err) {
     status.textContent = 'Could not save: ' + err.message;
     status.className = 'status error';
@@ -4974,6 +5002,9 @@ function armIdle(force) {
     } catch (e) { flash($s('listsStatus'), e.message || 'Could not read that file.', true); }
   };
 
+  const formatSel = $s('exportFormat');
+  formatSel.value = exportFormat;
+  formatSel.onchange = () => { exportFormat = formatSel.value === 'csv' ? 'csv' : 'tsv'; saveJSON(NS + 'exportFormat', exportFormat); };
   $s('setDownload').onclick = () => { if (!allRecords.length) { flash($s('setDlStatus'), 'You have no records to download yet.', true); return; } downloadRows(allRecords, false, 'setDlStatus'); };
 
   // ---- sign-in security: authenticator app, sessions, full data export ----
@@ -5146,10 +5177,37 @@ function toast(message, opts = {}) {
 
 // Keep record UUIDs in memory briefly so Undo restores the original records, not copies.
 const UNDO_MAX = 20000;
-function offerUndo(removed) {
+// An import can be taken back in one step. The records move to the recovery bin, never out of the
+// database, and the offer that follows can restore them again.
+function offerImportUndo(added) {
+  const n = added.length;
+  toast(`${n} record${n === 1 ? '' : 's'} imported.`, {
+    timeout: 15000,
+    actionLabel: 'Undo import',
+    onAction: async () => {
+      try {
+        const ids = added.map(record => String(record.id));
+        for (let i = 0; i < ids.length; i += 500) {
+          const res = await authFetch('/api/records/delete-many', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids: ids.slice(i, i + 500) })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.success === false) throw new Error(data.error || `Server error: ${res.status}`);
+        }
+        await Promise.all([refreshAfterWrite(), loadDeletedRecords(true)]);
+        offerUndo(added, `Import undone: ${n} record${n === 1 ? '' : 's'} moved to Recently deleted.`);
+      } catch (error) {
+        toast('Could not undo the import: ' + error.message, { type: 'error', timeout: 8000 });
+      }
+    }
+  });
+}
+function offerUndo(removed, doneLabel) {
   if (!removed || !removed.length || removed.length > UNDO_MAX) return;
   const n = removed.length;
-  toast(n + (n === 1 ? ' record' : ' records') + ' deleted.', {
+  toast(doneLabel || (n + (n === 1 ? ' record' : ' records') + ' deleted.'), {
     timeout: 10000,
     actionLabel: 'Undo',
     onAction: async () => {

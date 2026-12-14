@@ -245,6 +245,7 @@ html[data-theme="dark"] .species-list button:focus-visible { background: #172a1f
 html[data-theme="dark"] .species-list .sp-meta { color: #a8e4c3; }
 html[data-theme="dark"] .species-list .sp-empty { color: #a8e4c3; }
 html[data-theme="dark"] .top-list button.top-site { color: #d4f4e1; }
+html[data-theme="dark"] .dl-format { color: #d4f4e1; }
 
 /* Buttons and chips that are dark green in the light theme become a clearer mid green on the dark page. */
 html[data-theme="dark"] .btn-primary, html[data-theme="dark"] .import-btn { background: #14803f; border-color: #14803f; color: #fff; }

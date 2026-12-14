@@ -687,6 +687,10 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 .top-list button.top-site:hover .nm, .top-list button.top-site:focus-visible .nm { text-decoration: underline; }
 .top-list button.top-site .n { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .top-list li.dash-empty { padding: 6px 0; }
+.dl-format { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 100%; font-size: 12px; font-weight: 600; color: var(--green-dark); }
+.dl-format select { max-width: 100%; }
+.set-actions .dl-format { flex: 1 1 260px; }
+@media (max-width: 700px) { .set-actions .dl-format { flex-basis: 100%; } .dl-format select { width: 100%; } }
 </style>
 </head>
 <body class="logged-out">
@@ -1265,6 +1269,12 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <h3 id="setDataH">Your data</h3>
       <p class="subtle">You have <strong id="setCount">0</strong> records. They belong to you: download a copy whenever you like.</p>
       <div class="set-actions">
+        <label class="dl-format"><span>File format</span>
+          <select id="exportFormat" aria-label="File format for downloads">
+            <option value="tsv">Tab-separated (.txt, imports back into MothMate)</option>
+            <option value="csv">CSV (.csv, for spreadsheets)</option>
+          </select>
+        </label>
         <button type="button" class="btn-primary" id="setDownload">Download all my records</button>
         <button type="button" class="btn-secondary" id="setExportAll">Download everything (records + sites)</button>
         <button type="button" class="btn-secondary" id="setImport">Import records</button>
@@ -1465,6 +1475,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=26"></script>
+<script src="/app.js?v=28"></script>
 </body>
 </html>
