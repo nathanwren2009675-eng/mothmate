@@ -1863,7 +1863,33 @@ function renderRecordCard(r) {
   </article>`;
 }
 
+// The less-used filters sit behind "More filters" so the list starts higher up the page. The
+// summary reports how many are on, and the panel opens itself the first time one is used, so a
+// filtered view is never hidden from the person looking at it.
+const MORE_FILTER_IDS = ['s-qty', 'filter-stage', 'filter-status', 'filter-method', 'filter-sex',
+  'filter-gridref', 'filter-vice', 'filter-recorder', 'filter-determiner', 'filter-reference', 's-comment'];
+let moreFiltersWereOn = 0;
+function updateMoreFilters() {
+  const box = document.getElementById('moreFilters');
+  const badge = document.getElementById('moreCount');
+  if (!box || !badge) return;
+  let active = 0;
+  MORE_FILTER_IDS.forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (el.tagName === 'DETAILS') {
+      const filter = MULTI_FILTERS.find(item => item.input === id);
+      const chosen = filter ? selectedMultiFilters.get(filter.field) : null;
+      if (chosen && chosen.size) active++;
+    } else if (el.value.trim()) active++;
+  });
+  badge.hidden = !active;
+  badge.textContent = active ? ` (${active} in use)` : '';
+  if (active && !moreFiltersWereOn) box.open = true;
+  moreFiltersWereOn = active;
+}
 function renderAllRecords() {
+  updateMoreFilters();
   const tbody = document.getElementById('allList');
   const cards = document.getElementById('recordCards');
   const useCards = window.matchMedia('(max-width: 700px)').matches;

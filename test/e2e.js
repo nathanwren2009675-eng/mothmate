@@ -1092,7 +1092,13 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await page.locator('#matchCount').innerText() === '2',
   'search: vernacular suggestions find and apply the matching common name');
   await page.locator('#s-vernacular').fill('');
+  // Filters beyond the common six live behind "More filters"; open it before reaching in.
+  const openMoreFilters = async () => {
+    const box = page.locator('#moreFilters');
+    if (await box.count() && !(await box.evaluate(element => element.open))) await box.locator('> summary').click();
+  };
   const selectFilterValue = async (filterId, searchId, optionsId, value) => {
+    await openMoreFilters();
     const filter = page.locator('#' + filterId);
     if (!(await filter.evaluate(element => element.open))) await filter.locator('summary').click();
     await page.locator('#' + searchId).fill(value);
@@ -1112,6 +1118,8 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.waitForTimeout(300);
   check(await page.locator('#matchCount').innerText() === '2', 'search: different filters narrow matching records');
   await selectFilterValue('filter-recorder', 'recorder-filter-search', 'recorder-filter-options', 'Recorder Beta');
+  check((await page.locator('#moreCount').innerText()).includes('in use') && await page.locator('#moreFilters').evaluate(el => el.open),
+    'search: using a folded-away filter opens More filters and counts it');
   await page.waitForTimeout(300);
   check(await page.locator('#matchCount').innerText() === '3', 'search: multiple recorders match with OR');
   await page.click('#clearSearch');
@@ -1275,6 +1283,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone width, Settings: no sideways scrolling');
   await page.click('#btnAll');
   check(await page.locator('.record-card').count() > 0 && await page.locator('.table-wrap').isHidden(), 'records: phone view uses readable cards instead of the wide table');
+  await page.evaluate(() => { document.getElementById('moreFilters').open = true; });
   await page.locator('#filter-gridref summary').click();
   const multiFilterMenuBox = await page.locator('#filter-gridref .multi-filter-menu').boundingBox();
   check(multiFilterMenuBox && multiFilterMenuBox.x >= 0 && multiFilterMenuBox.x + multiFilterMenuBox.width <= 376, 'search: multi-value menu stays within the phone viewport');

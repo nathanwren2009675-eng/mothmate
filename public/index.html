@@ -208,6 +208,12 @@ nav button.active { color: #fff; border-bottom-color: #fff; }
 .record-filter-grid input::placeholder { color: #557061; }
 .filter-panel { margin: 0 0 12px; padding: 8px 12px; border: 1px solid #70d4a0; border-radius: 12px; background: rgba(255,255,255,0.65); }
 .filter-panel > h3 { margin: 0; color: var(--green-dark); font-size: 15px; }
+/* The common filters stay open; the rest fold away so records start higher up the page. */
+.more-filters { margin-top: var(--space-3); border-top: 1px solid var(--green-line); }
+.more-filters > summary { cursor: pointer; padding: var(--space-2) 0 0; font-size: 14px; font-weight: 600; color: var(--header-bg); }
+.more-filters > summary:hover { text-decoration: underline; }
+.more-filters[open] > summary { padding-bottom: var(--space-1); }
+.more-count { color: var(--green-soft); font-weight: 500; }
 .filter-help { margin: 3px 0 0; color: #557061; font-size: 12px; }
 .record-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 12px; padding-top: 12px; }
 .filter-control { min-width: 0; }
@@ -539,7 +545,6 @@ dialog.site-decision::backdrop { background: rgba(5, 25, 12, 0.62); }
 .sg-common { color: var(--green-mid); }
 .sg-code { color: var(--green-soft); font-size: 12px; margin-left: auto; }
 .grid-msg { min-height: 0; }
-.dash-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); flex-wrap: wrap; }
 .stat-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }
 .stat-item:nth-child(4) { border-top-color: var(--lime); }
 .dash-card { background: rgba(255,255,255,0.7); border-radius: var(--radius-card); padding: var(--space-4) var(--space-4) var(--space-4); min-width: 0; }
@@ -1130,26 +1135,31 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
   </div>
   <section class="filter-panel" id="advancedFilters" aria-labelledby="searchRecordsHeading">
     <h3 id="searchRecordsHeading">Search records</h3>
-    <p class="filter-help">Name, date and site come first; the rest are below. Choose several values in one filter to match any of them, or combine different filters.</p>
+    <p class="filter-help">Name, date and site are the quickest way in. The rest are under <strong>More filters</strong>. Choose several values in one filter to match any of them, or combine different filters.</p>
     <div class="record-filter-grid">
       <div class="filter-control filter-wide"><label for="s-vernacular">Common (English) name</label><input type="text" id="s-vernacular" data-list="dl-search-vernacular" autocomplete="off" title="Exact name by default. Use * as a wildcard, e.g. shark*" placeholder="Name or taxon"></div>
       <div class="filter-control filter-wide"><label for="s-taxon">Scientific name</label><input type="text" id="s-taxon" data-list="dl-search-taxon" autocomplete="off" title="Exact name by default. Use * as a wildcard, e.g. cucullia*" placeholder="Taxon or name"></div>
       <div class="filter-control"><label for="s-date">Date or range</label><input type="text" id="s-date" title="Examples: 21 Dec 2025, 2018-2019, March-June" placeholder="Date / range"></div>
       <div class="filter-control"><label id="site-filter-label">Site</label><details class="multi-filter" id="filter-site" aria-label="Site filter"><summary>Any site</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="site-filter-search" placeholder="Find a site" aria-label="Find a site"><div class="multi-filter-options" id="site-filter-options" role="group" aria-label="Site options"></div></div></details></div>
       <div class="filter-control"><label id="group-filter-label">Group</label><details class="multi-filter" id="filter-group" aria-label="Group filter"><summary>Any group</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="group-filter-search" placeholder="Find a group" aria-label="Find a group"><div class="multi-filter-options" id="group-filter-options" role="group" aria-label="Group options"></div></div></details></div>
-      <div class="filter-control"><label for="s-qty">Quantity</label><input type="text" id="s-qty" placeholder="e.g. 1, >30"></div>
       <div class="filter-control"><label for="s-code">Recording code</label><input type="text" id="s-code" placeholder="Code"></div>
-      <div class="filter-control"><label id="stage-filter-label">Life stage</label><details class="multi-filter" id="filter-stage" aria-label="Life stage filter"><summary>Any life stage</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="stage-filter-search" placeholder="Find a life stage" aria-label="Find a life stage"><div class="multi-filter-options" id="stage-filter-options" role="group" aria-label="Life stage options"></div></div></details></div>
-      <div class="filter-control"><label id="status-filter-label">Status</label><details class="multi-filter" id="filter-status" aria-label="Status filter"><summary>Any status</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="status-filter-search" placeholder="Find a status" aria-label="Find a status"><div class="multi-filter-options" id="status-filter-options" role="group" aria-label="Status options"></div></div></details></div>
-      <div class="filter-control"><label id="method-filter-label">Method</label><details class="multi-filter" id="filter-method" aria-label="Method filter"><summary>Any method</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="method-filter-search" placeholder="Find a method" aria-label="Find a method"><div class="multi-filter-options" id="method-filter-options" role="group" aria-label="Method options"></div></div></details></div>
-      <div class="filter-control"><label id="sex-filter-label">Sex</label><details class="multi-filter" id="filter-sex" aria-label="Sex filter"><summary>Any sex</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="sex-filter-search" placeholder="Find a sex" aria-label="Find a sex"><div class="multi-filter-options" id="sex-filter-options" role="group" aria-label="Sex options"></div></div></details></div>
-      <div class="filter-control"><label id="gridref-filter-label">Grid reference</label><details class="multi-filter" id="filter-gridref" aria-label="Grid reference filter"><summary>Any grid reference</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="gridref-filter-search" placeholder="Find a grid reference" aria-label="Find a grid reference"><div class="multi-filter-options" id="gridref-filter-options" role="group" aria-label="Grid reference options"></div></div></details></div>
-      <div class="filter-control"><label id="vice-filter-label">Vice county</label><details class="multi-filter" id="filter-vice" aria-label="Vice county filter"><summary>Any vice county</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="vice-filter-search" placeholder="Find a vice county" aria-label="Find a vice county"><div class="multi-filter-options" id="vice-filter-options" role="group" aria-label="Vice county options"></div></div></details></div>
-      <div class="filter-control"><label id="recorder-filter-label">Recorder</label><details class="multi-filter" id="filter-recorder" aria-label="Recorder filter"><summary>Any recorder</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="recorder-filter-search" placeholder="Find a recorder" aria-label="Find a recorder"><div class="multi-filter-options" id="recorder-filter-options" role="group" aria-label="Recorder options"></div></div></details></div>
-      <div class="filter-control"><label id="determiner-filter-label">Determiner</label><details class="multi-filter" id="filter-determiner" aria-label="Determiner filter"><summary>Any determiner</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="determiner-filter-search" placeholder="Find a determiner" aria-label="Find a determiner"><div class="multi-filter-options" id="determiner-filter-options" role="group" aria-label="Determiner options"></div></div></details></div>
-      <div class="filter-control"><label id="reference-filter-label">Reference</label><details class="multi-filter" id="filter-reference" aria-label="Reference filter"><summary>Any reference</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="reference-filter-search" placeholder="Find a reference" aria-label="Find a reference"><div class="multi-filter-options" id="reference-filter-options" role="group" aria-label="Reference options"></div></div></details></div>
-      <div class="filter-control"><label for="s-comment">Comment</label><input type="text" id="s-comment" placeholder="Comment"></div>
     </div>
+    <details class="more-filters" id="moreFilters">
+      <summary>More filters<span class="more-count" id="moreCount" hidden></span></summary>
+      <div class="record-filter-grid">
+  <div class="filter-control"><label for="s-qty">Quantity</label><input type="text" id="s-qty" placeholder="e.g. 1, >30"></div>
+  <div class="filter-control"><label id="stage-filter-label">Life stage</label><details class="multi-filter" id="filter-stage" aria-label="Life stage filter"><summary>Any life stage</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="stage-filter-search" placeholder="Find a life stage" aria-label="Find a life stage"><div class="multi-filter-options" id="stage-filter-options" role="group" aria-label="Life stage options"></div></div></details></div>
+  <div class="filter-control"><label id="status-filter-label">Status</label><details class="multi-filter" id="filter-status" aria-label="Status filter"><summary>Any status</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="status-filter-search" placeholder="Find a status" aria-label="Find a status"><div class="multi-filter-options" id="status-filter-options" role="group" aria-label="Status options"></div></div></details></div>
+  <div class="filter-control"><label id="method-filter-label">Method</label><details class="multi-filter" id="filter-method" aria-label="Method filter"><summary>Any method</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="method-filter-search" placeholder="Find a method" aria-label="Find a method"><div class="multi-filter-options" id="method-filter-options" role="group" aria-label="Method options"></div></div></details></div>
+  <div class="filter-control"><label id="sex-filter-label">Sex</label><details class="multi-filter" id="filter-sex" aria-label="Sex filter"><summary>Any sex</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="sex-filter-search" placeholder="Find a sex" aria-label="Find a sex"><div class="multi-filter-options" id="sex-filter-options" role="group" aria-label="Sex options"></div></div></details></div>
+  <div class="filter-control"><label id="gridref-filter-label">Grid reference</label><details class="multi-filter" id="filter-gridref" aria-label="Grid reference filter"><summary>Any grid reference</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="gridref-filter-search" placeholder="Find a grid reference" aria-label="Find a grid reference"><div class="multi-filter-options" id="gridref-filter-options" role="group" aria-label="Grid reference options"></div></div></details></div>
+  <div class="filter-control"><label id="vice-filter-label">Vice county</label><details class="multi-filter" id="filter-vice" aria-label="Vice county filter"><summary>Any vice county</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="vice-filter-search" placeholder="Find a vice county" aria-label="Find a vice county"><div class="multi-filter-options" id="vice-filter-options" role="group" aria-label="Vice county options"></div></div></details></div>
+  <div class="filter-control"><label id="recorder-filter-label">Recorder</label><details class="multi-filter" id="filter-recorder" aria-label="Recorder filter"><summary>Any recorder</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="recorder-filter-search" placeholder="Find a recorder" aria-label="Find a recorder"><div class="multi-filter-options" id="recorder-filter-options" role="group" aria-label="Recorder options"></div></div></details></div>
+  <div class="filter-control"><label id="determiner-filter-label">Determiner</label><details class="multi-filter" id="filter-determiner" aria-label="Determiner filter"><summary>Any determiner</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="determiner-filter-search" placeholder="Find a determiner" aria-label="Find a determiner"><div class="multi-filter-options" id="determiner-filter-options" role="group" aria-label="Determiner options"></div></div></details></div>
+  <div class="filter-control"><label id="reference-filter-label">Reference</label><details class="multi-filter" id="filter-reference" aria-label="Reference filter"><summary>Any reference</summary><div class="multi-filter-menu"><input type="search" class="multi-filter-search" id="reference-filter-search" placeholder="Find a reference" aria-label="Find a reference"><div class="multi-filter-options" id="reference-filter-options" role="group" aria-label="Reference options"></div></div></details></div>
+  <div class="filter-control"><label for="s-comment">Comment</label><input type="text" id="s-comment" placeholder="Comment"></div>
+      </div>
+    </details>
     <datalist id="dl-search-taxon"></datalist>
     <datalist id="dl-search-vernacular"></datalist>
   </section>
@@ -1599,6 +1609,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=40"></script>
+<script src="/app.js?v=42"></script>
 </body>
 </html>
