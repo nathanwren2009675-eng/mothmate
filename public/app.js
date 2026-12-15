@@ -5791,8 +5791,9 @@ window.addEventListener('online', showConnection);
 window.addEventListener('offline', showConnection);
 if (!navigator.onLine) showConnection();
 
-// Alt+1 ... Alt+7 jump between the main tabs (it only acts on that exact key combination, so typing is never affected).
-const SHORTCUT_TABS = ['btnDashboard', 'btnAdd', 'btnAll', 'btnSites', 'btnImport', 'btnSettings', 'btnAnalysis'];
+// Alt+1 ... Alt+5 follow the tabs across the top; Alt+6 and Alt+7 open Sites and Settings from the menu
+// (it only acts on that exact key combination, so typing is never affected).
+const SHORTCUT_TABS = ['btnDashboard', 'btnAdd', 'btnAll', 'btnAnalysis', 'btnImport', 'btnSites', 'btnSettings'];
 document.addEventListener('keydown', (e) => {
   if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || document.body.classList.contains('logged-out')) return;
   const m = /^Digit([1-7])$/.exec(e.code);

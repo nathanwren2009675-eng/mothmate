@@ -1034,10 +1034,13 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   errs.length = 0;   // the blocked script above is expected to log one violation
   check(injected === 'blocked' && await page.evaluate(() => window.__x) === 0, 'CSP: an injected inline script is blocked');
 
-  // shortcuts
+  // shortcuts: Alt+1 to Alt+5 follow the tabs across the top; Alt+6 and Alt+7 are Sites and Settings in the menu
   await page.keyboard.press('Alt+2'); check(await page.locator('#btnAdd.active').count() === 1, 'shortcut Alt+2 opens Add Record');
-  await page.keyboard.press('Alt+6'); check(await page.locator('#btnSettings.active').count() === 1, 'shortcut Alt+6 opens Settings');
-  await page.keyboard.press('Alt+4'); check(await page.locator('#btnSites.active').count() === 1, 'shortcut Alt+4 opens Sites');
+  await page.keyboard.press('Alt+3'); check(await page.locator('#btnAll.active').count() === 1, 'shortcut Alt+3 opens All Records');
+  await page.keyboard.press('Alt+4'); check(await page.locator('#btnAnalysis.active').count() === 1, 'shortcut Alt+4 opens Analysis');
+  await page.keyboard.press('Alt+5'); check(await page.locator('#btnImport.active').count() === 1, 'shortcut Alt+5 opens Import Data');
+  await page.keyboard.press('Alt+6'); check(await page.locator('#btnSites.active').count() === 1, 'shortcut Alt+6 opens Sites');
+  await page.keyboard.press('Alt+7'); check(await page.locator('#btnSettings.active').count() === 1, 'shortcut Alt+7 opens Settings');
   await page.keyboard.press('Alt+1'); check(await page.locator('#btnDashboard.active').count() === 1, 'shortcut Alt+1 opens Dashboard');
   await page.keyboard.press('Alt+3');
 
@@ -1079,7 +1082,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.click('#deletedRecordsClose');
 
   // text size, column search, download dialog (features that were already in the app)
-  await page.keyboard.press('Alt+6');
+  await page.keyboard.press('Alt+7');
   const fs0 = await page.evaluate(() => document.body.style.zoom);
   await page.selectOption('#pf-size', 'large');
   const fs1 = await page.evaluate(() => document.body.style.zoom);
@@ -1197,7 +1200,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.locator('#searchRecordsHeading').innerText() === 'Search records', 'search: Clear All Filters removes multi-value selections');
 
   // colour theme: Match my device / Light / Dark
-  await page.keyboard.press('Alt+6');
+  await page.keyboard.press('Alt+7');
   const dark = () => page.evaluate(() => { const c = getComputedStyle(document.body).backgroundColor.match(/\d+/g).map(Number); return c.reduce((a, b) => a + b, 0) / 3 < 80; });
   const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
   check(await theme() === 'light' && !(await dark()), 'theme: starts light on a light device');
@@ -1236,7 +1239,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.evaluate(() => localStorage.getItem('mothmate.theme')) === 'dark', 'theme: the choice is remembered');
   await page.reload({ waitUntil: 'domcontentloaded' });
   check(await theme() === 'dark', 'theme: still dark straight after a reload (no flash of light)');
-  await page.waitForSelector('#btnAll'); await page.keyboard.press('Alt+6');
+  await page.waitForSelector('#btnAll'); await page.keyboard.press('Alt+7');
   await page.selectOption('#pf-theme', 'auto'); await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark', null, { timeout: 3000 }).catch(() => {});
   check(await theme() === 'dark' && await dark(), 'theme: "Match my device" follows a dark device');

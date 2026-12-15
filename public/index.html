@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=59"></script>
+<script src="/theme.js?v=60"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -937,12 +937,12 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <button id="btnDashboard" aria-keyshortcuts="Alt+1" title="Alt+1" class="active" aria-current="page">Dashboard</button>
     <button id="btnAdd" aria-keyshortcuts="Alt+2" title="Alt+2">Add Record</button>
     <button id="btnAll" aria-keyshortcuts="Alt+3" title="Alt+3">All Records</button>
-    <button id="btnAnalysis" aria-keyshortcuts="Alt+7" title="Alt+7">Analysis</button>
+    <button id="btnAnalysis" aria-keyshortcuts="Alt+4" title="Alt+4">Analysis</button>
     <button id="btnImport" aria-keyshortcuts="Alt+5" title="Alt+5">Import Data</button>
   </nav>
   <div id="headerMenu" class="header-menu" hidden>
     <h2>Manage</h2>
-    <button type="button" id="btnSites" aria-keyshortcuts="Alt+4" title="Alt+4">Sites</button>
+    <button type="button" id="btnSites" aria-keyshortcuts="Alt+6" title="Alt+6">Sites</button>
     <button type="button" id="btnManageSites">Add or edit a site</button>
     <button type="button" id="btnManageMethods">Manage methods</button>
     <button type="button" id="btnManageReferences">Manage references</button>
@@ -950,7 +950,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <hr>
     <button type="button" id="btnAdmin" hidden>Admin workspace</button>
     <hr id="adminMenuDivider" hidden>
-    <button type="button" id="btnSettings" aria-keyshortcuts="Alt+6" title="Alt+6">Settings</button>
+    <button type="button" id="btnSettings" aria-keyshortcuts="Alt+7" title="Alt+7">Settings</button>
   </div>
 </div>
 
@@ -1592,7 +1592,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <details><summary>Padlocks</summary><ul><li>Click a padlock to keep that value for the next record.</li><li><strong>Lock all</strong> locks every filled box; <strong>Clear form</strong> unlocks everything.</li></ul></details>
       <details><summary>Recording plants and other wildlife</summary><p>Pick <strong>Plants</strong> or <strong>Other wildlife</strong> above the form. Names are looked up on the NBN Atlas, the life stages change to suit plants, and the moth-only links and sex box are hidden. Everything else works the same.</p></details>
       <details><summary>Finding records</summary><ul><li>Use the labeled filters on <strong>All Records</strong> to combine a date, name, site, method or other field.</li><li>Dates accept 21/12/25, 21 Dec 2025 or Dec 2025. Date ranges include years (2018-2019) or months (March-June, across all years).</li><li>Use * as a wildcard in the name filters, for example shark*.</li><li>Select records and choose <strong>Edit Selected Records</strong> to apply the fields you fill in to every selected record. Leave other fields blank to keep them unchanged.</li></ul></details>
-      <details><summary>Keyboard shortcuts</summary><p>Press <strong>Alt+1</strong> to <strong>Alt+7</strong> to jump to Dashboard, Add Record, All Records, Sites, Import Data, Settings and Analysis.</p></details>
+      <details><summary>Keyboard shortcuts</summary><p>Press <strong>Alt+1</strong> to <strong>Alt+5</strong> for the tabs across the top: Dashboard, Add Record, All Records, Analysis and Import Data. <strong>Alt+6</strong> opens Sites and <strong>Alt+7</strong> opens Settings from the menu.</p></details>
       <details><summary>Where is my data kept?</summary><p>Records and sites are stored securely against your account. Methods, references, presets and these settings are stored in this browser, so use <strong>Back up my lists</strong> before changing computers.</p></details>
     </section>
 
@@ -1814,6 +1814,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=59"></script>
+<script src="/app.js?v=60"></script>
 </body>
 </html>
