@@ -1,7 +1,7 @@
 # Daily MothMate backup, kept as a 90-day workflow artifact.
 # Needs one repository secret: SUPABASE_DB_URL (Supabase > Project Settings > Database).
-# UNTESTED on GitHub so far. Trigger it once by hand (Actions > Backup > Run workflow),
-# confirm it goes green and the artifact restores locally with backups/restore-test.sh.
+# Run green on GitHub on 15 Dec 2026 (run 49595309813): dump, restore-test with RESTORE VERIFIED,
+# and the artifact kept. Can also be started by hand: Actions > Backup > Run workflow.
 name: Backup
 on:
   schedule:
