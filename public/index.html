@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=61"></script>
+<script src="/theme.js?v=62"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -461,9 +461,6 @@ html[data-theme="dark"] .row-history:hover { background: var(--dark-bg-2); }
 [hidden] { display: none !important; }
 .top-header { position: relative; }
 .user-bar { position: static; display: flex; align-items: center; gap: 12px; font-size: 13px; color: rgba(255,255,255,0.85); }
-.user-bar button { background: transparent; border: 1px solid rgba(255,255,255,0.5); color: var(--on-primary); font-size: 13px; font-weight: 600; padding: 4px 14px; border-radius: 16px; cursor: pointer; min-height: 32px; }
-@media (pointer: coarse) { .user-bar button { min-height: var(--tap-min); padding-inline: 16px; } }
-.user-bar button:hover { background: rgba(255,255,255,0.15); }
 body.logged-out > *:not(#authGate) { display: none !important; }
 #authGate { display: none; min-height: 100vh; align-items: center; justify-content: center; padding: 24px; background: var(--header-bg); }
 body.logged-out #authGate { display: flex; }
@@ -494,8 +491,7 @@ body.logged-out #authGate { display: flex; }
 @media (max-width: 700px) {
   .header-actions { top: 8px; right: 10px; gap: 6px; }
   .header-menu { top: 52px; right: 10px; }
-  .user-bar { padding: 0; }
-  .user-bar span { display: none; }
+  .user-bar { display: none; }
   .top-header { padding-left: 12px; padding-right: 12px; }
   .brand { padding-right: 100px; }
   nav { gap: 8px 16px; }
@@ -915,7 +911,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <button type="button" id="btnMenuToggle" class="menu-toggle" aria-label="Open menu" aria-controls="headerMenu" aria-expanded="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
     </button>
-    <div class="user-bar"><span id="userEmail"></span><button type="button" id="btnSignOut">Sign out</button></div>
+    <div class="user-bar"><span id="userEmail"></span></div>
   </div>
   <div class="brand">
     <div class="logo">
@@ -951,6 +947,8 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <button type="button" id="btnAdmin" hidden>Admin workspace</button>
     <hr id="adminMenuDivider" hidden>
     <button type="button" id="btnSettings" aria-keyshortcuts="Alt+7" title="Alt+7">Settings</button>
+    <hr>
+    <button type="button" id="btnSignOut">Sign out</button>
   </div>
 </div>
 
@@ -1828,6 +1826,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=61"></script>
+<script src="/app.js?v=62"></script>
 </body>
 </html>

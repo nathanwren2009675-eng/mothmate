@@ -454,7 +454,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await deletionPage.click('#btnDeleteAccount');
     await deletionPage.fill('#deleteAccountPassword', 'secret123');
     await deletionPage.click('#deleteAccountOk');
-    await deletionPage.waitForFunction(() => document.getElementById('authStatus').innerText.includes('scheduled'));
+    await deletionPage.waitForFunction(() => (document.getElementById('authStatus')?.innerText || '').includes('scheduled'));
     check(accountDeletionCalls === 1 &&
       await deletionPage.evaluate(() => !localStorage.getItem('mothmate.auth') &&
         Boolean(localStorage.getItem('mothmate.accountDeletion.u1'))),
@@ -532,6 +532,15 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await page.locator('#siteList tr').count() > 0, 'navigation: Manage sites opens the Sites page');
   check(await page.locator('nav #btnSites').count() === 0 && await page.locator('#headerMenu #btnSites').count() === 1,
     'navigation: Sites sits in the Manage menu, not the main bar');
+  check(await page.locator('.header-actions #btnSignOut').count() === 0 && await page.locator('#headerMenu #btnSignOut').count() === 1,
+    'navigation: Sign out sits in the Manage menu, not the top-right header');
+  check(await page.evaluate(() => {
+    const settings = document.getElementById('btnSettings'), out = document.getElementById('btnSignOut');
+    const name = document.getElementById('userEmail');
+    return out.parentElement === settings.parentElement &&
+      Boolean(settings.compareDocumentPosition(out) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      name.offsetParent !== null && name.textContent.trim().length > 0;
+  }), 'navigation: Sign out comes under Settings in the menu and the username stays in the top-right header');
   // Horizontal alignment: a page title, the panels under it and the right-hand controls share
   // one pair of edges, and the whole page stays centred on a wide screen.
   { const drift = [];
@@ -1647,6 +1656,22 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     check((await page.locator('#authStatus').innerText()).includes('Your password has been changed'),
       'temporary password: the sign-in page says the password was changed');
     await c.close(); }
+  // ---------- Sign out from the hamburger menu ----------
+  { const c = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await c.addInitScript(a => {
+      if (!sessionStorage.getItem('mothmate.testAuthSeeded')) {
+        localStorage.setItem('mothmate.auth', JSON.stringify(a));
+        sessionStorage.setItem('mothmate.testAuthSeeded', '1');
+      }
+    }, mockAuth);
+    const page = await c.newPage();
+    await page.goto(base + '/'); await page.waitForSelector('#btnAll');
+    await page.click('#btnMenuToggle'); await page.click('#btnSignOut');
+    await page.waitForSelector('#authGate', { state: 'visible' });
+    check(await page.evaluate(() => !localStorage.getItem('mothmate.auth')) &&
+      await page.isVisible('#authGate'), 'sign out: Sign out in the hamburger menu signs out and shows the sign-in page');
+    await c.close(); }
+
   await browser.close(); server.close();
   console.log(fails ? `\n${fails} CHECK(S) FAILED` : '\nALL FRONT-END CHECKS PASSED'); process.exit(fails ? 1 : 0);
 })().catch(e => { console.error('TEST CRASHED', e); process.exit(2); });
