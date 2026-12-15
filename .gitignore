@@ -12,3 +12,5 @@ artifacts/*.zip
 
 # internal working notes, never published
 WORK-TRACKER.md
+
+BUILD-PLAN.md

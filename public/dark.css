@@ -280,6 +280,11 @@ html[data-theme="dark"] .map-legend { color: var(--dark-ink-2); }
 html[data-theme="dark"] .map-legend .swatch { border: 1px solid rgba(158,158,158,0.25); }
 html[data-theme="dark"] #siteMap .map-open-site { border: 1px solid var(--dark-focus); background: var(--dark-field); color: var(--dark-ink); }
 html[data-theme="dark"] #siteMapSummary button { color: #c0efd5; }
+html[data-theme="dark"] .analysis-table th,
+html[data-theme="dark"] .analysis-table td { border-bottom: 1px solid var(--dark-line-2); }
+html[data-theme="dark"] .analysis-table thead th { color: #b0ebcc; }
+html[data-theme="dark"] .analysis-table .an-up { color: #c0efd5; }
+html[data-theme="dark"] .analysis-table .an-down { color: var(--dark-ink-3); }
 
 /* Buttons and chips that are dark green in the light theme become a clearer mid green on the dark page. */
 html[data-theme="dark"] .btn-primary, html[data-theme="dark"] .import-btn { background: var(--dark-btn); border-color: var(--dark-btn); color: #fff; }

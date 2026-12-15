@@ -1342,7 +1342,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.click('#btnMenuToggle'); await page.click('#btnSettings');
   check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone width, Settings: no sideways scrolling');
   await page.click('#btnAll');
-  check(await page.locator('.record-card').count() > 0 && await page.locator('.table-wrap').isHidden(), 'records: phone view uses readable cards instead of the wide table');
+  check(await page.locator('.record-card').count() > 0 && await page.locator('#pageAll .table-wrap').isHidden(), 'records: phone view uses readable cards instead of the wide table');
   await page.evaluate(() => { document.getElementById('moreFilters').open = true; });
   await page.locator('#filter-gridref summary').click();
   const multiFilterMenuBox = await page.locator('#filter-gridref .multi-filter-menu').boundingBox();
@@ -1414,6 +1414,70 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     check(filled.taxon === 'Noctua pronuba' && filled.common === 'Large Yellow Underwing' && filled.code === '73.342',
       'edit record: a missing code and vernacular are filled from the species reference ' + JSON.stringify(filled));
     await c3.close(); db[2] = original; }
+
+  // Analysis page: worked out from the same records the table shows, so compute expectations from db.
+  { db.push(
+      { id: 9001, record_uuid: recordUuid(9001), code: '73.900', taxon: 'Analysis moth one', common: 'Analysis one',
+        location: 'Analysis wood', grid_reference: 'TL1234', vice_county: 'VC1', quantity: 4, stage: 'Adult',
+        status: 'Not recorded', sex: 'Not Recorded', date: '2024-05-10', recorder: 'A', determiner: 'A', method: 'MV',
+        reference: '', comment: '', source: '', record_group: 'Moths' },
+      { id: 9002, record_uuid: recordUuid(9002), code: '73.901', taxon: 'Analysis moth two', common: 'Analysis two',
+        location: 'Analysis wood', grid_reference: 'TL1234', vice_county: 'VC1', quantity: 2, stage: 'Adult',
+        status: 'Not recorded', sex: 'Not Recorded', date: '2024-06-12', recorder: 'A', determiner: 'A', method: 'MV',
+        reference: '', comment: '', source: '', record_group: 'Moths' });
+    await page.evaluate(() => localStorage.removeItem('mothmate.u.u1.analysisGroup'));
+    await page.reload(); await page.waitForSelector('#btnAnalysis');
+    await page.click('#btnAnalysis');
+    await page.waitForFunction(() => !document.getElementById('analysisBody').hidden &&
+      document.getElementById('analysisYears').textContent.includes('2024'), null, { timeout: 10000 });
+    const dp = r => String(r.date || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const inYear = y => db.filter(r => { const m = dp(r); return m && Number(m[1]) === y; });
+    const y2024 = inYear(2024);
+    const analysis = await page.evaluate(() => ({
+      title: document.querySelector('#pageAnalysis h2').innerText,
+      rows: [...document.querySelectorAll('#analysisYearRows tr')].map(tr => [...tr.children].map(c => c.innerText.trim())),
+      months: [...document.querySelectorAll('#analysisMonths .mc-col')].map(c => c.getAttribute('title')),
+      missing: document.getElementById('analysisMissing').innerText,
+      dateNoteHidden: document.getElementById('analysisDateNote').hidden,
+      records: document.getElementById('anRecords').innerText,
+      years: document.getElementById('anYears').innerText,
+      sitesTable: document.getElementById('analysisSitesTable').innerText
+    }));
+    check(analysis.title === 'Analysis', 'analysis: page opens with its own heading');
+    const yearNums = analysis.rows.map(r => Number(r[0])).filter(Boolean);
+    const spanOk = /^\d{4}(–\d{4})?$/.test(analysis.years) &&
+      yearNums.length > 1 && analysis.years === `${Math.min(...yearNums)}–${Math.max(...yearNums)}`;
+    check(spanOk, 'analysis: years covered span the year rows ' + analysis.years);
+    check(analysis.records === db.length.toLocaleString('en-GB'), 'analysis: record total matches the account ' + analysis.records);
+    const row2024 = analysis.rows.find(r => r[0] === '2024');
+    check(!!row2024 && row2024[1] === '2' && row2024[2] === '2' && row2024[3] === '2' && row2024[4] === '1' && row2024[5] === '6',
+      'analysis: 2024 row counts records, species, new species, sites and quantity ' + JSON.stringify(row2024));
+    check(analysis.rows.every((r, i, all) => i === 0 || Number(all[i - 1][0]) > Number(r[0])),
+      'analysis: years run newest first');
+    check(y2024.length === 2 && analysis.rows[0][0] === String(Math.max(...yearNums)),
+      'analysis: latest year is listed first ' + analysis.rows[0][0]);
+    const may = analysis.months[4] || '';
+    const mayCount = db.filter(r => { const m = dp(r); return m && Number(m[2]) === 5; }).length;
+    check(may === `May (all years): ${mayCount.toLocaleString('en-GB')} record${mayCount === 1 ? '' : 's'}`, 'analysis: month chart uses dated records ' + may);
+    check(analysis.months.length === 12, 'analysis: twelve month columns');
+    check(analysis.missing.includes('Analysis moth one') && analysis.missing.includes('Last seen 2024'),
+      'analysis: species not seen since 2024 are listed with their last year');
+    check(analysis.sitesTable.includes('Analysis wood') && analysis.sitesTable.includes('2024'), 'analysis: site comparison lists the new site');
+    check(analysis.dateNoteHidden === true, 'analysis: no date note when every record is dated');
+    // group filter
+    await page.selectOption('#analysisGroup', 'Moths');
+    const mothCount = db.filter(r => (r.record_group || 'Moths') === 'Moths').length;
+    await page.waitForFunction(n => document.getElementById('anRecords').innerText === n, mothCount.toLocaleString('en-GB'));
+    check(await page.locator('#anRecords').innerText() === mothCount.toLocaleString('en-GB'), 'analysis: group filter narrows the totals');
+    await page.selectOption('#analysisGroup', '');
+    await page.waitForFunction(n => document.getElementById('anRecords').innerText === n, db.length.toLocaleString('en-GB'));
+    // phone width
+    await page.setViewportSize({ width: 375, height: 700 });
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+      'phone width, Analysis: no sideways scrolling');
+    check(await page.evaluate(() => document.getElementById('pageAnalysis').classList.contains('active')), 'analysis: stays on the page after filtering');
+    db = db.filter(r => r.id !== 9001 && r.id !== 9002);
+  }
 
   check(errs.length === 0, 'whole signed-in run: no script or CSP errors ' + JSON.stringify(errs));
   await browser.close(); server.close();

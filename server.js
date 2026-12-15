@@ -2476,6 +2476,9 @@ async function searchTaxaDb(q, limit) {
 // ---- NBN Atlas (occurrence records, licence-checked) --------------------------
 const nbnCache = new Map();               // query -> { time, data }
 const NBN_CACHE_MS = 10 * 60 * 1000;
+// How long autofill is willing to wait for the external NBN lookup when the local checklist
+// already has something to show. NBN can take seconds; the local list is the source of truth.
+const NBN_MERGE_WAIT_MS = 400;
 
 async function searchNbn(q, group) {
   const key = (group && group !== 'Moths' ? group + '|' : '') + q.toLowerCase();
@@ -2569,7 +2572,15 @@ app.get('/api/species-search', requireAuth, async (req, res) => {
     }
     if (!abh.length) abh = searchAbh(q, 20);
   }
-  const nbn = await nbnPromise;
+  // Do not make suggestions wait on NBN when the local checklist can answer. A full page of
+  // local results is returned at once; a partial page waits briefly for NBN's extra names.
+  // With no local results (other groups, or a name not on the checklist) NBN is the only source.
+  let nbn = [];
+  if (abh.length < 20) {
+    nbn = abh.length
+      ? await Promise.race([nbnPromise, new Promise(resolve => setTimeout(() => resolve([]), NBN_MERGE_WAIT_MS))])
+      : await nbnPromise;
+  }
   const nbnByTaxon = new Map(nbn.map(n => [n.taxon.toLowerCase(), n]));
 
   const out = abh.map(a => {

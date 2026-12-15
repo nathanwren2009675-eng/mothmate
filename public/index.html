@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=53"></script>
+<script src="/theme.js?v=54"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -852,6 +852,18 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 #siteMapSummary li { padding: 2px 0; }
 #siteMapSummary button { background: none; border: 0; padding: 0; font: inherit; color: var(--green-main); text-decoration: underline; cursor: pointer; }
 @media (max-width: 700px) { .map-mode button { min-height: 44px; padding: 8px 12px; } }
+/* Analysis page */
+.analysis-stat { cursor: default; }
+.analysis-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.analysis-table th, .analysis-table td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--green-line); white-space: nowrap; }
+.analysis-table th:first-child, .analysis-table td:first-child { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.analysis-table thead th { color: var(--green-light); font-size: 12px; font-weight: 600; }
+.analysis-table tbody tr:last-child td { border-bottom: 0; }
+.analysis-table .an-bar { display: inline-block; vertical-align: middle; height: 6px; border-radius: 3px; background: var(--green-bright); margin-right: 6px; }
+.analysis-table .an-up { color: var(--green-main); font-weight: 600; }
+.analysis-table .an-down { color: var(--green-soft); }
+#analysisBody > .dash-card { margin-top: var(--space-3); }
+#analysisMonths { height: 150px; }
 </style>
 </head>
 <body class="logged-out">
@@ -920,6 +932,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <button id="btnDashboard" aria-keyshortcuts="Alt+1" title="Alt+1" class="active" aria-current="page">Dashboard</button>
     <button id="btnAdd" aria-keyshortcuts="Alt+2" title="Alt+2">Add Record</button>
     <button id="btnAll" aria-keyshortcuts="Alt+3" title="Alt+3">All Records</button>
+    <button id="btnAnalysis" aria-keyshortcuts="Alt+7" title="Alt+7">Analysis</button>
     <button id="btnImport" aria-keyshortcuts="Alt+5" title="Alt+5">Import Data</button>
   </nav>
   <div id="headerMenu" class="header-menu" hidden>
@@ -1007,6 +1020,62 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     </section>
   </div>
   </div>
+
+<div id="pageAnalysis" class="page">
+  <header class="page-head">
+    <div>
+      <h2>Analysis</h2>
+      <p class="page-lede">Patterns across your own records: how each year compares, which species are new or overdue, and when the year's moths appear.</p>
+    </div>
+    <div class="page-tools">
+      <select id="analysisGroup" class="dash-group" aria-label="Show records for">
+        <option value="">All groups</option><option value="Moths">Moths</option><option value="Plants">Plants</option><option value="Other wildlife">Other wildlife</option>
+      </select>
+    </div>
+  </header>
+  <p class="subtle" id="analysisStatus" role="status">Loading your records&hellip;</p>
+  <div id="analysisBody" hidden>
+    <div class="stat-row" id="analysisStats">
+      <div class="stat-item analysis-stat"><span class="stat-label">Years covered</span><span class="stat-value" id="anYears">&hellip;</span><span class="stat-go" id="anYearsNote"></span></div>
+      <div class="stat-item analysis-stat"><span class="stat-label">Species</span><span class="stat-value" id="anSpecies">&hellip;</span><span class="stat-go" id="anSpeciesNote"></span></div>
+      <div class="stat-item analysis-stat"><span class="stat-label">Records</span><span class="stat-value" id="anRecords">&hellip;</span><span class="stat-go" id="anRecordsNote"></span></div>
+      <div class="stat-item analysis-stat"><span class="stat-label">Peak month</span><span class="stat-value" id="anPeak">&hellip;</span><span class="stat-go" id="anPeakNote"></span></div>
+    </div>
+    <section class="dash-card" aria-labelledby="anYearTitle">
+      <div class="dash-card-head"><h3 id="anYearTitle">Year by year</h3><span class="subtle">New species = first recorded in that year</span></div>
+      <div class="table-wrap"><table class="analysis-table" id="analysisYears">
+        <thead><tr><th scope="col">Year</th><th scope="col">Records</th><th scope="col">Species</th><th scope="col">New species</th><th scope="col">Sites</th><th scope="col">Moths counted</th><th scope="col">Change on year before</th></tr></thead>
+        <tbody id="analysisYearRows"></tbody>
+      </table></div>
+    </section>
+    <div class="dash-pair">
+      <section class="dash-card" aria-labelledby="anMonthTitle">
+        <div class="dash-card-head"><h3 id="anMonthTitle">When records are made</h3><span class="subtle">All years together</span></div>
+        <div class="month-chart" id="analysisMonths"></div>
+        <p class="subtle" id="analysisMonthNote"></p>
+      </section>
+      <section class="dash-card" aria-labelledby="anMissingTitle">
+        <div class="dash-card-head"><h3 id="anMissingTitle">Not seen lately</h3></div>
+        <p class="subtle" id="anMissingNote"></p>
+        <ul class="top-list" id="analysisMissing"></ul>
+      </section>
+    </div>
+    <div class="dash-pair">
+      <section class="dash-card" aria-labelledby="anSitesTitle">
+        <div class="dash-card-head"><h3 id="anSitesTitle">Sites compared</h3><span class="subtle">Top 12 by species</span></div>
+        <div class="table-wrap"><table class="analysis-table" id="analysisSitesTable">
+          <thead><tr><th scope="col">Site</th><th scope="col">Species</th><th scope="col">Records</th><th scope="col">First year</th><th scope="col">Last year</th></tr></thead>
+          <tbody id="analysisSiteRows"></tbody>
+        </table></div>
+      </section>
+      <section class="dash-card" aria-labelledby="anTopTitle">
+        <div class="dash-card-head"><h3 id="anTopTitle">Most recorded species</h3><span class="subtle">By records</span></div>
+        <ol class="top-list" id="analysisTopSpecies"></ol>
+      </section>
+    </div>
+    <p class="subtle" id="analysisDateNote"></p>
+  </div>
+</div>
 
 <div id="pageAdd" class="page">
   <header class="page-head">
@@ -1713,6 +1782,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=53"></script>
+<script src="/app.js?v=54"></script>
 </body>
 </html>

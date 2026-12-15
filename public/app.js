@@ -2237,6 +2237,168 @@ document.addEventListener('keydown', event => {
     menuToggle.focus();
   }
 });
+// ========== ANALYSIS ==========
+// Worked out in the browser from the records the app already loads, so there is no extra
+// server work and the numbers always match the record list. Dates go through parseDateParts,
+// which already handles every format the importer accepts.
+const analysisGroupEl = document.getElementById('analysisGroup');
+const savedAnalysisGroup = loadJSON(NS + 'analysisGroup', '');
+analysisGroupEl.value = ['', 'Moths', 'Plants', 'Other wildlife'].includes(savedAnalysisGroup) ? savedAnalysisGroup : '';
+analysisGroupEl.onchange = () => {
+  saveJSON(NS + 'analysisGroup', analysisGroupEl.value);
+  renderAnalysis();
+};
+const anNum = n => Number(n).toLocaleString('en-GB');
+const anShort = n => n >= 10000 ? (Math.round(n / 100) / 10) + 'k' : anNum(n);
+const anName = r => String(r.taxon || r.common || '').trim();
+
+function computeAnalysis(records, group) {
+  const rows = records.filter(r => !group || (r.record_group || 'Moths') === group);
+  const years = new Map();       // year -> counts for that year
+  const months = new Array(12).fill(0);
+  const firstSeen = new Map();   // species -> first year with a date
+  const lastSeen = new Map();    // species -> latest year with a date
+  const species = new Map();     // species -> record count (undated ones included)
+  const sites = new Map();       // lower-case name -> site row
+  let undated = 0, dated = 0;
+
+  for (const r of rows) {
+    const name = anName(r);
+    const p = parseDateParts(r.date);
+    const y = p && p.y ? p.y : null;
+    const m = p && p.m ? p.m : null;
+    const qty = qtyOf(r);
+    const siteName = String(r.location || '').trim();
+
+    if (name) {
+      species.set(name, (species.get(name) || 0) + 1);
+      if (y) {
+        if (!firstSeen.has(name) || y < firstSeen.get(name)) firstSeen.set(name, y);
+        if (!lastSeen.has(name) || y > lastSeen.get(name)) lastSeen.set(name, y);
+      }
+    }
+    if (!y) undated++;
+    else {
+      dated++;
+      const yr = years.get(y) || { year: y, records: 0, species: new Set(), sites: new Set(), qty: 0 };
+      yr.records++;
+      yr.qty += qty;
+      if (name) yr.species.add(name);
+      if (siteName) yr.sites.add(siteName.toLowerCase());
+      years.set(y, yr);
+      if (m) months[m - 1]++;
+    }
+    if (siteName) {
+      const key = siteName.toLowerCase();
+      const st = sites.get(key) || { name: siteName, records: 0, species: new Set(), first: null, last: null };
+      st.records++;
+      if (name) st.species.add(name);
+      if (y) {
+        if (st.first === null || y < st.first) st.first = y;
+        if (st.last === null || y > st.last) st.last = y;
+      }
+      sites.set(key, st);
+    }
+  }
+
+  const yearList = [...years.values()].sort((a, b) => b.year - a.year);
+  const newByYear = new Map();
+  for (const y of firstSeen.values()) newByYear.set(y, (newByYear.get(y) || 0) + 1);
+  const latest = yearList.length ? yearList[0].year : null;
+  const monthTotal = months.reduce((a, b) => a + b, 0);
+  const peak = monthTotal ? months.reduce((best, n, i) => n > months[best] ? i : best, 0) : -1;
+  return {
+    rows: rows.length, dated, undated, years: yearList, newByYear, months, monthTotal, peak,
+    species: species.size, latest,
+    missing: latest === null ? [] : [...lastSeen.entries()]
+      .filter(([, y]) => y < latest)
+      .map(([name, y]) => ({ name, last: y }))
+      .sort((a, b) => a.last - b.last || a.name.localeCompare(b.name)),
+    sites: [...sites.values()].sort((a, b) => b.species.size - a.species.size || b.records - a.records),
+    top: [...species.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  };
+}
+
+function renderAnalysis() {
+  const status = document.getElementById('analysisStatus');
+  const body = document.getElementById('analysisBody');
+  if (!recordsLoaded) {
+    status.hidden = false;
+    status.className = 'subtle';
+    status.textContent = recordsLoadFailed ? 'Your records could not be loaded. Check your connection and open this page again.' : 'Loading your records…';
+    body.hidden = true;
+    return;
+  }
+  const a = computeAnalysis(allRecords, analysisGroupEl.value);
+  status.hidden = true;
+  body.hidden = false;
+
+  const yearSpan = a.years.length
+    ? (a.years.length === 1 ? String(a.latest) : `${a.years[a.years.length - 1].year}–${a.latest}`) : '—';
+  document.getElementById('anYears').textContent = yearSpan;
+  document.getElementById('anYearsNote').textContent = a.years.length ? `${a.years.length} year${a.years.length === 1 ? '' : 's'} with dated records` : 'No dated records yet';
+  document.getElementById('anSpecies').textContent = anNum(a.species);
+  document.getElementById('anSpeciesNote').textContent = a.species ? `in ${anNum(a.rows)} record${a.rows === 1 ? '' : 's'}` : '';
+  document.getElementById('anRecords').textContent = anNum(a.rows);
+  document.getElementById('anRecordsNote').textContent = a.undated ? `${anNum(a.undated)} with no readable date` : (a.rows ? 'all dated' : '');
+  document.getElementById('anPeak').textContent = a.peak >= 0 ? monthLabelLong(a.peak) : '—';
+  document.getElementById('anPeakNote').textContent = a.peak >= 0 ? `${Math.round(a.months[a.peak] / a.monthTotal * 100)}% of dated records` : '';
+
+  // Year by year
+  const maxRec = Math.max(1, ...a.years.map(y => y.records));
+  document.getElementById('analysisYearRows').innerHTML = a.years.length ? a.years.map((y, i) => {
+    const prev = a.years[i + 1];
+    let change = 'first year', cls = '';
+    if (prev) {
+      const pct = Math.round((y.records - prev.records) / prev.records * 100);
+      change = `${pct > 0 ? '+' : ''}${pct}%`;
+      cls = pct > 0 ? 'an-up' : pct < 0 ? 'an-down' : '';
+    }
+    const bar = `<span class="an-bar" style="width:${Math.max(2, Math.round(y.records / maxRec * 44))}px"></span>`;
+    return `<tr><th scope="row">${y.year}</th><td>${bar}${anNum(y.records)}</td><td>${anNum(y.species.size)}</td>` +
+      `<td>${anNum(a.newByYear.get(y.year) || 0)}</td><td>${anNum(y.sites.size)}</td><td>${anNum(y.qty)}</td>` +
+      `<td class="${cls}">${change}</td></tr>`;
+  }).join('') : '<tr><td colspan="7">No dated records yet.</td></tr>';
+
+  // Months
+  const maxMonth = Math.max(1, ...a.months);
+  document.getElementById('analysisMonths').innerHTML = a.months.map((n, i) => {
+    const d = Math.round(n / maxMonth * 100);
+    return `<div class="mc-col" title="${monthLabelLong(i)} (all years): ${anNum(n)} record${n === 1 ? '' : 's'}">` +
+      `<span class="mc-val">${n ? anShort(n) : ''}</span>` +
+      `<div class="mc-bar${n ? '' : ' empty'}" style="height:${n ? d * 0.78 : 0}%"></div>` +
+      `<span class="mc-lab">${monthLabelLong(i).charAt(0)}</span></div>`;
+  }).join('');
+  document.getElementById('analysisMonthNote').textContent = a.peak >= 0
+    ? `${monthLabelLong(a.peak)} is the peak month. ${a.undated ? `${anNum(a.undated)} record${a.undated === 1 ? '' : 's'} without a readable date ${a.undated === 1 ? 'is' : 'are'} left out.` : ''}`.trim()
+    : 'Add dated records to see the monthly pattern.';
+
+  // Not seen lately
+  const missing = document.getElementById('analysisMissing');
+  document.getElementById('anMissingNote').textContent = a.latest === null ? 'Needs dated records.'
+    : a.missing.length ? `${anNum(a.missing.length)} species ${a.missing.length === 1 ? 'was' : 'were'} last recorded before ${a.latest}.`
+    : `Nothing overdue: every species here has been recorded in ${a.latest} or is new.`;
+  missing.innerHTML = a.missing.slice(0, 10).map(m =>
+    `<li><div class="row"><span class="nm">${escapeHtml(m.name)}</span><span class="n">Last seen ${m.last}</span></div></li>`).join('');
+
+  // Sites
+  document.getElementById('analysisSiteRows').innerHTML = a.sites.length ? a.sites.slice(0, 12).map(s =>
+    `<tr><th scope="row">${escapeHtml(s.name)}</th><td>${anNum(s.species.size)}</td><td>${anNum(s.records)}</td>` +
+    `<td>${s.first === null ? '—' : s.first}</td><td>${s.last === null ? '—' : s.last}</td></tr>`).join('')
+    : '<tr><td colspan="5">No sites recorded yet.</td></tr>';
+
+  // Top species
+  const top = a.top.slice(0, 8);
+  document.getElementById('analysisTopSpecies').innerHTML = top.length ? top.map(([name, n], i) =>
+    `<li><div class="row"><span class="nm">${escapeHtml(name)}</span><span class="n">${anNum(n)} record${n === 1 ? '' : 's'}</span></div>` +
+    `<div class="bar"><i style="width:${Math.round(n / top[0][1] * 100)}%"></i></div></li>`).join('')
+    : '<li class="dash-empty">No records yet.</li>';
+
+  const dateNote = document.getElementById('analysisDateNote');
+  dateNote.textContent = a.undated ? `${anNum(a.undated)} record${a.undated === 1 ? '' : 's'} have no readable date and are left out of the year and month figures.` : '';
+  dateNote.hidden = !a.undated;
+}
+
 const adminMenuButton = document.getElementById('btnAdmin');
 const adminMenuDivider = document.getElementById('adminMenuDivider');
 const isAdmin = Boolean(auth && auth.user && auth.user.role === 'admin');
@@ -2263,6 +2425,7 @@ document.querySelectorAll('nav button, #headerMenu #btnSites, #btnSettings, #btn
     
     if (pageId === 'pageAdmin') loadBackupStatus();
     if (pageId === 'pageAll') loadRecordsIfNeeded().then(renderAllRecords);
+    if (pageId === 'pageAnalysis') { renderAnalysis(); loadRecordsIfNeeded().then(renderAnalysis); }
     if (pageId === 'pageSites') loadServerSites().then(renderSiteList).catch(() => {});
     if (pageId === 'pageAdd') loadRecordsIfNeeded().catch(() => {});
     if (pageId === 'pageAdd') setTimeout(() => {     // start typing straight away: vernacular name first
@@ -5538,14 +5701,27 @@ window.addEventListener('online', showConnection);
 window.addEventListener('offline', showConnection);
 if (!navigator.onLine) showConnection();
 
-// Alt+1 ... Alt+6 jump between the main tabs (it only acts on that exact key combination, so typing is never affected).
-const SHORTCUT_TABS = ['btnDashboard', 'btnAdd', 'btnAll', 'btnSites', 'btnImport', 'btnSettings'];
+// Alt+1 ... Alt+7 jump between the main tabs (it only acts on that exact key combination, so typing is never affected).
+const SHORTCUT_TABS = ['btnDashboard', 'btnAdd', 'btnAll', 'btnSites', 'btnImport', 'btnSettings', 'btnAnalysis'];
 document.addEventListener('keydown', (e) => {
   if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || document.body.classList.contains('logged-out')) return;
-  const m = /^Digit([1-6])$/.exec(e.code);
+  const m = /^Digit([1-7])$/.exec(e.code);
   if (!m) return;
   const btn = document.getElementById(SHORTCUT_TABS[Number(m[1]) - 1]);
   if (btn && !btn.hidden) { e.preventDefault(); btn.click(); btn.focus(); }
+});
+
+// Returning to an open tab picks up changes made in another window or on another device.
+// Checked at most once every 30 seconds so switching tabs does not keep asking the server.
+const RETURN_REFRESH_MS = 30000;
+let lastSyncAt = Date.now();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !auth || document.body.classList.contains('logged-out')) return;
+  if (Date.now() - lastSyncAt < RETURN_REFRESH_MS) return;
+  lastSyncAt = Date.now();
+  refreshAfterWrite()
+    .then(() => { if (document.getElementById('pageAnalysis').classList.contains('active')) renderAnalysis(); })
+    .catch(() => {});
 });
 
 // Lets the app open without a connection. Only the page, script and icon are kept: records and every /api answer
