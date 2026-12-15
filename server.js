@@ -1648,6 +1648,48 @@ app.get('/api/admin/users', adminLimiter, requireAuth, requireAdmin, async (req,
   }
 });
 
+// Create an ordinary account when public sign-up is switched off. The admin sets a
+// temporary password and passes it on; the account gets no special rights and can sign in
+// straight away. Asks for a fresh authenticator code like the other sensitive admin actions.
+app.post('/api/admin/users', adminLimiter, requireAuth, requireAdmin, requireRecentMfa, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const email = typeof body.email === 'string' ? body.email.trim() : '';
+    const username = typeof body.username === 'string' ? body.username.trim() : '';
+    const password = body.password;
+    const problem = validCredentials(email, password);
+    if (problem) return res.status(400).json({ error: problem });
+    if (!USERNAME_RE.test(username)) {
+      return res.status(400).json({ error: 'Choose a username: 3 to 20 letters, digits, dots, dashes or underscores.' });
+    }
+    const usernameLower = username.toLowerCase();
+    const { data: taken, error: lookupErr } = await dataDb.from('profiles')
+      .select('id').eq('username_lower', usernameLower).maybeSingle();
+    if (lookupErr) throw lookupErr;
+    if (taken) return res.status(409).json({ error: 'That username is already taken.' });
+    const { data, error } = await dataDb.auth.admin.createUser({ email, password, email_confirm: true });
+    if (error || !data || !data.user) {
+      const exists = error && /already|exists|registered/i.test(error.message || '');
+      return res.status(exists ? 409 : 400).json({
+        error: exists ? 'An account with that email already exists.' : 'Could not create the account. Check the email address and password rules.'
+      });
+    }
+    const { error: profErr } = await dataDb.from('profiles').insert({
+      id: data.user.id, username, username_lower: usernameLower, role: 'user', deletion_requested_at: null
+    });
+    if (profErr) {
+      const { error: cleanupErr } = await dataDb.auth.admin.deleteUser(data.user.id);
+      if (cleanupErr) console.error('Account creation cleanup failed:', cleanupErr.message);
+      return res.status(409).json({ error: profErr.code === '23505' ? 'That username is already taken.' : 'Could not create the account.' });
+    }
+    await writeAdminAudit(req.user.id, data.user.id, 'account_created');
+    res.status(201).json({ success: true, user: { id: data.user.id, username, email } });
+  } catch (err) {
+    console.error('Admin account creation failed:', err);
+    res.status(500).json({ error: 'Could not create the account.' });
+  }
+});
+
 app.patch('/api/admin/users/:userId/suspension', adminLimiter, requireAuth, requireAdmin, requireRecentMfa, async (req, res) => {
   try {
     const targetUserId = req.params.userId;

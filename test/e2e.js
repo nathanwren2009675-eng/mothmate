@@ -13,7 +13,7 @@ const mockAdminAuth = { ...mockAuth, user: { ...mockAuth.user, role: 'admin' } }
 const adminTarget = { id: '22222222-2222-4222-8222-222222222222', username: 'other-user', role: 'user', deletion_requested_at: null, suspended_at: null, suspension_reason: null };
 const adminRecord = { id: 501, record_uuid: recordUuid(501), code: '73.501', taxon: 'Admin test moth', common: 'Admin moth', location: 'Admin site', grid_reference: 'TL1234', vice_county: 'VC1', quantity: 2, stage: 'Adult', status: 'Confirmed', sex: 'Female', date: '2025-08-01', recorder: 'Other recorder', determiner: 'Other determiner', method: 'MV', reference: '', comment: 'Private test note', source: '', record_group: 'Moths' };
 const adminRecords = [adminRecord];
-let adminSuspensionCalls = 0, adminDeletionCalls = 0, adminExportCalls = 0;
+let adminSuspensionCalls = 0, adminDeletionCalls = 0, adminExportCalls = 0, adminCreateCalls = 0, lastAdminCreate = null;
 let db = [1, 2, 3].map(i => ({ id: i, record_uuid: recordUuid(i), code: '73.00' + i, taxon: 'Taxon ' + i, common: 'Moth ' + i, location: 'Garden', grid_reference: 'TM 5 9', vice_county: 'East Suffolk', quantity: i, stage: 'Adult', status: 'Not recorded', sex: 'Not Recorded', date: '2025-07-0' + i, recorder: 'A', determiner: 'A', method: 'MV', reference: '', comment: '', source: '', record_group: 'Moths' }));
 let siteDb = [], nearbySite = null;
 const deletedDb = new Map();
@@ -71,6 +71,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (u.pathname === '/api/admin/users' && req.method === 'GET') {
       return json({ users: u.searchParams.get('q') ? [adminTarget] : [] });
+    }
+    if (u.pathname === '/api/admin/users' && req.method === 'POST') {
+      const b = await body(req);
+      adminCreateCalls++; lastAdminCreate = b;
+      return json({ success: true, user: { id: '33333333-3333-4333-8333-333333333333', username: b.username, email: b.email } }, 201);
     }
     const adminRecordsMatch = u.pathname.match(/^\/api\/admin\/users\/([^/]+)\/records$/);
     if (adminRecordsMatch && req.method === 'GET') {
@@ -387,6 +392,17 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await adminPage.waitForFunction(() => document.querySelector('.admin-user').innerText.includes('Deletion scheduled'));
     check(adminDeletionCalls === 1 && adminTarget.deletion_requested_at !== null,
       'admin workspace: schedules deletion with the 30-day recovery period');
+    await adminPage.fill('#adminNewEmail', 'new.person@example.com');
+    await adminPage.fill('#adminNewUsername', 'new_person');
+    await adminPage.fill('#adminNewPassword', 'temporary-pass-1');
+    await adminPage.click('#adminCreateSubmit');
+    await adminPage.waitForFunction(() => document.getElementById('adminCreateStatus').innerText.includes('created'));
+    check(adminCreateCalls === 1 && lastAdminCreate && lastAdminCreate.username === 'new_person' &&
+      lastAdminCreate.email === 'new.person@example.com' && lastAdminCreate.password === 'temporary-pass-1',
+      'admin workspace: creates an account with email, username and temporary password');
+    check(await adminPage.locator('#adminCreateStatus').innerText().then(t => t.includes('new_person')) &&
+      await adminPage.inputValue('#adminNewEmail') === '' && await adminPage.inputValue('#adminNewPassword') === '',
+      'admin workspace: confirms the new account and clears the form');
     await adminCtx.close(); }
 
   // ---------- schedule account deletion ----------

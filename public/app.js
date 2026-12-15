@@ -2630,6 +2630,28 @@ if (isAdmin) {
     event.preventDefault();
     void searchAdminAccounts();
   });
+  document.getElementById('adminCreateForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const status = document.getElementById('adminCreateStatus');
+    const button = document.getElementById('adminCreateSubmit');
+    const email = document.getElementById('adminNewEmail').value.trim();
+    const username = document.getElementById('adminNewUsername').value.trim();
+    const password = document.getElementById('adminNewPassword').value;
+    button.disabled = true;
+    flash(status, 'Creating the account...');
+    try {
+      const result = await adminRequest('/api/admin/users', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, username, password })
+      });
+      document.getElementById('adminCreateForm').reset();
+      flash(status, `Account "${result.user.username}" created. Give them the email address and the temporary password yourself; they can change it in Settings.`);
+    } catch (error) {
+      flash(status, error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
   document.getElementById('adminUsers').addEventListener('click', async event => {
     const button = event.target.closest('[data-admin-action]');
     const row = button && button.closest('[data-admin-user]');

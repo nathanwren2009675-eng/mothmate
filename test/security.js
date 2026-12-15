@@ -231,6 +231,48 @@ async function cleanup() {
 
     const admToken = await reconfirm(adm.access_token, adm.secret);
 
+    // ===== creating an account (public sign-up is switched off) =====
+    {
+      const newEmail = `mothmate.created.${Date.now()}.${crypto.randomBytes(2).toString('hex')}@example.com`;
+      const newUsername = ('tc' + crypto.randomBytes(4).toString('hex')).slice(0, 20);
+      const newPassword = 'Temp-' + crypto.randomBytes(8).toString('hex') + '!aA1';
+      const notAdmin = await call('/api/admin/users', {
+        method: 'POST', token: a.access_token, body: { email: newEmail, username: newUsername, password: newPassword }
+      });
+      check('ordinary user cannot create accounts', notAdmin.status === 403, `status ${notAdmin.status}`);
+      const weak = await call('/api/admin/users', {
+        method: 'POST', token: admToken, body: { email: newEmail, username: newUsername, password: 'short' }
+      });
+      check('account creation enforces the password rules', weak.status === 400, `status ${weak.status}`);
+      const made = await call('/api/admin/users', {
+        method: 'POST', token: admToken, body: { email: newEmail, username: newUsername, password: newPassword }
+      });
+      check('admin can create an account', made.status === 201 && made.data.success === true &&
+        made.data.user && made.data.user.username === newUsername && !('password' in made.data.user),
+        `status ${made.status} ${JSON.stringify(made.data).slice(0, 120)}`);
+      const newId = made.data && made.data.user && made.data.user.id;
+      if (newId) created.push(newId);
+      const { data: newProfile } = await db.from('profiles').select('role,username_lower').eq('id', newId).maybeSingle();
+      check('the new account gets a user profile with no admin rights',
+        newProfile && newProfile.role === 'user' && newProfile.username_lower === newUsername.toLowerCase());
+      const auditCreate = await db.from('admin_audit').select('id', { count: 'exact', head: true })
+        .eq('action', 'account_created').eq('target_user_id', newId).eq('actor_id', admin.id);
+      check('account creation is logged', (auditCreate.count || 0) >= 1);
+      const signedInNew = await call('/api/auth/signin', {
+        method: 'POST', body: { identifier: newUsername, password: newPassword }
+      });
+      check('the new account can sign in straight away with the temporary password',
+        signedInNew.status === 200 && Boolean(signedInNew.data.access_token), `status ${signedInNew.status}`);
+      const dupName = await call('/api/admin/users', {
+        method: 'POST', token: admToken, body: { email: newEmail.replace('@', '+2@'), username: newUsername, password: newPassword }
+      });
+      check('account creation refuses a taken username', dupName.status === 409, `status ${dupName.status}`);
+      const dupEmail = await call('/api/admin/users', {
+        method: 'POST', token: admToken, body: { email: newEmail, username: newUsername + 'x', password: newPassword }
+      });
+      check('account creation refuses a taken email address', dupEmail.status === 409, `status ${dupEmail.status}`);
+    }
+
     // ===== suspend / unsuspend =====
     const suspend = await call(`/api/admin/users/${alice.id}/suspension`, {
       method: 'PATCH', token: admToken, body: { suspended: true, reason: 'security test' }

@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=55"></script>
+<script src="/theme.js?v=56"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -750,6 +750,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
   border-color: var(--header-bg);
 }
 .admin-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.admin-create { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr) minmax(0, 0.9fr) auto; gap: 12px; align-items: end; }
 .admin-users { display: grid; gap: 10px; margin-top: 16px; }
 .admin-user { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px; border: 1px solid var(--green-line); border-radius: 12px; }
 .admin-user-id { display: block; margin-top: 4px; color: var(--green-soft); font-size: 12px; overflow-wrap: anywhere; }
@@ -760,8 +761,11 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 .admin-record dl { display: grid; grid-template-columns: minmax(110px, 0.3fr) minmax(0, 1fr); gap: 4px 12px; margin: 12px 0 0; }
 .admin-record dt { font-weight: 600; }
 .admin-record dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 1000px) {
+  .admin-create { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
 @media (max-width: 700px) {
-  .admin-search, .admin-user { grid-template-columns: minmax(0, 1fr); }
+  .admin-search, .admin-user, .admin-create { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Backup health: one line verdict, then the two facts behind it */
@@ -1607,7 +1611,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
   <header class="page-head">
     <div>
       <h2>Admin workspace</h2>
-      <p class="page-lede">This area requires an admin sign-in with your authenticator app. Viewing and downloading are logged. Promote, demote, suspend, delete, password reset and session revocation ask for a fresh code. Deletion always keeps the 30-day recovery period.</p>
+      <p class="page-lede">This area requires an admin sign-in with your authenticator app. Viewing and downloading are logged. Promote, demote, suspend, delete, creating an account, password reset and session revocation ask for a fresh code. Deletion always keeps the 30-day recovery period.</p>
     </div>
   </header>
   <section class="set-card wide" aria-labelledby="adminBackupHeading">
@@ -1624,6 +1628,17 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     </form>
     <p class="status" id="adminSearchStatus" role="status" aria-live="polite"></p>
     <div id="adminUsers" class="admin-users" aria-live="polite"></div>
+  </section>
+  <section class="set-card wide" aria-labelledby="adminCreateHeading">
+    <h3 id="adminCreateHeading">Create an account</h3>
+    <p class="subtle">For when someone needs a login but public sign-up is switched off. They can sign in straight away with the temporary password; pass it on yourself and ask them to change it in Settings. The new account has no special rights.</p>
+    <form id="adminCreateForm" class="admin-create">
+      <div class="field"><label for="adminNewEmail">Email</label><input id="adminNewEmail" type="email" autocomplete="off" maxlength="320" required></div>
+      <div class="field"><label for="adminNewUsername">Username</label><input id="adminNewUsername" autocomplete="off" maxlength="20" minlength="3" pattern="[A-Za-z0-9_.\-]{3,20}" title="3 to 20 letters, digits, dots, dashes or underscores" required></div>
+      <div class="field"><label for="adminNewPassword">Temporary password</label><input id="adminNewPassword" type="password" autocomplete="new-password" minlength="8" maxlength="200" required></div>
+      <button type="submit" class="btn-primary" id="adminCreateSubmit">Create account</button>
+    </form>
+    <p class="status" id="adminCreateStatus" role="status" aria-live="polite"></p>
   </section>
   <section class="set-card wide" id="adminRecordsPanel" aria-labelledby="adminRecordsHeading" hidden>
     <div class="admin-viewing" id="adminViewingBanner" role="status">
@@ -1782,6 +1797,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=55"></script>
+<script src="/app.js?v=56"></script>
 </body>
 </html>
