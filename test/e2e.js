@@ -417,6 +417,12 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await adminPage.waitForSelector('[data-admin-action="suspend"]');
     check(adminSuspensionCalls === 2 && adminTarget.suspended_at === null,
       'admin workspace: reactivates a suspended account');
+    await adminPage.evaluate(() => { window.prompt = () => 'Temp-pass-9'; });
+    await adminPage.click('[data-admin-action="temp-password"]');
+    await adminPage.waitForFunction(() => document.getElementById('adminSearchStatus').innerText.includes('Temporary password set'));
+    check(adminTempPwCalls === 1 && lastTempPw === 'Temp-pass-9',
+      'admin workspace: sets a temporary password for a locked-out account');
+    await adminPage.evaluate(() => { window.prompt = () => '123456'; });
     await adminPage.click('[data-admin-action="delete"]');
     await adminPage.waitForFunction(() => document.querySelector('.admin-user').innerText.includes('Deletion scheduled'));
     check(adminDeletionCalls === 1 && adminTarget.deletion_requested_at !== null,
