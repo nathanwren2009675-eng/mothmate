@@ -50,6 +50,12 @@ const mockSupabase = http.createServer((req, res) => {
     res.end(JSON.stringify([{ id, username: 'synthetic', role: 'user', deletion_requested_at: null }]));
     return;
   }
+  if (url.pathname === '/rest/v1/revoked_sessions') {
+    // No session in this synthetic run has been revoked.
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('[]');
+    return;
+  }
   if (url.pathname === '/rest/v1/records') {
     const userId = (url.searchParams.get('user_id') || '').replace(/^eq\./, '');
     const [from, to] = (req.headers.range || `0-${pageSize - 1}`).split('-').map(Number);
