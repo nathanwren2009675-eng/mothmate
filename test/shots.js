@@ -44,10 +44,10 @@ const scan = () => {   // contrast of every piece of visible text against the co
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'light' });
       await ctx.addInitScript(([a, t, si]) => { try { localStorage.setItem('mothmate.theme', t); if (si) localStorage.setItem('mothmate.auth', JSON.stringify(a)); } catch {} }, [auth, theme, signedIn]);
       const page = await ctx.newPage(); await page.goto(base + '/'); await page.waitForTimeout(500);
-      const shots = signedIn ? [['dashboard', '#btnDashboard'], ['add', '#btnAdd'], ['all', '#btnAll'], ['import', '#btnImport'], ['admin', '#btnAdmin'], ['settings', '#btnSettings']] : [['signin', null]];
+      const shots = signedIn ? [['dashboard', '#btnDashboard'], ['add', '#btnAdd'], ['all', '#btnAll'], ['import', '#btnImport'], ['admin', '#btnAdmin'], ['settings', '#btnSettings'], ['lists', '#btnManagePresets']] : [['signin', null]];
       for (const [name, btn] of shots) {
         if (btn) {
-          if (btn === '#btnSettings' || btn === '#btnAdmin') await page.click('#btnMenuToggle');
+          if (btn === '#btnSettings' || btn === '#btnAdmin' || btn === '#btnManagePresets') await page.click('#btnMenuToggle');
           await page.click(btn); await page.waitForTimeout(350);
         }
         await page.screenshot({ path: `${OUT}/${theme}-${name}.png`, fullPage: true });

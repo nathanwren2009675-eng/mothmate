@@ -138,7 +138,6 @@ html[data-theme="dark"] .lock-btn:hover { background: #13231a; }
 html[data-theme="dark"] .field input[readonly] { background: var(--dark-bg-2); }
 html[data-theme="dark"] .field input.locked,
 html[data-theme="dark"] .field textarea.locked { background: #242715; border-color: var(--dark-lock); }
-html[data-theme="dark"] .manage-panel { background: rgba(20,40,28,0.85); border: 1px solid var(--dark-line-2); }
 html[data-theme="dark"] .manage-list li { border-bottom: 1px solid var(--dark-line-2); }
 html[data-theme="dark"] .manage-list li button { color: var(--danger); }
 html[data-theme="dark"] .user-bar button { border: 1px solid rgba(32,49,38,0.5); }

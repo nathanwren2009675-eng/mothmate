@@ -1535,6 +1535,98 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   }
 
   check(errs.length === 0, 'whole signed-in run: no script or CSP errors ' + JSON.stringify(errs));
+
+  // ---------- Lists page: methods, references and presets in one place ----------
+  { const c = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await c.addInitScript(a => {
+      if (!sessionStorage.getItem('mothmate.testAuthSeeded')) {
+        localStorage.setItem('mothmate.auth', JSON.stringify(a));
+        sessionStorage.setItem('mothmate.testAuthSeeded', '1');
+      }
+    }, mockAuth);
+    const page = await c.newPage(); const perrs = [];
+    page.on('pageerror', e => perrs.push(String(e)));
+    await page.goto(base + '/'); await page.waitForSelector('#btnAll');
+    check(await page.locator('#pageAdd .manage-panel, #pageAdd #listsMethods, #pageAdd #listsPresets').count() === 0,
+      'lists: the manage panels are no longer inside the Add Record form');
+    check(await page.locator('#pageLists #listsMethods, #pageLists #listsReferences, #pageLists #listsPresets').count() === 3,
+      'lists: Methods, References and Presets are sections of the Lists page');
+    // menu: Manage methods opens the page at the Methods card and focuses its heading
+    await page.click('#btnMenuToggle'); await page.click('#btnManageMethods');
+    const openMethods = await page.evaluate(() => ({
+      lists: document.getElementById('pageLists').classList.contains('active'),
+      add: document.getElementById('pageAdd').classList.contains('active'),
+      focus: document.activeElement && document.activeElement.id,
+      current: document.getElementById('btnManageMethods').getAttribute('aria-current'),
+      menuHidden: document.getElementById('headerMenu').hidden }));
+    check(openMethods.lists && !openMethods.add && openMethods.focus === 'listsMethodsH' &&
+      openMethods.current === 'page' && openMethods.menuHidden,
+      'lists: Manage methods opens the Lists page at the Methods card and marks the menu entry current');
+    await page.fill('#method-name', 'Test LED sheet'); await page.click('#btnAddMethod');
+    check((await page.locator('#methodList').innerText()).includes('Test LED sheet'), 'lists: a method can be added on the Lists page');
+    await page.locator('#methodList li', { hasText: 'Test LED sheet' }).locator('button').click();
+    check(!(await page.locator('#methodList').innerText()).includes('Test LED sheet'), 'lists: a method can be removed again');
+    // menu: Manage references opens at References
+    await page.click('#btnMenuToggle'); await page.click('#btnManageReferences');
+    await page.waitForTimeout(500);
+    const refOpen = await page.evaluate(() => ({
+      focus: document.activeElement && document.activeElement.id,
+      top: document.getElementById('listsReferences').getBoundingClientRect().top }));
+    check(refOpen.focus === 'listsReferencesH' && refOpen.top >= -1 && refOpen.top < 400,
+      'lists: Manage references scrolls to the References card ' + JSON.stringify(refOpen));
+    await page.fill('#reference-name', 'Test field guide'); await page.click('#btnAddReference');
+    check((await page.locator('#referenceList').innerText()).includes('Test field guide'), 'lists: a reference can be added on the Lists page');
+    await page.locator('#referenceList li', { hasText: 'Test field guide' }).locator('button').click();
+    // menu: Manage presets opens at Presets; a preset saved here appears on Add Record
+    await page.click('#btnMenuToggle'); await page.click('#btnManagePresets');
+    await page.waitForTimeout(500);
+    const presetsOpen = await page.evaluate(() => ({
+      focus: document.activeElement && document.activeElement.id,
+      top: document.getElementById('listsPresets').getBoundingClientRect().top }));
+    check(presetsOpen.focus === 'listsPresetsH' && presetsOpen.top >= -1 && presetsOpen.top < 300,
+      'lists: Manage presets scrolls to the Presets card ' + JSON.stringify(presetsOpen));
+    await page.fill('#preset-name', 'Test preset'); await page.click('#btnSavePreset');
+    check(!(await page.locator('#presetList').innerText()).includes('Test preset') &&
+      (await page.locator('#preset-msg').innerText()).includes('Fill in at least'), 'lists: a preset with only a name is refused with a plain reason');
+    await page.fill('#preset-recorder', 'A tester'); await page.click('#btnSavePreset');
+    check((await page.locator('#presetList').innerText()).includes('Test preset'), 'lists: a preset can be saved on the Lists page');
+    await page.keyboard.press('Alt+2'); await page.waitForTimeout(400);
+    check(await page.locator('#presetBar button', { hasText: 'Test preset' }).count() === 1, 'lists: the saved preset shows as a button on Add Record');
+    // Edit on the preset list moves the cursor to the form above it
+    await page.click('#btnMenuToggle'); await page.click('#btnManagePresets'); await page.waitForTimeout(400);
+    await page.locator('#presetList li', { hasText: 'Test preset' }).locator('button[data-edit]').click();
+    check(await page.evaluate(() => document.activeElement === document.getElementById('preset-name') &&
+      document.getElementById('btnSavePreset').textContent === 'Update preset'), 'lists: Edit on a preset puts the cursor in the preset form');
+    await page.click('#btnCancelPresetEdit');
+    await page.locator('#presetList li', { hasText: 'Test preset' }).locator('button[data-del]').click();
+    check(!(await page.locator('#presetList').innerText()).includes('Test preset'), 'lists: a preset can be removed again');
+    // jump chips
+    await page.locator('#pageLists [data-lists-jump="listsPresets"]').click(); await page.waitForTimeout(450);
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'listsPresetsH'), 'lists: the Presets jump chip moves to the Presets card');
+    await page.locator('#pageLists [data-lists-jump="listsMethods"]').click(); await page.waitForTimeout(450);
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'listsMethodsH'), 'lists: the Methods jump chip moves to the Methods card');
+    // Settings chips: Manage sites goes to the Sites page; the three list chips go to their Lists cards
+    await page.click('#btnMenuToggle'); await page.click('#btnSettings'); await page.waitForTimeout(300);
+    await page.locator('#pageSettings .chip', { hasText: 'Manage sites' }).click(); await page.waitForTimeout(300);
+    check(await page.evaluate(() => document.getElementById('pageSites').classList.contains('active')), 'settings: the Manage sites chip opens the Sites page');
+    await page.click('#btnMenuToggle'); await page.click('#btnSettings'); await page.waitForTimeout(300);
+    await page.locator('#pageSettings .chip', { hasText: 'Manage methods' }).click();
+    check(await page.evaluate(() => document.getElementById('pageLists').classList.contains('active') && document.activeElement.id === 'listsMethodsH'),
+      'settings: the Manage methods chip opens the Lists page at Methods');
+    await page.click('#btnMenuToggle'); await page.click('#btnSettings'); await page.waitForTimeout(300);
+    await page.locator('#pageSettings .chip', { hasText: 'Manage presets' }).click(); await page.waitForTimeout(450);
+    check(await page.evaluate(() => document.getElementById('pageLists').classList.contains('active') && document.activeElement.id === 'listsPresetsH'),
+      'settings: the Manage presets chip opens the Lists page at Presets');
+    // phone width
+    await page.setViewportSize({ width: 375, height: 700 }); await page.waitForTimeout(250);
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone width, Lists: no sideways scrolling');
+    // keyboard: Alt+6 for Sites / Alt+7 for Settings still mark themselves current, not the Lists menu entry
+    await page.keyboard.press('Alt+7'); await page.waitForTimeout(250);
+    check(await page.evaluate(() => document.getElementById('btnSettings').classList.contains('active') &&
+      !document.getElementById('btnManagePresets').classList.contains('active')), 'lists: moving on to Settings clears the Lists menu highlight');
+    check(perrs.length === 0, 'lists: no script errors on the Lists page ' + JSON.stringify(perrs));
+    await c.close(); }
+
   // ---------- an admin-created account must choose its own password first ----------
   { const c = await browser.newContext({ viewport: { width: 375, height: 700 } });
     await c.addInitScript(a => {

@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=60"></script>
+<script src="/theme.js?v=61"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -433,8 +433,8 @@ html[data-theme="dark"] .row-history:hover { background: var(--dark-bg-2); }
 .lock-btn.on { background: var(--header-bg); border-color: var(--header-bg); color: #fff; }
 .field input[readonly] { background: var(--green-wash); cursor: not-allowed; }
 .field input.locked, .field textarea.locked { background: var(--accent-wash); border-color: #7a9a3a; }
-.manage-panel { margin-top: 10px; padding: 12px 16px; background: rgba(255,255,255,0.85); border: 1px solid var(--green-line); border-radius: 14px; max-width: 760px; }
-.manage-panel h3 { margin-bottom: 4px; font-size: 16px; }
+#pageLists .set-card { scroll-margin-top: var(--space-3); }
+#pageLists .set-card h3 { font-size: 15.5px; }
 .manage-list { list-style: none; margin-top: 12px; max-height: 220px; overflow-y: auto; }
 .manage-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--green-line); font-size: 14px; }
 .manage-list li button { background: transparent; border: none; color: var(--danger); cursor: pointer; font-size: 12px; font-weight: 600; }
@@ -944,9 +944,9 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <h2>Manage</h2>
     <button type="button" id="btnSites" aria-keyshortcuts="Alt+6" title="Alt+6">Sites</button>
     <button type="button" id="btnManageSites">Add or edit a site</button>
-    <button type="button" id="btnManageMethods">Manage methods</button>
-    <button type="button" id="btnManageReferences">Manage references</button>
-    <button type="button" id="btnManagePresets">Manage presets</button>
+    <button type="button" id="btnManageMethods" data-page="pageLists" data-lists-section="listsMethods">Manage methods</button>
+    <button type="button" id="btnManageReferences" data-page="pageLists" data-lists-section="listsReferences">Manage references</button>
+    <button type="button" id="btnManagePresets" data-page="pageLists" data-lists-section="listsPresets">Manage presets</button>
     <hr>
     <button type="button" id="btnAdmin" hidden>Admin workspace</button>
     <hr id="adminMenuDivider" hidden>
@@ -1228,46 +1228,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <datalist id="dl-sex"><option value="Not Recorded"><option value="Male"><option value="Female"><option value="Unknown"></datalist>
   </form>
 
-  <div id="panelMethods" class="manage-panel" style="display:none">
-    <h3>Your methods</h3>
-    <div class="form-grid">
-      <div class="field span-4"><label for="method-name">Method</label><input id="method-name" placeholder="e.g. Actinic light trap"></div>
-    </div>
-    <button type="button" class="btn-secondary" id="btnAddMethod">Add method</button>
-    <ul id="methodList" class="manage-list"></ul>
-    <button type="button" class="btn-ghost" id="btnCloseMethods">Close</button>
-  </div>
-
-  <div id="panelReferences" class="manage-panel" style="display:none">
-    <h3>Your references</h3>
-    <div class="form-grid">
-      <div class="field span-4"><label for="reference-name">Reference</label><input id="reference-name" placeholder="e.g. Waring &amp; Townsend, Field Guide to the Moths of Great Britain and Ireland" autocomplete="off"></div>
-    </div>
-    <button type="button" class="btn-secondary" id="btnAddReference">Add reference</button>
-    <ul id="referenceList" class="manage-list"></ul>
-    <button type="button" class="btn-ghost" id="btnCloseReferences">Close</button>
-  </div>
-
-  <div id="panelPresets" class="manage-panel" style="display:none">
-    <h3>Your presets</h3>
-    <p class="subtle">A preset fills in the method, site name, grid reference, vice county, recorder, determiner, sex, life stage, status and date with one click. The grid reference and vice county come from the site's entry in <strong>Manage sites</strong>. The date is worked out each time you use the preset, so &ldquo;Yesterday&rdquo; is always the day before you click it. The boxes it fills in are locked with padlocks so they stay for every record you save; click a padlock (or <strong>Unlock all</strong>) to change one.</p>
-    <div class="form-grid" style="margin-top:8px">
-      <div class="field span-3"><label for="preset-name">Preset name</label><input id="preset-name" placeholder="e.g. Garden trap, last night" autocomplete="off" maxlength="60"></div>
-      <div class="field span-3"><label for="preset-date">Date</label><select id="preset-date"><option value="today">Today (the day I use it)</option><option value="yesterday">Yesterday (the day before I use it)</option></select></div>
-      <div class="field span-2"><label for="preset-method">Method</label><input id="preset-method" data-list="dl-method" autocomplete="off"></div>
-      <div class="field span-2"><label for="preset-site">Site name</label><input id="preset-site" data-list="dl-site" autocomplete="off"></div>
-      <div class="field span-2"><label for="preset-recorder">Recorder</label><input id="preset-recorder" data-list="dl-recorder" autocomplete="off"></div>
-      <div class="field span-3"><label for="preset-determiner">Determiner</label><input id="preset-determiner" data-list="dl-determiner" autocomplete="off"></div>
-      <div class="field span-3"><label for="preset-sex">Sex</label><input id="preset-sex" data-list="dl-sex" autocomplete="off" placeholder="e.g. Not Recorded"></div>
-      <div class="field span-3"><label for="preset-stage">Life stage</label><select id="preset-stage"><option value="">Leave as is</option><option value="Adult">Adult</option><option value="Case">Case</option><option value="Cocoon">Cocoon</option><option value="Dead">Dead</option><option value="Egg">Egg</option><option value="Egg-batch">Egg-batch</option><option value="Emergence holes">Emergence holes</option><option value="Gall">Gall</option><option value="Larval">Larval</option><option value="Larval feeding signs">Larval feeding signs</option><option value="Larval spinning">Larval spinning</option><option value="Larval tube">Larval tube</option><option value="Larval web">Larval web</option><option value="Not recorded">Not recorded</option><option value="Ovipositing">Ovipositing</option><option value="Pupal">Pupal</option><option value="Pupal exuviae">Pupal exuviae</option></select></div>
-      <div class="field span-3"><label for="preset-status">Status</label><select id="preset-status"><option value="">Leave as is</option><option value="Adventive">Adventive</option><option value="Breeding (confirmed)">Breeding (confirmed)</option><option value="Breeding (possible)">Breeding (possible)</option><option value="Breeding (probable)">Breeding (probable)</option><option value="Escape">Escape</option><option value="Introduced">Introduced</option><option value="Migrant">Migrant</option><option value="Non-breeding">Non-breeding</option><option value="Not recorded">Not recorded</option><option value="Resident">Resident</option><option value="Unknown">Unknown</option><option value="Vagrant">Vagrant</option></select></div>
-    </div>
-    <div class="grid-msg" id="preset-msg" style="margin-top:6px"></div>
-    <button type="button" class="btn-secondary" id="btnSavePreset" style="margin-top:8px">Save preset</button>
-    <button type="button" class="btn-ghost" id="btnCancelPresetEdit" hidden>Cancel edit</button>
-    <ul id="presetList" class="manage-list"></ul>
-    <button type="button" class="btn-ghost" id="btnClosePresets">Close</button>
-  </div>
   </div>
   <aside class="links-card" id="linksCard" aria-live="polite">
     <h3>Find out more</h3>
@@ -1554,9 +1514,9 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <p class="subtle">Sites are stored with your account. Methods, references and presets are stored in this browser; back them up before changing computers.</p>
       <div class="set-actions">
         <button type="button" class="chip" data-page="btnSites">Manage sites</button>
-        <button type="button" class="chip" data-manage="btnManageMethods" data-panel="panelMethods">Manage methods</button>
-        <button type="button" class="chip" data-manage="btnManageReferences" data-panel="panelReferences">Manage references</button>
-        <button type="button" class="chip" data-manage="btnManagePresets" data-panel="panelPresets">Manage presets</button>
+        <button type="button" class="chip" data-lists-section="listsMethods">Manage methods</button>
+        <button type="button" class="chip" data-lists-section="listsReferences">Manage references</button>
+        <button type="button" class="chip" data-lists-section="listsPresets">Manage presets</button>
       </div>
       <div class="set-actions">
         <button type="button" class="btn-secondary" id="listsBackup">Back up my lists</button>
@@ -1605,6 +1565,60 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <h3 id="setDangerH">Delete account</h3>
       <p class="subtle">Your account and records will be scheduled for permanent deletion after 30 days. Sign in during that period to restore them.</p>
       <div class="set-actions"><button type="button" class="btn-danger" id="btnDeleteAccount">Delete my account</button></div>
+    </section>
+  </div>
+</div>
+<div id="pageLists" class="page">
+  <header class="page-head">
+    <div>
+      <h2>Lists</h2>
+      <p class="page-lede">Methods, references and presets in one place. They are kept in this browser rather than with your account, so back them up from Settings before you change computers.</p>
+    </div>
+    <div class="page-tools" role="group" aria-label="Jump to a list">
+      <button type="button" class="chip" data-lists-jump="listsMethods">Methods</button>
+      <button type="button" class="chip" data-lists-jump="listsReferences">References</button>
+      <button type="button" class="chip" data-lists-jump="listsPresets">Presets</button>
+    </div>
+  </header>
+  <div class="settings-grid">
+    <section class="set-card" id="listsMethods" aria-labelledby="listsMethodsH">
+      <h3 id="listsMethodsH">Methods</h3>
+      <p class="subtle">Ways you record, such as a trap type. Saved methods appear as suggestions in the Method box.</p>
+      <div class="form-grid">
+        <div class="field span-4"><label for="method-name">Method</label><input id="method-name" placeholder="e.g. Actinic light trap"></div>
+      </div>
+      <button type="button" class="btn-secondary" id="btnAddMethod" style="margin-top:10px">Add method</button>
+      <ul id="methodList" class="manage-list"></ul>
+    </section>
+
+    <section class="set-card" id="listsReferences" aria-labelledby="listsReferencesH">
+      <h3 id="listsReferencesH">References</h3>
+      <p class="subtle">Books, keys or websites you identify with. Saved references appear as suggestions in the Reference box.</p>
+      <div class="form-grid">
+        <div class="field span-4"><label for="reference-name">Reference</label><input id="reference-name" placeholder="e.g. Waring &amp; Townsend, Field Guide to the Moths of Great Britain and Ireland" autocomplete="off"></div>
+      </div>
+      <button type="button" class="btn-secondary" id="btnAddReference" style="margin-top:10px">Add reference</button>
+      <ul id="referenceList" class="manage-list"></ul>
+    </section>
+
+    <section class="set-card wide" id="listsPresets" aria-labelledby="listsPresetsH">
+      <h3 id="listsPresetsH">Presets</h3>
+    <p class="subtle">A preset fills in the method, site name, grid reference, vice county, recorder, determiner, sex, life stage, status and date with one click. The grid reference and vice county come from the site's entry in <strong>Manage sites</strong>. The date is worked out each time you use the preset, so &ldquo;Yesterday&rdquo; is always the day before you click it. The boxes it fills in are locked with padlocks so they stay for every record you save; click a padlock (or <strong>Unlock all</strong>) to change one.</p>
+    <div class="form-grid" style="margin-top:8px">
+      <div class="field span-3"><label for="preset-name">Preset name</label><input id="preset-name" placeholder="e.g. Garden trap, last night" autocomplete="off" maxlength="60"></div>
+      <div class="field span-3"><label for="preset-date">Date</label><select id="preset-date"><option value="today">Today (the day I use it)</option><option value="yesterday">Yesterday (the day before I use it)</option></select></div>
+      <div class="field span-2"><label for="preset-method">Method</label><input id="preset-method" data-list="dl-method" autocomplete="off"></div>
+      <div class="field span-2"><label for="preset-site">Site name</label><input id="preset-site" data-list="dl-site" autocomplete="off"></div>
+      <div class="field span-2"><label for="preset-recorder">Recorder</label><input id="preset-recorder" data-list="dl-recorder" autocomplete="off"></div>
+      <div class="field span-3"><label for="preset-determiner">Determiner</label><input id="preset-determiner" data-list="dl-determiner" autocomplete="off"></div>
+      <div class="field span-3"><label for="preset-sex">Sex</label><input id="preset-sex" data-list="dl-sex" autocomplete="off" placeholder="e.g. Not Recorded"></div>
+      <div class="field span-3"><label for="preset-stage">Life stage</label><select id="preset-stage"><option value="">Leave as is</option><option value="Adult">Adult</option><option value="Case">Case</option><option value="Cocoon">Cocoon</option><option value="Dead">Dead</option><option value="Egg">Egg</option><option value="Egg-batch">Egg-batch</option><option value="Emergence holes">Emergence holes</option><option value="Gall">Gall</option><option value="Larval">Larval</option><option value="Larval feeding signs">Larval feeding signs</option><option value="Larval spinning">Larval spinning</option><option value="Larval tube">Larval tube</option><option value="Larval web">Larval web</option><option value="Not recorded">Not recorded</option><option value="Ovipositing">Ovipositing</option><option value="Pupal">Pupal</option><option value="Pupal exuviae">Pupal exuviae</option></select></div>
+      <div class="field span-3"><label for="preset-status">Status</label><select id="preset-status"><option value="">Leave as is</option><option value="Adventive">Adventive</option><option value="Breeding (confirmed)">Breeding (confirmed)</option><option value="Breeding (possible)">Breeding (possible)</option><option value="Breeding (probable)">Breeding (probable)</option><option value="Escape">Escape</option><option value="Introduced">Introduced</option><option value="Migrant">Migrant</option><option value="Non-breeding">Non-breeding</option><option value="Not recorded">Not recorded</option><option value="Resident">Resident</option><option value="Unknown">Unknown</option><option value="Vagrant">Vagrant</option></select></div>
+    </div>
+    <div class="grid-msg" id="preset-msg" style="margin-top:6px"></div>
+    <button type="button" class="btn-secondary" id="btnSavePreset" style="margin-top:8px">Save preset</button>
+    <button type="button" class="btn-ghost" id="btnCancelPresetEdit" hidden>Cancel edit</button>
+    <ul id="presetList" class="manage-list"></ul>
     </section>
   </div>
 </div>
@@ -1814,6 +1828,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=60"></script>
+<script src="/app.js?v=61"></script>
 </body>
 </html>

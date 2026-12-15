@@ -2453,35 +2453,58 @@ const adminMenuDivider = document.getElementById('adminMenuDivider');
 const isAdmin = Boolean(auth && auth.user && auth.user.role === 'admin');
 adminMenuButton.hidden = !isAdmin;
 adminMenuDivider.hidden = !isAdmin;
-document.querySelectorAll('nav button, #headerMenu #btnSites, #btnSettings, #btnAdmin').forEach(btn => {
+const PAGE_TRIGGERS = 'nav button, #headerMenu #btnSites, #headerMenu [data-lists-section], #btnSettings, #btnAdmin';
+function showPage(btn, event) {
+  document.querySelectorAll(PAGE_TRIGGERS).forEach(b => {
+    b.classList.remove('active');
+    b.removeAttribute('aria-current');       // screen readers hear which page is showing
+  });
+  btn.classList.add('active');
+  btn.setAttribute('aria-current', 'page');
+  const pageId = btn.dataset.page || btn.id.replace('btn', 'page');
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.getElementById(pageId).classList.add('active');
+  closeHeaderMenu();
+  // A keyboard user lands on the new page's heading rather than staying on the menu.
+  const heading = document.querySelector(`#${pageId} h2`);
+  if (heading && event && event.detail === 0 && pageId !== 'pageAdd') {
+    heading.setAttribute('tabindex', '-1');
+    heading.focus();
+  }
+  if (pageId === 'pageAdmin') loadBackupStatus();
+  if (pageId === 'pageAll') loadRecordsIfNeeded().then(renderAllRecords);
+  if (pageId === 'pageAnalysis') { renderAnalysis(); loadRecordsIfNeeded().then(renderAnalysis); }
+  if (pageId === 'pageSites') loadServerSites().then(renderSiteList).catch(() => {});
+  if (pageId === 'pageLists') { renderMethodList(); renderReferenceList(); renderPresetList(); }
+  if (pageId === 'pageAdd') loadRecordsIfNeeded().catch(() => {});
+  if (pageId === 'pageAdd') setTimeout(() => {     // start typing straight away: vernacular name first
+    const c = formControl('common').readOnly ? formControl('taxon') : formControl('common');
+    if (!c.readOnly) c.focus();
+  }, 0);
+}
+// Methods, references and presets live on the Lists page. The menu entries and the Settings
+// chips open it at the card they name.
+function scrollToListsCard(sectionId) {
+  const card = document.getElementById(sectionId);
+  if (!card) return;
+  const heading = card.querySelector('h3');
+  const calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({ preventScroll: true }); }
+  card.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
+}
+function openLists(sectionId) {
+  const menuButton = document.querySelector(`#headerMenu [data-lists-section="${sectionId}"]`);
+  if (menuButton) showPage(menuButton, null);
+  scrollToListsCard(sectionId);
+}
+document.querySelectorAll(PAGE_TRIGGERS).forEach(btn => {
   btn.onclick = event => {
-    document.querySelectorAll('nav button, #headerMenu #btnSites, #btnSettings, #btnAdmin').forEach(b => {
-      b.classList.remove('active');
-      b.removeAttribute('aria-current');       // screen readers hear which page is showing
-    });
-    btn.classList.add('active');
-    btn.setAttribute('aria-current', 'page');
-    const pageId = btn.id.replace('btn', 'page');
-    document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-    document.getElementById(pageId).classList.add('active');
-    closeHeaderMenu();
-    // A keyboard user lands on the new page's heading rather than staying on the menu.
-    const heading = document.querySelector(`#${pageId} h2`);
-    if (heading && event && event.detail === 0 && pageId !== 'pageAdd') {
-      heading.setAttribute('tabindex', '-1');
-      heading.focus();
-    }
-    
-    if (pageId === 'pageAdmin') loadBackupStatus();
-    if (pageId === 'pageAll') loadRecordsIfNeeded().then(renderAllRecords);
-    if (pageId === 'pageAnalysis') { renderAnalysis(); loadRecordsIfNeeded().then(renderAnalysis); }
-    if (pageId === 'pageSites') loadServerSites().then(renderSiteList).catch(() => {});
-    if (pageId === 'pageAdd') loadRecordsIfNeeded().catch(() => {});
-    if (pageId === 'pageAdd') setTimeout(() => {     // start typing straight away: vernacular name first
-      const c = formControl('common').readOnly ? formControl('taxon') : formControl('common');
-      if (!c.readOnly) c.focus();
-    }, 0);
+    if (btn.dataset.listsSection) { showPage(btn, null); scrollToListsCard(btn.dataset.listsSection); return; }
+    showPage(btn, event);
   };
+});
+document.querySelectorAll('#pageLists [data-lists-jump]').forEach(b => {
+  b.onclick = () => scrollToListsCard(b.dataset.listsJump);
 });
 
 const adminState = { user: null, offset: 0, count: 0, limit: 50 };
@@ -3804,6 +3827,7 @@ function renderPresetList() {
       document.getElementById('btnSavePreset').textContent = 'Update preset';
       document.getElementById('btnCancelPresetEdit').hidden = false;
       setMsg(document.getElementById('preset-msg'), '');
+      document.getElementById('preset-name').focus();   // the form sits above the list, so bring it into view
     };
   });
 }
@@ -3814,13 +3838,6 @@ function resetPresetForm() {
   document.getElementById('btnSavePreset').textContent = 'Save preset';
   document.getElementById('btnCancelPresetEdit').hidden = true;
 }
-document.getElementById('btnManagePresets').onclick = () => {
-  document.getElementById('btnAdd').click();
-  closeHeaderMenu();
-  document.getElementById('panelPresets').style.display = 'block';
-  renderPresetList();
-};
-document.getElementById('btnClosePresets').onclick = () => { document.getElementById('panelPresets').style.display = 'none'; resetPresetForm(); setMsg(document.getElementById('preset-msg'), ''); };
 document.getElementById('btnCancelPresetEdit').onclick = () => { resetPresetForm(); setMsg(document.getElementById('preset-msg'), ''); };
 document.getElementById('btnSavePreset').onclick = () => {
   const msg = document.getElementById('preset-msg');
@@ -3907,13 +3924,6 @@ function renderMethodList() {
     btn.onclick = () => { methods = methods.filter(m => m !== btn.dataset.method); saveJSON(METHODS_KEY, methods); renderMethodList(); renderMethodOptions(); };
   });
 }
-document.getElementById('btnManageMethods').onclick = () => {
-  document.getElementById('btnAdd').click();
-  closeHeaderMenu();
-  document.getElementById('panelMethods').style.display = 'block';
-  renderMethodList();
-};
-document.getElementById('btnCloseMethods').onclick = () => { document.getElementById('panelMethods').style.display = 'none'; };
 document.getElementById('btnAddMethod').onclick = () => {
   const m = document.getElementById('method-name').value.trim();
   if (!m) return;
@@ -3949,13 +3959,6 @@ function renderReferenceList() {
     btn.onclick = () => { references = references.filter(m => m !== btn.dataset.reference); saveJSON(REFERENCES_KEY, references); renderReferenceList(); renderReferenceOptions(); };
   });
 }
-document.getElementById('btnManageReferences').onclick = () => {
-  document.getElementById('btnAdd').click();
-  closeHeaderMenu();
-  document.getElementById('panelReferences').style.display = 'block';
-  renderReferenceList();
-};
-document.getElementById('btnCloseReferences').onclick = () => { document.getElementById('panelReferences').style.display = 'none'; };
 function addReferenceFromBox() {
   const box = document.getElementById('reference-name');
   const m = box.value.trim();
@@ -5516,15 +5519,12 @@ function armIdle(force) {
     };
   });
 
-  // lists live on the Add Record page: take the person there and open the one they chose
-  document.querySelectorAll('#pageSettings [data-manage]').forEach(b => {
-    b.onclick = () => {
-      if (b.dataset.page) { $s(b.dataset.page).click(); return; }
-      $s('btnAdd').click();
-      const panel = $s(b.dataset.panel);
-      if (panel.style.display === 'none') $s(b.dataset.manage).click();
-      panel.scrollIntoView({ block: 'center' });
-    };
+  // lists live on the Lists page: take the person there, at the card they chose
+  document.querySelectorAll('#pageSettings [data-page]').forEach(b => {
+    b.onclick = () => $s(b.dataset.page).click();
+  });
+  document.querySelectorAll('#pageSettings [data-lists-section]').forEach(b => {
+    b.onclick = () => openLists(b.dataset.listsSection);
   });
   $s('listsBackup').onclick = () => {
     const out = { app: 'MothMate', version: 1, sites: loadJSON(SITES_KEY, {}), methods: loadJSON(METHODS_KEY, []), references: loadJSON(REFERENCES_KEY, []), presets: loadJSON(PRESETS_KEY, []), prefs };
