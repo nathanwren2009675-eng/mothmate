@@ -1551,3 +1551,24 @@ GRANT EXECUTE ON FUNCTION public.search_taxa(text, integer) TO service_role;
 INSERT INTO public.schema_migrations (version, name)
 VALUES ('20261213230000', 'taxa_reference')
 ON CONFLICT (version) DO NOTHING;
+
+
+-- ============================================================================
+-- Phase 9: lock the migration log and close public EXECUTE on two functions
+-- Versioned source: supabase/migrations/20261215190000_lock_down_public_execute.sql
+-- (Rollback: supabase/migrations/down/20261215190000_down.sql.)
+-- Safe to re-run. Server (service_role) access is unchanged.
+-- ============================================================================
+ALTER TABLE public.schema_migrations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.schema_migrations FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT ON TABLE public.schema_migrations TO service_role;
+
+REVOKE ALL ON FUNCTION public.import_records(uuid, uuid, jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.import_records(uuid, uuid, jsonb) TO service_role;
+
+REVOKE ALL ON FUNCTION public.snapshot_record_version() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.snapshot_record_version() TO service_role;
+
+INSERT INTO public.schema_migrations (version, name)
+VALUES ('20261215190000', 'lock_down_public_execute')
+ON CONFLICT (version) DO NOTHING;
