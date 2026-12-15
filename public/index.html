@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=56"></script>
+<script src="/theme.js?v=57"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -882,6 +882,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <button type="button" id="tabSignin" class="active">Sign in</button>
       <button type="button" id="tabSignup">Create account</button>
     </div>
+    <p class="auth-hint" id="signupClosedNote" hidden>New accounts are created by an admin at the moment. Ask the site owner if you need one.</p>
     <form id="authForm" novalidate>
       <div class="auth-field" id="usernameWrap" hidden><label for="auth-username">Username</label><input id="auth-username" type="text" autocomplete="username" maxlength="20" placeholder="3-20 letters, numbers, . _ -"></div>
       <p class="auth-hint" id="authHint" hidden></p>
@@ -1797,6 +1798,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=56"></script>
+<script src="/app.js?v=57"></script>
 </body>
 </html>

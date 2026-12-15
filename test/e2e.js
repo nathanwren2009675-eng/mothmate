@@ -6,7 +6,7 @@ const PUB = path.join(__dirname, '..', 'public');
 const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'", "img-src 'self' data: blob: https://tiles.openfreemap.org", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org https://tiles.openfreemap.org", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
 const MOCK_QR = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#fff"/></svg>').toString('base64');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-let nextId = 100, loadDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, mfaEnrolStartCalls = 0, mfaEnrolFinishCalls = 0, mfaVerifyCalls = 0, mfaConfirmCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0;
+let nextId = 100, loadDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, mfaEnrolStartCalls = 0, mfaEnrolFinishCalls = 0, mfaVerifyCalls = 0, mfaConfirmCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0, selfSignupsEnabled = true;
 const recordUuid = id => '00000000-0000-4000-8000-' + String(id).padStart(12, '0');
 const mockAuth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me', role: 'user' } };
 const mockAdminAuth = { ...mockAuth, user: { ...mockAuth.user, role: 'admin' } };
@@ -235,6 +235,9 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === '/api/records/batch') { const b = await body(req); batchCalls++; b.records.forEach(r => { const id = nextId++; db.push({ ...r, id, record_uuid: r.record_uuid || recordUuid(id) }); }); return json({ success: true, saved: b.records.length, skipped: 0 }); }
     // Admin sign-in: password, then an authenticator-app step (TOTP). A fresh admin has no
     // factor yet, so the server answers with an enrolment challenge and the page shows a QR code.
+    if (u.pathname === '/api/auth/settings') {
+      return json({ signupsEnabled: selfSignupsEnabled, mailerAutoconfirm: false, known: true });
+    }
     if (u.pathname === '/api/auth/signin') {
       const b = await body(req);
       if (String(b.identifier || '').startsWith('admin@')) {
@@ -306,7 +309,22 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     check(await page.getAttribute('#auth-password', 'type') === 'text' && await page.getAttribute('.pw-toggle[data-for="auth-password"]', 'aria-pressed') === 'true', 'password: Show button reveals it and reports its state');
     await page.click('.pw-toggle[data-for="auth-password"]');
     check(await page.getAttribute('#auth-password', 'type') === 'password', 'password: Hide button hides it again');
+    await page.waitForTimeout(150);
+    check(await page.isVisible('#tabSignup') && await page.isHidden('#signupClosedNote'),
+      'signed out: Create account is offered when self sign-up is on');
     await ctx.close(); }
+
+  // ---------- signed out, with self sign-up switched off (as in production) ----------
+  { selfSignupsEnabled = false;
+    const ctx = await browser.newContext({ viewport: { width: 375, height: 700 } }); const page = await ctx.newPage();
+    await page.goto(base + '/'); await page.waitForSelector('#authGate');
+    await page.waitForFunction(() => document.getElementById('tabSignup').hidden);
+    check(await page.isHidden('#tabSignup') && await page.isVisible('#signupClosedNote') &&
+      (await page.locator('#signupClosedNote').innerText()).includes('created by an admin'),
+      'signed out, sign-ups off: Create account tab is hidden and a clear note replaces it');
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+      'signed out, sign-ups off: no sideways scrolling at 375px');
+    await ctx.close(); selfSignupsEnabled = true; }
 
   // ---------- signed-in phone navigation ----------
   { const ctx = await browser.newContext({ viewport: { width: 375, height: 700 } }); const page = await ctx.newPage();

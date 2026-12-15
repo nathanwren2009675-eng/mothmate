@@ -241,7 +241,9 @@ async function authFetch(url, opts = {}) {
     forgot: 'Enter the email you signed up with and we will send you a link to choose a new password.',
     reset: 'Choose a new password for your account.'
   };
+  let signupsAllowed = true;   // set to false once the server reports self sign-up is off
   function setMode(m) {
+    if (m === 'signup' && !signupsAllowed) m = 'signin';
     mode = m;
     const signup = m === 'signup', signin = m === 'signin', forgot = m === 'forgot', reset = m === 'reset';
     document.getElementById('tabSignin').classList.toggle('active', signin);
@@ -275,6 +277,14 @@ async function authFetch(url, opts = {}) {
     b.setAttribute('aria-pressed', String(reveal));
   });
   setMode(mode);
+  // If the server says self sign-up is switched off, do not offer a button that always fails.
+  fetch('/api/auth/settings').then(r => r.ok ? r.json() : null).then(settings => {
+    if (!settings || settings.signupsEnabled !== false) return;
+    signupsAllowed = false;
+    document.getElementById('tabSignup').hidden = true;
+    document.getElementById('signupClosedNote').hidden = false;
+    if (mode === 'signup') setMode('signin');
+  }).catch(() => {});
   if (recoveryProblem) { status.className = 'status error'; status.textContent = 'That reset link has expired or was already used. Choose "Forgot your password?" to get a new one.'; }
   try {
     const notice = sessionStorage.getItem('mothmate.accountDeletionNotice');

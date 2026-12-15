@@ -466,6 +466,39 @@ async function markAdminReconfirmation(sessionId, userId) {
   return expires;
 }
 
+// Whether people can sign themselves up, so the sign-in page does not offer a button that
+// always fails. Supabase reports this in its public auth settings; unknown means "show it".
+const authSettingsCache = { time: 0, body: null };
+const AUTH_SETTINGS_TTL_MS = 5 * 60 * 1000;
+async function getAuthSettings() {
+  if (authSettingsCache.body && Date.now() - authSettingsCache.time < AUTH_SETTINGS_TTL_MS) return authSettingsCache.body;
+  const fallback = { signupsEnabled: true, mailerAutoconfirm: false, known: false };
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    let data;
+    try {
+      const r = await fetch(`${supabaseUrl}/auth/v1/settings`, { headers: { apikey: anonKey, Accept: 'application/json' }, signal: ctrl.signal });
+      if (!r.ok) return fallback;
+      data = await r.json();
+    } finally { clearTimeout(timer); }
+    const body = {
+      signupsEnabled: !data.disable_signup,
+      mailerAutoconfirm: Boolean(data.mailer_autoconfirm),
+      known: true
+    };
+    authSettingsCache.time = Date.now(); authSettingsCache.body = body;
+    return body;
+  } catch (err) {
+    console.error('Could not read auth settings:', err.message);
+    return fallback;
+  }
+}
+app.get('/api/auth/settings', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(await getAuthSettings());
+});
+
 // Create an account (email + username + password)
 app.post('/api/auth/signup', authLimiter, async (req, res) => {
   try {
@@ -491,6 +524,9 @@ app.post('/api/auth/signup', authLimiter, async (req, res) => {
     const alreadyRegistered = data && data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0;
     if (error || !data || !data.user || alreadyRegistered) {
       if (error) console.error('Signup error:', error.message);
+      if (error && /signups? not allowed/i.test(error.message || '')) {
+        return res.status(403).json({ error: 'New accounts are created by an admin at the moment. Please ask the site owner for an account.' });
+      }
       return res.status(400).json({ error: 'Could not create the account. If you already have one, please sign in.' });
     }
 
