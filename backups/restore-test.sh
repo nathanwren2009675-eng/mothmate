@@ -42,7 +42,7 @@ checked=0
 while IFS=: read -r table expected; do
   table="$(echo "$table" | sed -E 's/^-- *//; s/ *$//')"
   expected="$(echo "$expected" | sed -E 's/ *rows* *$//; s/ //g')"
-  case "$table" in records|profiles|sites|record_audit|record_versions|admin_audit|revoked_sessions|admin_action_confirmations) ;; *) continue ;; esac
+  case "$table" in records|profiles|sites|themes|record_audit|record_versions|admin_audit|revoked_sessions|admin_action_confirmations) ;; *) continue ;; esac
   actual="$("${PSQL[@]}" -d restore_check -tAc "SELECT count(*) FROM public.$table")"
   checked=$((checked + 1))
   if [ "$actual" = "$expected" ]; then

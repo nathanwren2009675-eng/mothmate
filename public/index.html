@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=63"></script>
+<script src="/theme.js?v=64"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -681,7 +681,20 @@ dialog[open], .modal-card { transform-origin: center; animation: dialog-in .16s 
 .theme-colours { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .theme-colours label { display: grid; gap: 4px; font-size: 13px; font-weight: 600; color: var(--green-mid); }
 .theme-colours input[type="color"] { width: 64px; height: 44px; padding: 2px; border: 2px solid var(--header-bg); border-radius: 10px; background: var(--sheet-solid); cursor: pointer; }
-#themeReset { margin-top: var(--space-3); }
+.theme-save { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: flex-end; margin-top: var(--space-3); }
+.theme-save .field { flex: 1 1 220px; max-width: 320px; margin: 0; }
+.theme-save .btn-primary, .theme-save .btn-ghost { min-height: 38px; }
+.theme-saved-wrap { margin-top: var(--space-4); }
+.theme-saved-head { margin: 0 0 var(--space-2); font-size: 13px; font-weight: 700; color: var(--green-dark); }
+.theme-saved { list-style: none; margin: 0; padding: 0; }
+.theme-saved-item { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--sheet-line); }
+.theme-saved-item:last-child { border-bottom: 1px solid var(--sheet-line); }
+.theme-saved-item .swatch { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--sheet-line); flex: none; display: grid; place-items: center; }
+.theme-saved-item .swatch i { display: block; width: 10px; height: 10px; border-radius: 50%; }
+.theme-saved-name { flex: 1 1 140px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; font-weight: 600; color: var(--green-dark); overflow-wrap: anywhere; }
+.theme-saved-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.theme-saved-actions .btn-ghost { min-height: 34px; padding: 4px 12px; font-size: 13px; }
+#themeEmpty { margin: var(--space-2) 0 0; }
 #pageSettings .set-card.danger { border-color: var(--danger-line); background: rgba(255,240,238,0.9); }
 .set-card h3 { margin: 0 0 4px; font-size: 16px; }
 .set-card > p.subtle { margin: 0 0 10px; }
@@ -1457,15 +1470,24 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <div class="field theme-mode-field"><label for="pf-theme">Light or dark</label><select id="pf-theme"><option value="auto">Match my device</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
       <div class="theme-presets" id="themePresets" role="group" aria-label="Colour presets"></div>
       <fieldset class="theme-custom">
-        <legend>Or choose your own</legend>
+        <legend>Or mix your own and save it to your account</legend>
         <div class="theme-colours">
           <label for="theme-primary"><span>Primary</span><input type="color" id="theme-primary"></label>
           <label for="theme-secondary"><span>Secondary</span><input type="color" id="theme-secondary"></label>
           <label for="theme-tertiary"><span>Tertiary</span><input type="color" id="theme-tertiary"></label>
           <label for="theme-accent"><span>Accent</span><input type="color" id="theme-accent"></label>
         </div>
-        <button type="button" class="btn-ghost" id="themeReset">Reset to Fern</button>
+        <div class="theme-save">
+          <div class="field"><label for="themeName">Theme name</label><input id="themeName" maxlength="40" placeholder="e.g. Dusk" autocomplete="off"></div>
+          <button type="button" class="btn-primary" id="themeSave">Save theme</button>
+          <button type="button" class="btn-ghost" id="themeReset">Reset to Fern</button>
+        </div>
       </fieldset>
+      <div class="theme-saved-wrap">
+        <h4 class="theme-saved-head">Your saved themes</h4>
+        <ul class="theme-saved" id="themeList" aria-label="Your saved themes"></ul>
+        <p class="subtle" id="themeEmpty">No saved themes yet. Pick your colours above, name them and choose Save theme. Themes are kept with your account, so another account signed in on this device won't see them.</p>
+      </div>
       <p class="status" id="themeStatus" role="status" aria-live="polite"></p>
     </section>
 
@@ -1841,6 +1863,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=63"></script>
+<script src="/app.js?v=64"></script>
 </body>
 </html>

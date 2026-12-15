@@ -1572,3 +1572,40 @@ GRANT EXECUTE ON FUNCTION public.snapshot_record_version() TO service_role;
 INSERT INTO public.schema_migrations (version, name)
 VALUES ('20261215190000', 'lock_down_public_execute')
 ON CONFLICT (version) DO NOTHING;
+
+
+-- ============================================================================
+-- Phase 10: colour themes saved to accounts
+-- Versioned source: supabase/migrations/20261215200000_account_themes.sql
+-- (Rollback: supabase/migrations/down/20261215200000_down.sql.)
+-- Safe to re-run. Server-only table: RLS on, no browser grants, service_role only.
+-- Existing accounts stay on Match my device + Fern.
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.themes (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id          uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  name             text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 40),
+  primary_colour   text NOT NULL CHECK (primary_colour ~ '^#[0-9a-f]{6}$'),
+  secondary_colour text NOT NULL CHECK (secondary_colour ~ '^#[0-9a-f]{6}$'),
+  tertiary_colour  text NOT NULL CHECK (tertiary_colour ~ '^#[0-9a-f]{6}$'),
+  accent_colour    text NOT NULL CHECK (accent_colour ~ '^#[0-9a-f]{6}$'),
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  updated_at       timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS themes_user_name_key ON public.themes (user_id, lower(name));
+
+ALTER TABLE public.themes ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.themes FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.themes TO service_role;
+
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS theme_mode   text NOT NULL DEFAULT 'auto'
+    CHECK (theme_mode IN ('auto', 'light', 'dark')),
+  ADD COLUMN IF NOT EXISTS theme_preset text NOT NULL DEFAULT 'fern'
+    CHECK (theme_preset IN ('fern', 'slate', 'orchid', 'ember', 'ocean', 'mono', 'custom')),
+  ADD COLUMN IF NOT EXISTS theme_id     uuid REFERENCES public.themes(id) ON DELETE SET NULL;
+
+INSERT INTO public.schema_migrations (version, name)
+VALUES ('20261215200000', 'account_themes')
+ON CONFLICT (version) DO NOTHING;

@@ -10,12 +10,20 @@ let nextId = 100, loadDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDe
 const recordUuid = id => '00000000-0000-4000-8000-' + String(id).padStart(12, '0');
 const mockAuth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me', role: 'user' } };
 const mockAdminAuth = { ...mockAuth, user: { ...mockAuth.user, role: 'admin' } };
+const mockAuthB = { access_token: 'b', refresh_token: 'r2', expires_at: mockAuth.expires_at, user: { id: 'u2', email: 'second@example.com', username: 'second', role: 'user' } };
 const adminTarget = { id: '22222222-2222-4222-8222-222222222222', username: 'other-user', role: 'user', deletion_requested_at: null, suspended_at: null, suspension_reason: null };
 const adminRecord = { id: 501, record_uuid: recordUuid(501), code: '73.501', taxon: 'Admin test moth', common: 'Admin moth', location: 'Admin site', grid_reference: 'TL1234', vice_county: 'VC1', quantity: 2, stage: 'Adult', status: 'Confirmed', sex: 'Female', date: '2025-08-01', recorder: 'Other recorder', determiner: 'Other determiner', method: 'MV', reference: '', comment: 'Private test note', source: '', record_group: 'Moths' };
 const adminRecords = [adminRecord];
 let adminSuspensionCalls = 0, adminDeletionCalls = 0, adminExportCalls = 0, adminCreateCalls = 0, lastAdminCreate = null, adminTempPwCalls = 0, lastTempPw = null;
 let db = [1, 2, 3].map(i => ({ id: i, record_uuid: recordUuid(i), code: '73.00' + i, taxon: 'Taxon ' + i, common: 'Moth ' + i, location: 'Garden', grid_reference: 'TM 5 9', vice_county: 'East Suffolk', quantity: i, stage: 'Adult', status: 'Not recorded', sex: 'Not Recorded', date: '2025-07-0' + i, recorder: 'A', determiner: 'A', method: 'MV', reference: '', comment: '', source: '', record_group: 'Moths' }));
 let siteDb = [], nearbySite = null;
+// Saved themes, per signed-in token, the way the real server keys them by account.
+const themeStores = new Map();
+const themeState = token => {
+  if (!themeStores.has(token)) themeStores.set(token, { themes: [], active: { mode: 'auto', preset: 'fern', themeId: null }, seq: 0 });
+  return themeStores.get(token);
+};
+const themeStore = req => themeState(String(req.headers.authorization || '').replace(/^Bearer\s+/i, '') || 'none');
 const deletedDb = new Map();
 const body = req => new Promise(r => { let b = ''; req.on('data', c => b += c); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r({}); } }); });
 const server = http.createServer(async (req, res) => {
@@ -104,6 +112,55 @@ const server = http.createServer(async (req, res) => {
     if (/^\/api\/admin\/users\/[^/]+\/delete$/.test(u.pathname) && req.method === 'POST') {
       adminDeletionCalls++; adminTarget.deletion_requested_at = new Date().toISOString();
       return json({ success: true, deletion_requested_at: adminTarget.deletion_requested_at, permanent_deletion_at: new Date(Date.now() + 30 * 86400000).toISOString() });
+    }
+    if (u.pathname === '/api/themes' && req.method === 'GET') {
+      const st = themeStore(req);
+      return json({ themes: st.themes, active: st.active });
+    }
+    if (u.pathname === '/api/themes' && req.method === 'POST') {
+      const st = themeStore(req), b = await body(req);
+      const name = String(b.name || '').replace(/\s+/g, ' ').trim();
+      if (!name) return json({ error: 'Enter a name for the theme.' }, 400);
+      if (st.themes.some(t => t.name.toLowerCase() === name.toLowerCase())) return json({ error: 'A theme with that name already exists.' }, 409);
+      if (st.themes.length >= 20) return json({ error: 'You can save up to 20 themes. Delete one to make room.' }, 400);
+      const hex = /^#[0-9a-f]{6}$/;
+      for (const role of ['primary', 'secondary', 'tertiary', 'accent']) if (!hex.test(String(b[role] || ''))) return json({ error: 'Each colour must be a six-digit hex value, like #052e15.' }, 400);
+      const theme = { id: '00000000-0000-4000-9000-' + String(++st.seq).padStart(12, '0'), name, primary: b.primary, secondary: b.secondary, tertiary: b.tertiary, accent: b.accent };
+      st.themes.push(theme); st.themes.sort((x, y) => x.name.localeCompare(y.name));
+      return json({ theme }, 201);
+    }
+    const themeOne = u.pathname.match(/^\/api\/themes\/([^/]+)$/);
+    if (themeOne && (req.method === 'PATCH' || req.method === 'DELETE')) {
+      const st = themeStore(req), index = st.themes.findIndex(t => t.id === themeOne[1]);
+      if (index === -1) return json({ error: 'Theme not found.' }, 404);
+      if (req.method === 'DELETE') {
+        st.themes.splice(index, 1);
+        if (st.active.themeId === themeOne[1]) st.active = { ...st.active, preset: 'fern', themeId: null };
+        return json({ success: true });
+      }
+      const b = await body(req), cur = st.themes[index];
+      if (b.name !== undefined) {
+        const name = String(b.name).replace(/\s+/g, ' ').trim();
+        if (!name) return json({ error: 'Enter a name for the theme.' }, 400);
+        if (st.themes.some(t => t.id !== cur.id && t.name.toLowerCase() === name.toLowerCase())) return json({ error: 'A theme with that name already exists.' }, 409);
+        cur.name = name;
+      }
+      for (const role of ['primary', 'secondary', 'tertiary', 'accent']) if (b[role] !== undefined) cur[role] = b[role];
+      st.themes.sort((x, y) => x.name.localeCompare(y.name));
+      return json({ theme: cur });
+    }
+    if (u.pathname === '/api/theme' && req.method === 'PUT') {
+      const st = themeStore(req), b = await body(req);
+      if (!['auto', 'light', 'dark'].includes(b.mode)) return json({ error: 'Choose Light, Dark or Match my device.' }, 400);
+      if (!['fern', 'slate', 'orchid', 'ember', 'ocean', 'mono', 'custom'].includes(b.preset)) return json({ error: 'Choose a colour preset or one of your saved themes.' }, 400);
+      let themeId = null;
+      if (b.preset === 'custom') {
+        const t = st.themes.find(x => x.id === b.themeId);
+        if (!t) return json({ error: 'That theme no longer exists.' }, 404);
+        themeId = t.id;
+      }
+      st.active = { mode: b.mode, preset: b.preset, themeId };
+      return json({ active: st.active });
     }
     if (u.pathname === '/api/sites' && req.method === 'GET') return json({ sites: siteDb });
     if (u.pathname === '/api/sites' && req.method === 'POST') {
@@ -249,6 +306,7 @@ const server = http.createServer(async (req, res) => {
       if (String(b.identifier || '').startsWith('admin@')) {
         return json({ needsMfaEnrolment: true, challengeId: '00000000-0000-4000-8000-000000000001' });
       }
+      if (String(b.identifier || '') === 'second@example.com') return json(mockAuthB);
       return json(mockAuth);
     }
     if (u.pathname === '/api/auth/delete-account') {
@@ -1054,7 +1112,8 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.keyboard.press('Alt+3');
 
   // delete several + Undo
-  page.on('dialog', d => { dialogMessages.push(d.message()); d.accept(); });
+  let promptAnswer = null;
+  page.on('dialog', d => { dialogMessages.push(d.message()); d.accept(d.type() === 'prompt' ? (promptAnswer ?? undefined) : undefined); });
   await page.locator('.row-checkbox').nth(0).check(); await page.locator('.row-checkbox').nth(1).check();
   await page.click('#deleteSelected');
   await page.waitForSelector('#bulkDeleteModal:not([hidden])');
@@ -1245,7 +1304,10 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   const darkFocus = await page.evaluate(() => { const s = getComputedStyle(document.activeElement); return [s.outlineStyle, s.outlineWidth, s.outlineColor]; });
   check(darkFocus[0] === 'solid' && darkFocus[1] === '3px' && darkFocus[2] === 'rgb(110, 207, 147)', 'focus: keyboard ring uses the shared dark-theme style');
   await checkStaticPageTheme('dark');
-  check(await page.evaluate(() => localStorage.getItem('mothmate.theme')) === 'dark', 'theme: the choice is remembered');
+  check(themeState('a').active.mode === 'dark' &&
+    await page.evaluate(() => !localStorage.getItem('mothmate.theme') && !localStorage.getItem('mothmate.palette') &&
+      JSON.parse(localStorage.getItem('mothmate.u.u1.themeCache') || '{}').mode === 'dark'),
+    'theme: Dark is saved to the account and only a per-account first-paint copy stays in the browser');
   await page.reload({ waitUntil: 'domcontentloaded' });
   check(await theme() === 'dark', 'theme: still dark straight after a reload (no flash of light)');
   await page.waitForSelector('#btnAll'); await page.keyboard.press('Alt+7');
@@ -1257,8 +1319,8 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await theme() === 'light' && !(await dark()), 'theme: and returns to light when the device does');
   await page.selectOption('#pf-theme', 'auto');
 
-  // palettes: every preset must stay readable in both modes, a chosen preset repaints at once,
-  // a custom colour survives a reload, and Reset returns to Fern
+  // saved themes: every preset stays readable, a draft colour is preview only, a named
+  // theme is saved to the account, duplicate names are refused, rename/apply/delete work
   const audits = await page.evaluate(() => {
     const out = {};
     for (const name of Object.keys(window.mmTheme.presets)) {
@@ -1270,27 +1332,94 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   const weakPalettes = Object.entries(audits).filter(([, modes]) => modes.some(a => !a.ok)).map(([name]) => name);
   check(weakPalettes.length === 0, 'theme: all ' + Object.keys(audits).length + ' presets stay readable in light and dark ' + JSON.stringify(weakPalettes));
 
+  const headerBg = (p = page) => p.evaluate(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor);
+  const setPrimary = (colour, p = page) => p.evaluate(c => {
+    const el = document.getElementById('theme-primary');
+    el.value = c;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }, colour);
   await page.click('#btnMenuToggle'); await page.click('#btnSettings');
   await page.click('[data-preset="orchid"]');
-  const orchidHeader = await page.evaluate(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor);
-  check(orchidHeader === 'rgb(47, 31, 66)', 'theme: choosing a preset repaints the header at once');
-  check(await page.locator('[data-preset="orchid"]').getAttribute('aria-pressed') === 'true', 'theme: the chosen preset is marked as current');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor === 'rgb(47, 31, 66)');
+  check(await page.locator('[data-preset="orchid"]').getAttribute('aria-pressed') === 'true', 'theme: choosing a preset repaints the header at once and is marked as current');
 
-  await page.evaluate(() => {
-    const el = document.getElementById('theme-primary');
-    el.value = '#123456';
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  await setPrimary('#123456');
+  check(await headerBg() === 'rgb(18, 52, 86)' && await page.evaluate(() => window.mmTheme.audit().ok),
+    'theme: picking a colour previews it at once and keeps the text readable');
+  check(await page.locator('[data-preset="orchid"]').getAttribute('aria-pressed') === 'false' &&
+    themeState('a').active.preset === 'orchid' &&
+    (await page.locator('#themeStatus').innerText()).includes('not saved yet'),
+    'theme: an unsaved custom colour is marked as a draft and is not written to the account yet');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#btnMenuToggle');
-  check(await page.evaluate(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor) === 'rgb(18, 52, 86)',
-    'theme: a custom colour is remembered across a reload');
-  check(await page.evaluate(() => window.mmTheme.audit().ok), 'theme: the custom palette is corrected until its text is readable');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor === 'rgb(47, 31, 66)');
+  check(await page.locator('[data-preset="orchid"]').getAttribute('aria-pressed') === 'true',
+    'theme: after a reload the account theme comes back and the unsaved draft is gone');
 
-  await page.click('#btnMenuToggle'); await page.click('#btnSettings');
+  await page.keyboard.press('Alt+7');
+  await page.click('#themeSave');
+  check((await page.locator('#themeStatus').innerText()).includes('Enter a name for the theme') && themeState('a').themes.length === 0,
+    'theme: Save theme refuses a blank name');
+  await setPrimary('#123456');
+  await page.fill('#themeName', 'Dusk');
+  await page.click('#themeSave');
+  await page.waitForSelector('#themeList .theme-saved-item');
+  const dusk = themeState('a');
+  check(dusk.themes.length === 1 && dusk.themes[0].name === 'Dusk' && dusk.active.preset === 'custom' && dusk.active.themeId === dusk.themes[0].id,
+    'theme: Save theme names the colours and stores them on the account');
+  check(await headerBg() === 'rgb(18, 52, 86)' && await page.locator('#themeList .theme-saved-item[aria-current="true"]').count() === 1 &&
+    (await page.locator('#themeList .theme-saved-item').innerText()).includes('Current'),
+    'theme: the saved theme is applied and marked as the current one');
+  check(await page.evaluate(() => {
+    const cache = JSON.parse(localStorage.getItem('mothmate.u.u1.themeCache') || '{}');
+    const themeKeys = Object.keys(localStorage).filter(k => /theme|palette/i.test(k));
+    return !localStorage.getItem('mothmate.theme') && !localStorage.getItem('mothmate.palette') &&
+      themeKeys.length === 1 && cache.palette && cache.palette.primary === '#123456';
+  }), 'theme: the browser keeps no shared theme keys, only this account\'s first-paint copy');
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#btnMenuToggle');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor === 'rgb(18, 52, 86)');
+  await page.keyboard.press('Alt+7');
+  check(await page.inputValue('#themeName') === 'Dusk' &&
+    await page.locator('#themeList .theme-saved-item[aria-current="true"]').count() === 1,
+    'theme: a saved theme survives a reload and shows as current');
+
+  // Duplicate names are refused, even when the capitals differ.
+  await page.click('[data-preset="fern"]');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor === 'rgb(5, 46, 21)');
+  await setPrimary('#654321');
+  await page.fill('#themeName', 'dusk');
+  await page.click('#themeSave');
+  await page.waitForFunction(() => document.getElementById('themeStatus').innerText.includes('already exists'));
+  check(themeState('a').themes.length === 1 && themeState('a').active.preset === 'fern',
+    'theme: a duplicate name is refused and nothing changes on the account');
+
+  // Rename, then apply from the list.
+  promptAnswer = 'Midnight';
+  await page.click('#themeList .theme-saved-item [data-theme-action="rename"]');
+  await page.waitForFunction(() => document.querySelector('#themeList')?.innerText.includes('Midnight'));
+  promptAnswer = null;
+  check(themeState('a').themes[0].name === 'Midnight', 'theme: Rename changes the saved name on the account');
+  await page.click('#themeList .theme-saved-item [data-theme-action="apply"]');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor === 'rgb(18, 52, 86)');
+  check(themeState('a').active.preset === 'custom' && themeState('a').active.themeId === themeState('a').themes[0].id &&
+    await page.locator('#themeList .theme-saved-item[aria-current="true"]').count() === 1,
+    'theme: Apply switches back to the saved theme');
+
+  // Deleting the active theme drops the account back to Fern.
+  await page.click('#themeList .theme-saved-item [data-theme-action="delete"]');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor === 'rgb(5, 46, 21)');
+  check(themeState('a').themes.length === 0 && themeState('a').active.preset === 'fern' && themeState('a').active.themeId === null &&
+    await page.locator('[data-preset="fern"]').getAttribute('aria-pressed') === 'true' &&
+    await page.isVisible('#themeEmpty'),
+    'theme: deleting the active theme returns the account to Fern');
+
+  await page.click('[data-preset="orchid"]');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor === 'rgb(47, 31, 66)');
   await page.click('#themeReset');
-  const resetHeader = await page.evaluate(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor);
-  check(resetHeader === 'rgb(5, 46, 21)' && await page.locator('[data-preset="fern"]').getAttribute('aria-pressed') === 'true',
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor === 'rgb(5, 46, 21)');
+  check(await headerBg() === 'rgb(5, 46, 21)' && await page.locator('[data-preset="fern"]').getAttribute('aria-pressed') === 'true',
     'theme: Reset returns to the Fern colours');
 
   // account-owned sites, explicitly requested geolocation, nearby-site choice, and atomic record creation
@@ -1785,6 +1914,81 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await page.waitForSelector('#authGate', { state: 'visible' });
     check(await page.evaluate(() => !localStorage.getItem('mothmate.auth')) &&
       await page.isVisible('#authGate'), 'sign out: Sign out in the hamburger menu signs out and shows the sign-in page');
+    await c.close(); }
+
+  // ---------- two accounts in the same tab keep their own themes ----------
+  { const c = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await c.addInitScript(a => {
+      if (!sessionStorage.getItem('mothmate.testAuthSeeded')) {
+        localStorage.setItem('mothmate.auth', JSON.stringify(a));
+        sessionStorage.setItem('mothmate.testAuthSeeded', '1');
+      }
+    }, mockAuth);
+    const page = await c.newPage();
+    await page.goto(base + '/'); await page.waitForSelector('#btnAll');
+    // Account A saves and applies a blue custom theme.
+    await page.keyboard.press('Alt+7');
+    await setPrimary('#123456', page);
+    await page.fill('#themeName', 'Dusk');
+    await page.click('#themeSave');
+    await page.waitForSelector('#themeList .theme-saved-item');
+    const accountA = themeState('a');
+    const duskId = accountA.themes[0].id;
+    check(await headerBg(page) === 'rgb(18, 52, 86)' && accountA.active.preset === 'custom' && accountA.themes.length === 1,
+      'two accounts: account A saves and uses its own theme');
+    const aBefore = JSON.stringify(accountA);
+    await page.setViewportSize({ width: 375, height: 700 }); await page.waitForTimeout(150);
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+      'phone width, Colour theme card with a saved theme: no sideways scrolling');
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // Sign out: the gate goes back to the default look.
+    await page.click('#btnMenuToggle'); await page.click('#btnSignOut');
+    await page.waitForSelector('#authGate', { state: 'visible' });
+    check(await page.evaluate(() => document.documentElement.dataset.theme === 'light' &&
+      getComputedStyle(document.documentElement).getPropertyValue('--header-bg').trim() === '#052e15' &&
+      getComputedStyle(document.documentElement).getPropertyValue('--bg-main').trim() === '#9cf2bc'),
+      'two accounts: signing out returns the page to the default Fern look');
+    // Account B has its own saved theme, seeded on the server before signing in.
+    const seaId = '00000000-0000-4000-9000-0000000000b1';
+    themeState('b').themes.push({ id: seaId, name: 'Sea', primary: '#0b3d5c', secondary: '#bde3f5', tertiary: '#ffffff', accent: '#ffd166' });
+    await page.fill('#auth-email', 'second@example.com');
+    await page.fill('#auth-password', 'secret123');
+    await page.click('#authSubmit');
+    await page.waitForSelector('#btnAll');
+    const headerB = await headerBg(page);
+    check(headerB === 'rgb(5, 46, 21)' && await page.evaluate(() => document.documentElement.dataset.theme === 'light'),
+      'two accounts: account B starts on the default Fern look, not account A\'s colours');
+    await page.keyboard.press('Alt+7');
+    await page.waitForSelector('#themeList .theme-saved-item');
+    const listText = await page.locator('#themeList').innerText();
+    check(!listText.includes('Dusk') && listText.includes('Sea') &&
+      await page.evaluate(() => Object.keys(localStorage).every(k => k !== 'mothmate.theme' && k !== 'mothmate.palette')) &&
+      await page.evaluate(() => JSON.parse(localStorage.getItem('mothmate.u.u2.themeCache') || '{}').palette?.preset === 'fern'),
+      'two accounts: account B sees only its own saved themes and paints from its own first-paint copy');
+    const cross = await page.evaluate(async id => {
+      const a = JSON.parse(localStorage.getItem('mothmate.auth'));
+      const res = await fetch('/api/theme', { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + a.access_token }, body: JSON.stringify({ mode: 'auto', preset: 'custom', themeId: id }) });
+      return { status: res.status, body: await res.json() };
+    }, duskId);
+    check(cross.status === 404 && /no longer exists/.test(cross.body.error) && themeState('b').active.preset === 'fern',
+      'two accounts: account B cannot select account A\'s theme by id');
+    // B applies its own theme; A's account is untouched.
+    await page.click('#themeList .theme-saved-item [data-theme-action="apply"]');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor === 'rgb(11, 61, 92)');
+    const headerB2 = await headerBg(page);
+    check(themeState('b').active.preset === 'custom' && themeState('b').active.themeId === seaId &&
+      themeState('b').themes.length === 1 && JSON.stringify(themeState('a')) === aBefore,
+      'two accounts: applying a theme as B changes only B\'s account');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#btnMenuToggle');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor === 'rgb(11, 61, 92)');
+    check(await headerBg(page) === headerB2, 'two accounts: account B\'s theme is restored from the server after a reload');
+    // Signing out again shows the defaults even though both accounts' cached copies exist.
+    await page.click('#btnMenuToggle'); await page.click('#btnSignOut');
+    await page.waitForSelector('#authGate', { state: 'visible' });
+    check(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--header-bg').trim() === '#052e15' &&
+      Object.keys(localStorage).filter(k => k.endsWith('.themeCache')).length === 2),
+      'two accounts: after signing out the gate shows Fern while each account keeps its own cached copy');
     await c.close(); }
 
   await browser.close(); server.close();

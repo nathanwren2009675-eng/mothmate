@@ -1416,7 +1416,12 @@ CREATE TABLE public.profiles (
     suspended_at timestamp with time zone,
     suspension_reason text,
     last_seen_at timestamp with time zone,
-    CONSTRAINT profiles_role_check CHECK ((role = ANY (ARRAY['user'::text, 'admin'::text])))
+    theme_mode text DEFAULT 'auto'::text NOT NULL,
+    theme_preset text DEFAULT 'fern'::text NOT NULL,
+    theme_id uuid,
+    CONSTRAINT profiles_role_check CHECK ((role = ANY (ARRAY['user'::text, 'admin'::text]))),
+    CONSTRAINT profiles_theme_mode_check CHECK ((theme_mode = ANY (ARRAY['auto'::text, 'light'::text, 'dark'::text]))),
+    CONSTRAINT profiles_theme_preset_check CHECK ((theme_preset = ANY (ARRAY['fern'::text, 'slate'::text, 'orchid'::text, 'ember'::text, 'ocean'::text, 'mono'::text, 'custom'::text])))
 );
 
 
@@ -1622,6 +1627,28 @@ ALTER TABLE public.taxon_names ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY 
 
 
 --
+-- Name: themes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.themes (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    user_id uuid NOT NULL,
+    name text NOT NULL,
+    primary_colour text NOT NULL,
+    secondary_colour text NOT NULL,
+    tertiary_colour text NOT NULL,
+    accent_colour text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT themes_accent_colour_check CHECK ((accent_colour ~ '^#[0-9a-f]{6}$'::text)),
+    CONSTRAINT themes_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 40))),
+    CONSTRAINT themes_primary_colour_check CHECK ((primary_colour ~ '^#[0-9a-f]{6}$'::text)),
+    CONSTRAINT themes_secondary_colour_check CHECK ((secondary_colour ~ '^#[0-9a-f]{6}$'::text)),
+    CONSTRAINT themes_tertiary_colour_check CHECK ((tertiary_colour ~ '^#[0-9a-f]{6}$'::text))
+);
+
+
+--
 -- Name: admin_action_confirmations admin_action_confirmations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1758,6 +1785,14 @@ ALTER TABLE ONLY public.taxon_names
 
 
 --
+-- Name: themes themes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.themes
+    ADD CONSTRAINT themes_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: admin_action_confirmations_expires_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1891,6 +1926,13 @@ CREATE INDEX taxon_names_taxon_idx ON public.taxon_names USING btree (taxon_id);
 
 
 --
+-- Name: themes_user_name_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX themes_user_name_key ON public.themes USING btree (user_id, lower(name));
+
+
+--
 -- Name: profiles profiles_keep_one_admin; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -1932,6 +1974,14 @@ ALTER TABLE ONLY public.admin_action_confirmations
 
 ALTER TABLE ONLY public.profiles
     ADD CONSTRAINT profiles_id_fkey FOREIGN KEY (id) REFERENCES auth.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: profiles profiles_theme_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.profiles
+    ADD CONSTRAINT profiles_theme_id_fkey FOREIGN KEY (theme_id) REFERENCES public.themes(id) ON DELETE SET NULL;
 
 
 --
@@ -1988,6 +2038,14 @@ ALTER TABLE ONLY public.sites
 
 ALTER TABLE ONLY public.taxon_names
     ADD CONSTRAINT taxon_names_taxon_id_fkey FOREIGN KEY (taxon_id) REFERENCES public.taxa(id) ON DELETE CASCADE;
+
+
+--
+-- Name: themes themes_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.themes
+    ADD CONSTRAINT themes_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 
 
 --
@@ -2101,6 +2159,13 @@ ALTER TABLE public.taxon_names ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY taxon_names_read ON public.taxon_names FOR SELECT TO authenticated USING (true);
+
+
+--
+-- Name: themes; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.themes ENABLE ROW LEVEL SECURITY;
 
 
 --

@@ -9,11 +9,14 @@
 // Everything else (inks, lines, washes, button fills) is derived from those three in OKLCH,
 // which keeps a palette perceptually even instead of letting mid-tones go muddy.
 //
-// The chosen palette is remembered in this browser and used on the sign-in page too.
+// The look belongs to the signed-in account and lives on the server; app.js loads it and
+// hands it here with mmTheme.setState(). This file keeps only a first-paint copy under the
+// same account's own key so a reload does not flash the wrong colours. Two accounts in one
+// browser never share it, and a signed-out page always shows the default (Match my device,
+// Fern).
 (function () {
   var root = document.documentElement;
-  var THEME_KEY = 'mothmate.theme';
-  var PALETTE_KEY = 'mothmate.palette';
+  var THEME_CACHE = '.themeCache';
   var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
   // ---------- colour maths -------------------------------------------------------------
@@ -130,20 +133,46 @@
   var DEFAULT_PALETTE = { preset: 'fern', primary: PRESETS.fern.primary, secondary: PRESETS.fern.secondary,
     tertiary: PRESETS.fern.tertiary, accent: PRESETS.fern.accent };
 
-  function palette() {
+  // ---------- the account's current look ----------------------------------------------
+  var DEFAULT_MODE = 'auto';
+  function authUserId() {
     try {
-      var raw = JSON.parse(localStorage.getItem(PALETTE_KEY) || 'null');
-      if (!raw) return DEFAULT_PALETTE;
-      var hex = /^#[0-9a-f]{6}$/i;
-      return {
-        preset: typeof raw.preset === 'string' ? raw.preset : 'custom',
-        primary: hex.test(raw.primary) ? raw.primary : DEFAULT_PALETTE.primary,
-        secondary: hex.test(raw.secondary) ? raw.secondary : DEFAULT_PALETTE.secondary,
-        tertiary: hex.test(raw.tertiary) ? raw.tertiary : DEFAULT_PALETTE.tertiary,
-        accent: hex.test(raw.accent) ? raw.accent : DEFAULT_PALETTE.accent
-      };
-    } catch (e) { return DEFAULT_PALETTE; }
+      var a = JSON.parse(localStorage.getItem('mothmate.auth') || 'null');
+      return a && a.user && typeof a.user.id === 'string' ? a.user.id : '';
+    } catch (e) { return ''; }
   }
+  function cacheKey() {
+    var id = authUserId();
+    return id ? 'mothmate.u.' + id + THEME_CACHE : '';
+  }
+  function validPalette(raw) {
+    var hex = /^#[0-9a-f]{6}$/i;
+    if (!raw || typeof raw !== 'object') return DEFAULT_PALETTE;
+    return {
+      preset: typeof raw.preset === 'string' ? raw.preset : 'custom',
+      primary: hex.test(raw.primary) ? raw.primary : DEFAULT_PALETTE.primary,
+      secondary: hex.test(raw.secondary) ? raw.secondary : DEFAULT_PALETTE.secondary,
+      tertiary: hex.test(raw.tertiary) ? raw.tertiary : DEFAULT_PALETTE.tertiary,
+      accent: hex.test(raw.accent) ? raw.accent : DEFAULT_PALETTE.accent
+    };
+  }
+  function validMode(v) { return v === 'light' || v === 'dark' ? v : DEFAULT_MODE; }
+  function cachedState() {
+    var key = cacheKey();
+    if (!key) return { mode: DEFAULT_MODE, palette: DEFAULT_PALETTE };
+    try {
+      var raw = JSON.parse(localStorage.getItem(key) || 'null');
+      if (!raw) return { mode: DEFAULT_MODE, palette: DEFAULT_PALETTE };
+      return { mode: validMode(raw.mode), palette: validPalette(raw.palette) };
+    } catch (e) { return { mode: DEFAULT_MODE, palette: DEFAULT_PALETTE }; }
+  }
+  var state = cachedState();
+  function saveCache() {
+    var key = cacheKey();
+    if (!key) return;
+    try { localStorage.setItem(key, JSON.stringify(state)); } catch (e) {}
+  }
+  function palette() { return state.palette; }
 
   // ---------- turning three seeds into every colour the page uses -------------------------
   function tokens(p, dark) {
@@ -269,10 +298,8 @@
   }
 
   // ---------- applying it --------------------------------------------------------------
-  function themePref() {
-    try { var v = localStorage.getItem(THEME_KEY); return v === 'light' || v === 'dark' ? v : 'auto'; } catch (e) { return 'auto'; }
-  }
-  function isDark() { var p = themePref(); return p === 'dark' || (p === 'auto' && !!mq && mq.matches); }
+  function themePref() { return state.mode; }
+  function isDark() { var p = state.mode; return p === 'dark' || (p === 'auto' && !!mq && mq.matches); }
 
   function apply() {
     var dark = isDark();
@@ -288,26 +315,35 @@
 
   apply();
   if (mq && mq.addEventListener) mq.addEventListener('change', apply);
-  // The palette can be changed in another tab; follow it.
-  window.addEventListener('storage', function (e) { if (e.key === THEME_KEY || e.key === PALETTE_KEY) apply(); });
+  // Signing in, out or as someone else in another tab changes which account's copy applies.
+  // Go back to the defaults rather than keep showing colours that are not ours.
+  window.addEventListener('storage', function (e) {
+    if (e.key === 'mothmate.auth' || (e.key && e.key.indexOf('mothmate.u.') === 0 && e.key.slice(-THEME_CACHE.length) === THEME_CACHE)) {
+      state = cachedState();
+      apply();
+    }
+  });
 
   window.mmTheme = {
     get: themePref,
-    set: function (v) { try { if (v === 'light' || v === 'dark') localStorage.setItem(THEME_KEY, v); else localStorage.removeItem(THEME_KEY); } catch (e) {} apply(); },
     isDark: isDark,
     apply: apply,
     presets: PRESETS,
     palette: palette,
-    setPalette: function (next) {
-      try {
-        if (next) localStorage.setItem(PALETTE_KEY, JSON.stringify(next));
-        else localStorage.removeItem(PALETTE_KEY);
-      } catch (e) {}
+    // The account's saved look, from the server or from the settings controls.
+    setState: function (next) {
+      next = next || {};
+      state = { mode: validMode(next.mode), palette: validPalette(next.palette) };
+      saveCache();
       apply();
     },
-    resetPalette: function () { try { localStorage.removeItem(PALETTE_KEY); } catch (e) {} apply(); },
+    setMode: function (v) {
+      state = { mode: validMode(v), palette: state.palette };
+      saveCache();
+      apply();
+    },
     audit: function () { return audit(palette(), isDark()); },
-    // Exposed so the Settings page can preview a choice before saving it.
+    // Exposed so the Settings page can preview a colour while it is being picked.
     preview: function (next) { var t = tokens(next, isDark()); Object.keys(t).forEach(function (k) { root.style.setProperty(k, t[k]); }); },
     // Colour maths, used by the checks in test/ so they test the same code the page uses.
     _math: { contrast: contrast, hexToOklch: hexToOklch, oklchToHex: oklchToHex, readable: readable, tokens: tokens, audit: audit }

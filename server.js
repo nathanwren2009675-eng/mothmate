@@ -1275,12 +1275,13 @@ app.post('/api/admin/users/:userId/sessions/revoke', adminLimiter, requireAuth, 
 // Everything an ordinary user owns, for their own download.
 app.get('/api/account/export', requireAuth, async (req, res) => {
   try {
-    const [records, sites] = await Promise.all([fetchAllRecords(req.user.id), adminSites(req.user.id)]);
+    const [records, sites, themeData] = await Promise.all([fetchAllRecords(req.user.id), adminSites(req.user.id), accountThemes(req.user.id)]);
     const sitesById = new Map(sites.map(s => [s.id, s]));
     res.json({
       exported_at: new Date().toISOString(),
       account: publicUser(req.user, req.profile),
       sites,
+      themes: themeData.themes,
       count: records.length,
       records: records.map(r => withSite(r, sitesById))
     });
@@ -1479,6 +1480,153 @@ app.delete('/api/sites/:siteId', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('Site removal failed:', err);
     res.status(500).json({ error: 'Could not remove the site.' });
+  }
+});
+
+// ---- colour themes saved to the signed-in account ---------------------------------
+// The account always comes from the session, never from the request body. Every query is
+// filtered by req.user.id, and the tables are server-only (RLS on, no browser grants).
+const THEME_ROLES = ['primary', 'secondary', 'tertiary', 'accent'];
+const THEME_COLS = 'id,name,primary_colour,secondary_colour,tertiary_colour,accent_colour';
+const THEME_PRESETS = ['fern', 'slate', 'orchid', 'ember', 'ocean', 'mono'];
+const THEME_MODES = ['auto', 'light', 'dark'];
+const THEME_HEX_RE = /^#[0-9a-f]{6}$/;
+const MAX_THEMES = 20;
+const themeOut = row => ({
+  id: row.id, name: row.name, primary: row.primary_colour, secondary: row.secondary_colour,
+  tertiary: row.tertiary_colour, accent: row.accent_colour
+});
+// Reads the account's saved themes and current look. A deleted or unknown saved theme falls
+// back to Fern instead of leaving the account pointing at nothing.
+async function accountThemes(userId) {
+  const { data: rows, error } = await dataDb.from('themes')
+    .select(THEME_COLS).eq('user_id', userId).order('name').limit(MAX_THEMES);
+  if (error) throw error;
+  const { data: prof, error: profErr } = await dataDb.from('profiles')
+    .select('theme_mode, theme_preset, theme_id').eq('id', userId).maybeSingle();
+  if (profErr) throw profErr;
+  const themes = (rows || []).map(themeOut);
+  const mode = prof && THEME_MODES.includes(prof.theme_mode) ? prof.theme_mode : 'auto';
+  let preset = prof && (prof.theme_preset === 'custom' || THEME_PRESETS.includes(prof.theme_preset)) ? prof.theme_preset : 'fern';
+  const themeId = preset === 'custom' && prof && themes.some(t => t.id === prof.theme_id) ? prof.theme_id : null;
+  if (preset === 'custom' && !themeId) preset = 'fern';
+  return { themes, active: { mode, preset, themeId } };
+}
+// Validates a theme name or colour sent by the browser. `partial` is for renames and recolours.
+function cleanThemeInput(raw, { partial = false } = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'Invalid theme details.' };
+  const value = {};
+  const has = key => Object.prototype.hasOwnProperty.call(raw, key);
+  if (!partial || has('name')) {
+    const name = String(raw.name ?? '').replace(/[\u0000-\u001F\u007F]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!name) return { error: 'Enter a name for the theme.' };
+    value.name = name;
+  }
+  for (const role of THEME_ROLES) {
+    if (partial && !has(role)) continue;
+    const colour = String(raw[role] ?? '').trim().toLowerCase();
+    if (!THEME_HEX_RE.test(colour)) return { error: 'Each colour must be a six-digit hex value, like #052e15.' };
+    value[role + '_colour'] = colour;
+  }
+  if (!Object.keys(value).length) return { error: 'Nothing to change. Send a new name or colour.' };
+  return { value };
+}
+
+app.get('/api/themes', requireAuth, async (req, res) => {
+  try {
+    res.json(await accountThemes(req.user.id));
+  } catch (err) {
+    console.error('Theme load failed:', err);
+    res.status(500).json({ error: 'Could not load your themes.' });
+  }
+});
+
+app.post('/api/themes', requireAuth, async (req, res) => {
+  try {
+    const result = cleanThemeInput(req.body);
+    if (result.error) return res.status(400).json({ error: result.error });
+    const { count, error: countErr } = await dataDb.from('themes')
+      .select('id', { count: 'exact', head: true }).eq('user_id', req.user.id);
+    if (countErr) throw countErr;
+    if ((count || 0) >= MAX_THEMES) return res.status(400).json({ error: `You can save up to ${MAX_THEMES} themes. Delete one to make room.` });
+    const { data, error } = await dataDb.from('themes')
+      .insert({ user_id: req.user.id, ...result.value })
+      .select(THEME_COLS).single();
+    if (error && error.code === '23505') return res.status(409).json({ error: 'A theme with that name already exists.' });
+    if (error) throw error;
+    res.status(201).json({ theme: themeOut(data) });
+  } catch (err) {
+    console.error('Theme save failed:', err);
+    res.status(500).json({ error: 'Could not save the theme.' });
+  }
+});
+
+app.patch('/api/themes/:themeId', requireAuth, async (req, res) => {
+  try {
+    if (!UUID_RE.test(req.params.themeId)) return res.status(400).json({ error: 'Invalid theme ID.' });
+    const result = cleanThemeInput(req.body, { partial: true });
+    if (result.error) return res.status(400).json({ error: result.error });
+    const { data, error } = await dataDb.from('themes')
+      .update({ ...result.value, updated_at: new Date().toISOString() })
+      .eq('id', req.params.themeId).eq('user_id', req.user.id)
+      .select(THEME_COLS).maybeSingle();
+    if (error && error.code === '23505') return res.status(409).json({ error: 'A theme with that name already exists.' });
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: 'Theme not found.' });
+    res.json({ theme: themeOut(data) });
+  } catch (err) {
+    console.error('Theme update failed:', err);
+    res.status(500).json({ error: 'Could not update the theme.' });
+  }
+});
+
+app.delete('/api/themes/:themeId', requireAuth, async (req, res) => {
+  try {
+    if (!UUID_RE.test(req.params.themeId)) return res.status(400).json({ error: 'Invalid theme ID.' });
+    const { data, error } = await dataDb.from('themes')
+      .delete().eq('id', req.params.themeId).eq('user_id', req.user.id)
+      .select('id').maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: 'Theme not found.' });
+    // A deleted theme must not stay selected: the account falls back to the Fern preset.
+    const { data: prof, error: profErr } = await dataDb.from('profiles')
+      .select('theme_id, theme_preset').eq('id', req.user.id).maybeSingle();
+    if (profErr) throw profErr;
+    if (prof && prof.theme_id === req.params.themeId) {
+      const { error: resetErr } = await dataDb.from('profiles')
+        .update({ theme_preset: 'fern', theme_id: null }).eq('id', req.user.id);
+      if (resetErr) throw resetErr;
+    }
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Theme removal failed:', err);
+    res.status(500).json({ error: 'Could not delete the theme.' });
+  }
+});
+
+app.put('/api/theme', requireAuth, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const mode = THEME_MODES.includes(body.mode) ? body.mode : null;
+    if (!mode) return res.status(400).json({ error: 'Choose Light, Dark or Match my device.' });
+    const preset = body.preset === 'custom' || THEME_PRESETS.includes(body.preset) ? body.preset : null;
+    if (!preset) return res.status(400).json({ error: 'Choose a colour preset or one of your saved themes.' });
+    let themeId = null;
+    if (preset === 'custom') {
+      if (!UUID_RE.test(String(body.themeId || ''))) return res.status(400).json({ error: 'Choose one of your saved themes.' });
+      const { data: owned, error: ownErr } = await dataDb.from('themes')
+        .select('id').eq('id', body.themeId).eq('user_id', req.user.id).maybeSingle();
+      if (ownErr) throw ownErr;
+      if (!owned) return res.status(404).json({ error: 'That theme no longer exists.' });
+      themeId = owned.id;
+    }
+    const { error } = await dataDb.from('profiles')
+      .update({ theme_mode: mode, theme_preset: preset, theme_id: themeId }).eq('id', req.user.id);
+    if (error) throw error;
+    res.json({ active: { mode, preset, themeId } });
+  } catch (err) {
+    console.error('Theme choice save failed:', err);
+    res.status(500).json({ error: 'Could not save the theme choice.' });
   }
 });
 

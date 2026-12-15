@@ -5852,12 +5852,17 @@ if ('serviceWorker' in navigator) {
 }
 
 // Colour theme. theme.js owns the colour maths and applies the palette before the page draws;
-// this only connects the controls and reports how readable the result is.
+// this connects the Settings controls. The account's choice lives on the server, so signing
+// out or signing in as someone else in the same tab never carries a look across.
 (function () {
   const sel = document.getElementById('pf-theme');
   const presets = document.getElementById('themePresets');
   const status = document.getElementById('themeStatus');
   const reset = document.getElementById('themeReset');
+  const saveBtn = document.getElementById('themeSave');
+  const nameInput = document.getElementById('themeName');
+  const list = document.getElementById('themeList');
+  const empty = document.getElementById('themeEmpty');
   const inputs = ['primary', 'secondary', 'tertiary', 'accent']
     .map(key => [key, document.getElementById('theme-' + key)]).filter(pair => pair[1]);
   if (!sel || !window.mmTheme || !presets) return;
@@ -5865,12 +5870,58 @@ if ('serviceWorker' in navigator) {
   const mm = window.mmTheme;
   const esc = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+  // What the server says this account is using. `draft` means the pickers hold unsaved
+  // tweaks that have only been previewed in this browser.
+  let themes = [];
+  let active = { mode: mm.get(), preset: 'fern', themeId: null };
+  let draft = false;
+  let busy = false;
+
+  const api = async (url, method = 'GET', body) => {
+    const opts = { method };
+    if (body) { opts.headers = { 'Content-Type': 'application/json' }; opts.body = JSON.stringify(body); }
+    const res = await authFetch(url, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
+    return data;
+  };
+
+  const presetPalette = name => {
+    const key = mm.presets[name] ? name : 'fern';
+    const p = mm.presets[key];
+    return { preset: key, primary: p.primary, secondary: p.secondary, tertiary: p.tertiary, accent: p.accent };
+  };
+  const themePalette = t => ({ preset: 'custom', primary: t.primary, secondary: t.secondary, tertiary: t.tertiary, accent: t.accent });
+  const savedTheme = () => (active.preset === 'custom' ? themes.find(t => t.id === active.themeId) || null : null);
+  const paletteFor = which => {
+    if (which.preset === 'custom') {
+      const t = themes.find(item => item.id === which.themeId);
+      if (t) return themePalette(t);
+    }
+    return presetPalette(which.preset);
+  };
+  const pickerPalette = () => {
+    const p = { preset: 'custom' };
+    inputs.forEach(([key, el]) => { p[key] = /^#[0-9a-f]{6}$/i.test(el.value) ? el.value.toLowerCase() : mm.presets.fern[key]; });
+    return p;
+  };
+
+  const report = note => {
+    if (!status) return;
+    const audit = mm.audit();
+    const base = audit.ok
+      ? `Readable in ${mm.isDark() ? 'dark' : 'light'} mode. Lowest text contrast ${audit.worst}:1, above the 4.5:1 minimum.`
+      : `Some text is hard to read in this palette (${audit.failed.join(', ')}). Colours were adjusted automatically, but pick a lighter or darker background if it still looks wrong.`;
+    status.className = 'status ' + (audit.ok ? 'success' : 'error');
+    status.textContent = note ? note + ' ' + base : base;
+  };
+
   // A preset button shows its three roles as a swatch, so the choice is not a word alone.
   const drawPresets = () => {
-    const names = Object.keys(mm.presets);
-    presets.innerHTML = names.map(name => {
+    const shown = draft ? 'custom' : active.preset;
+    presets.innerHTML = Object.keys(mm.presets).map(name => {
       const p = mm.presets[name];
-      const on = mm.palette().preset === name;
+      const on = shown === name;
       return `<button type="button" class="theme-preset" data-preset="${esc(name)}" aria-pressed="${on}" title="${esc(p.label)}">
         <span class="swatch" style="background:${esc(p.secondary)}"><i style="background:${esc(p.primary)}"></i></span>
         <span style="border-bottom:3px solid ${esc(p.accent)}; padding-bottom:1px">${esc(p.label)}</span>
@@ -5879,52 +5930,214 @@ if ('serviceWorker' in navigator) {
     }).join('');
   };
 
-  const report = () => {
-    const audit = mm.audit();
-    if (!status) return;
-    status.className = 'status ' + (audit.ok ? 'success' : 'error');
-    status.textContent = audit.ok
-      ? `Readable in ${mm.isDark() ? 'dark' : 'light'} mode. Lowest text contrast ${audit.worst}:1, above the 4.5:1 minimum.`
-      : `Some text is hard to read in this palette (${audit.failed.join(', ')}). Colours were adjusted automatically, but pick a lighter or darker background if it still looks wrong.`;
+  const drawList = () => {
+    if (!list) return;
+    const current = !draft && active.preset === 'custom' ? savedTheme() : null;
+    list.innerHTML = themes.map(t => {
+      const on = !!current && current.id === t.id;
+      return `<li class="theme-saved-item" data-theme-id="${esc(t.id)}"${on ? ' aria-current="true"' : ''}>
+        <span class="swatch" style="background:${esc(t.secondary)}"><i style="background:${esc(t.primary)}"></i></span>
+        <span class="theme-saved-name"><span style="border-bottom:3px solid ${esc(t.accent)}; padding-bottom:1px">${esc(t.name)}</span>${on ? '<span class="pill">Current</span>' : ''}</span>
+        <span class="theme-saved-actions">
+          ${on ? '' : `<button type="button" class="btn-ghost" data-theme-action="apply" aria-label="Apply ${esc(t.name)}">Apply</button>`}
+          <button type="button" class="btn-ghost" data-theme-action="rename" aria-label="Rename ${esc(t.name)}">Rename</button>
+          <button type="button" class="btn-ghost" data-theme-action="delete" aria-label="Delete ${esc(t.name)}">Delete</button>
+        </span>
+      </li>`;
+    }).join('');
+    if (empty) empty.hidden = themes.length > 0;
   };
 
-  const drawInputs = () => {
+  // Sync the pickers, name box, mode select, pills and list with the state on screen.
+  const draw = syncName => {
     const p = mm.palette();
     inputs.forEach(([key, el]) => { el.value = p[key]; });
+    sel.value = active.mode;
+    if (syncName !== undefined) nameInput.value = syncName === null ? '' : syncName;
     drawPresets();
-    report();
+    drawList();
   };
 
-  sel.value = mm.get();
-  sel.addEventListener('change', () => { mm.set(sel.value); flash(document.getElementById('lookStatus'), 'Saved.'); report(); });
+  // Paint a look and keep it as this account's first-paint copy.
+  const show = (which, note) => {
+    active = { mode: which.mode, preset: which.preset, themeId: which.themeId || null };
+    draft = false;
+    mm.setState({ mode: active.mode, palette: paletteFor(active) });
+    const t = savedTheme();
+    draw(t ? t.name : null);
+    report(note);
+  };
 
-  presets.addEventListener('click', event => {
-    const button = event.target.closest('[data-preset]');
-    if (!button) return;
-    const p = mm.presets[button.dataset.preset];
-    if (!p) return;
-    mm.setPalette({ preset: button.dataset.preset, primary: p.primary, secondary: p.secondary, tertiary: p.tertiary, accent: p.accent });
-    drawInputs();
-    flash(status, `${p.label} applied.`);
-    report();
+  const loadThemes = async () => {
+    const data = await api('/api/themes');
+    themes = Array.isArray(data.themes) ? data.themes : [];
+    const a = data.active || {};
+    return {
+      mode: ['auto', 'light', 'dark'].includes(a.mode) ? a.mode : 'auto',
+      preset: a.preset || 'fern',
+      themeId: a.themeId || null
+    };
+  };
+
+  const flashError = err => {
+    if (status) {
+      status.className = 'status error';
+      status.textContent = err.message || 'Something went wrong. Please try again.';
+    }
+  };
+
+  sel.addEventListener('change', async () => {
+    const previous = active.mode;
+    const mode = ['auto', 'light', 'dark'].includes(sel.value) ? sel.value : 'auto';
+    if (busy) { sel.value = previous; return; }
+    busy = true;
+    // Repaint straight away and keep the palette on screen (including any unsaved tweak);
+    // only the mode changes. The save follows, and is undone if the server refuses.
+    active.mode = mode;
+    mm.setMode(mode);
+    try {
+      const data = await api('/api/theme', 'PUT', { mode, preset: active.preset, themeId: active.preset === 'custom' ? active.themeId : null });
+      active.mode = (data.active && data.active.mode) || mode;
+      if (active.mode !== mode) mm.setMode(active.mode);
+      sel.value = active.mode;
+      report(draft ? 'Light or dark saved. Custom colours are not saved yet.' : '');
+    } catch (err) {
+      active.mode = previous;
+      mm.setMode(previous);
+      sel.value = previous;
+      flashError(err);
+    } finally { busy = false; }
   });
 
-  // Changing a role previews it as you pick, then saves when the picker closes.
+  presets.addEventListener('click', async event => {
+    const button = event.target.closest('[data-preset]');
+    const p = button && mm.presets[button.dataset.preset];
+    if (!p || busy) return;
+    busy = true;
+    try {
+      await api('/api/theme', 'PUT', { mode: active.mode, preset: button.dataset.preset, themeId: null });
+      show({ mode: active.mode, preset: button.dataset.preset, themeId: null }, `${p.label} applied.`);
+    } catch (err) { flashError(err); }
+    finally { busy = false; }
+  });
+
+  // Changing a role previews it as you pick. It is not saved anywhere until a name is
+  // given and Save theme is chosen.
   inputs.forEach(([key, el]) => {
-    const current = () => ({ ...mm.palette(), preset: 'custom' });
-    el.addEventListener('input', () => { mm.preview({ ...current(), [key]: el.value }); });
+    el.addEventListener('input', () => { mm.preview({ ...pickerPalette(), [key]: el.value }); });
     el.addEventListener('change', () => {
-      mm.setPalette({ ...current(), [key]: el.value });
+      draft = true;
+      mm.setState({ mode: active.mode, palette: pickerPalette() });
       drawPresets();
-      report();
+      drawList();
+      report('Custom colours are not saved yet. Name them and choose Save theme.');
     });
   });
 
-  if (reset) reset.addEventListener('click', () => {
-    mm.resetPalette();
-    drawInputs();
-    flash(status, 'Back to the Fern colours.');
+  const saveTheme = async () => {
+    if (busy) return;
+    const name = (nameInput.value || '').replace(/\s+/g, ' ').trim();
+    if (!name) { flashError(new Error('Enter a name for the theme.')); nameInput.focus(); return; }
+    const colours = pickerPalette();
+    const existing = themes.find(t => t.name.toLowerCase() === name.toLowerCase());
+    const updating = existing && active.preset === 'custom' && existing.id === active.themeId;
+    busy = true;
+    try {
+      let theme;
+      if (updating) {
+        const data = await api('/api/themes/' + encodeURIComponent(existing.id), 'PATCH',
+          { name, primary: colours.primary, secondary: colours.secondary, tertiary: colours.tertiary, accent: colours.accent });
+        theme = data.theme;
+        themes = themes.map(t => t.id === theme.id ? theme : t);
+      } else {
+        const data = await api('/api/themes', 'POST',
+          { name, primary: colours.primary, secondary: colours.secondary, tertiary: colours.tertiary, accent: colours.accent });
+        theme = data.theme;
+        themes = themes.concat(theme).sort((a, b) => a.name.localeCompare(b.name));
+      }
+      await api('/api/theme', 'PUT', { mode: active.mode, preset: 'custom', themeId: theme.id });
+      show({ mode: active.mode, preset: 'custom', themeId: theme.id }, `"${theme.name}" saved and applied.`);
+    } catch (err) { flashError(err); }
+    finally { busy = false; }
+  };
+  if (saveBtn) saveBtn.addEventListener('click', saveTheme);
+  if (nameInput) nameInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveTheme(); } });
+
+  if (list) list.addEventListener('click', async event => {
+    const button = event.target.closest('[data-theme-action]');
+    const row = button && button.closest('[data-theme-id]');
+    const theme = row && themes.find(t => t.id === row.dataset.themeId);
+    if (!button || !theme || busy) return;
+    const action = button.dataset.themeAction;
+    if (action === 'apply') {
+      busy = true;
+      try {
+        await api('/api/theme', 'PUT', { mode: active.mode, preset: 'custom', themeId: theme.id });
+        show({ mode: active.mode, preset: 'custom', themeId: theme.id }, `"${theme.name}" applied.`);
+      } catch (err) {
+        // If it vanished on another device, refresh the list so it stops being offered.
+        if (/no longer exists/i.test(err.message)) {
+          try { show(await loadThemes(), `"${theme.name}" no longer exists.`); }
+          catch (loadErr) { flashError(err); }
+        } else flashError(err);
+      } finally { busy = false; }
+    } else if (action === 'rename') {
+      const next = window.prompt('New name for this theme:', theme.name);
+      if (next === null) return;
+      const name = next.replace(/\s+/g, ' ').trim();
+      if (!name) { flashError(new Error('Enter a name for the theme.')); return; }
+      if (name === theme.name) return;
+      busy = true;
+      try {
+        const data = await api('/api/themes/' + encodeURIComponent(theme.id), 'PATCH', { name });
+        themes = themes.map(t => t.id === theme.id ? data.theme : t).sort((a, b) => a.name.localeCompare(b.name));
+        if (!draft && active.preset === 'custom' && active.themeId === theme.id) nameInput.value = data.theme.name;
+        drawList();
+        report(`Renamed to "${data.theme.name}".`);
+      } catch (err) { flashError(err); }
+      finally { busy = false; }
+    } else if (action === 'delete') {
+      if (!window.confirm(`Delete the theme "${theme.name}"?`)) return;
+      busy = true;
+      try {
+        await api('/api/themes/' + encodeURIComponent(theme.id), 'DELETE');
+        themes = themes.filter(t => t.id !== theme.id);
+        if (!draft && active.preset === 'custom' && active.themeId === theme.id) {
+          // The server also drops the account back to Fern when its active theme is deleted.
+          show({ mode: active.mode, preset: 'fern', themeId: null }, `"${theme.name}" deleted. Back to Fern.`);
+        } else {
+          drawList();
+          report(draft ? 'Custom colours are not saved yet. Name them and choose Save theme.' : `"${theme.name}" deleted.`);
+        }
+      } catch (err) { flashError(err); }
+      finally { busy = false; }
+    }
   });
 
-  drawInputs();
+  if (reset) reset.addEventListener('click', async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      await api('/api/theme', 'PUT', { mode: active.mode, preset: 'fern', themeId: null });
+      show({ mode: active.mode, preset: 'fern', themeId: null }, 'Back to the Fern colours.');
+    } catch (err) { flashError(err); }
+    finally { busy = false; }
+  });
+
+  if (!auth) {
+    // Signed out there is nothing to load: theme.js has already painted the default look.
+    draw(null);
+    report('');
+    return;
+  }
+  draw(undefined);
+  report('');
+  (async () => {
+    try {
+      show(await loadThemes());
+    } catch (err) {
+      themes = [];
+      show({ mode: 'auto', preset: 'fern', themeId: null }, 'Could not load your saved theme, so the default colours are shown.');
+    }
+  })();
 })();

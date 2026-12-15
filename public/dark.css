@@ -218,6 +218,11 @@ html[data-theme="dark"] .theme-preset .swatch { border: 1px solid rgba(46,82,63,
 html[data-theme="dark"] .theme-custom legend { color: var(--dark-ink); }
 html[data-theme="dark"] .theme-colours label { color: var(--dark-ink-2); }
 html[data-theme="dark"] .theme-colours input[type="color"] { border: 2px solid var(--dark-accent-line); background: var(--dark-field); }
+html[data-theme="dark"] .theme-saved-head { color: var(--dark-ink); }
+html[data-theme="dark"] .theme-saved-item { border-top: 1px solid rgba(46,82,63,0.55); }
+html[data-theme="dark"] .theme-saved-item:last-child { border-bottom: 1px solid rgba(46,82,63,0.55); }
+html[data-theme="dark"] .theme-saved-item .swatch { border: 1px solid rgba(46,82,63,0.55); }
+html[data-theme="dark"] .theme-saved-name { color: var(--dark-ink); }
 html[data-theme="dark"] #pageSettings .set-card.danger { border-color: var(--danger-line); background: rgba(42,25,23,0.9); }
 html[data-theme="dark"] .set-card.danger { border: 1px solid var(--danger-line); background: rgba(42,25,23,0.8); }
 html[data-theme="dark"] .set-help details { border-top: 1px solid rgba(110,207,147,0.12); }

@@ -7,9 +7,12 @@ fs.mkdirSync(OUT, { recursive: true });
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const sites = ['Back garden, Ware', 'Allotment', 'Minsmere'];
 const db = Array.from({ length: 14 }, (_, i) => ({ id: i + 1, code: '73.' + (100 + i), taxon: ['Noctua pronuba', 'Agrotis exclamationis', 'Xestia c-nigrum', 'Autographa gamma'][i % 4], common: ['Large Yellow Underwing', "Heart and Dart", 'Setaceous Hebrew Character', 'Silver Y'][i % 4], location: sites[i % 3], grid_reference: 'TL 3 1', vice_county: 'Hertfordshire', quantity: (i % 5) + 1, stage: 'Adult', status: 'Not recorded', sex: 'Not Recorded', date: `2025-0${(i % 9) + 1}-1${i % 9}`, recorder: 'A Recorder', determiner: 'A Recorder', method: 'MV light trap', reference: '', comment: i % 3 ? '' : 'Came to light at 23:10', source: '', record_group: i === 5 ? 'Plants' : 'Moths' }));
+const fern = { preset: 'fern', primary: '#052e15', secondary: '#9cf2bc', tertiary: '#ffffff', accent: '#dff55a' };
+let shotTheme = 'light';
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x'); const json = (o, c = 200) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
   if (u.pathname === '/api/load') return json(db);
+  if (u.pathname === '/api/themes') return json({ themes: [], active: { mode: shotTheme, preset: 'fern', themeId: null } });
   if (u.pathname.startsWith('/api/')) return json({}, 404);
   let p = u.pathname === '/' ? '/index.html' : u.pathname; if (p === '/privacy' || p === '/terms') p += '.html';
   const f = path.join(PUB, p); if (!f.startsWith(PUB) || !fs.existsSync(f)) { res.writeHead(404); return res.end(); }
@@ -40,9 +43,18 @@ const scan = () => {   // contrast of every piece of visible text against the co
   const auth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me', role: 'admin' } };
   const report = {};
   for (const theme of ['light', 'dark']) {
+    shotTheme = theme;
     for (const signedIn of [false, true]) {
-      const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'light' });
-      await ctx.addInitScript(([a, t, si]) => { try { localStorage.setItem('mothmate.theme', t); if (si) localStorage.setItem('mothmate.auth', JSON.stringify(a)); } catch {} }, [auth, theme, signedIn]);
+      // Signed in: the account's own first-paint copy plus the server answer. Signed out:
+      // the page shows the default (Match my device, Fern), so a dark device gives dark.
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: signedIn ? 'light' : theme });
+      await ctx.addInitScript(([a, t, si, pal]) => {
+        try {
+          if (!si) return;
+          localStorage.setItem('mothmate.auth', JSON.stringify(a));
+          localStorage.setItem('mothmate.u.' + a.user.id + '.themeCache', JSON.stringify({ mode: t, palette: pal }));
+        } catch {}
+      }, [auth, theme, signedIn, fern]);
       const page = await ctx.newPage(); await page.goto(base + '/'); await page.waitForTimeout(500);
       const shots = signedIn ? [['dashboard', '#btnDashboard'], ['add', '#btnAdd'], ['all', '#btnAll'], ['import', '#btnImport'], ['admin', '#btnAdmin'], ['settings', '#btnSettings'], ['lists', '#btnManagePresets'], ['species', '#btnSpecies']] : [['signin', null]];
       for (const [name, btn] of shots) {
@@ -64,7 +76,13 @@ const scan = () => {   // contrast of every piece of visible text against the co
       }
       await ctx.close();
     }
-    const ctx = await browser.newContext({ viewport: { width: 1000, height: 800 } }); await ctx.addInitScript(t => { try { localStorage.setItem('mothmate.theme', t); } catch {} }, theme);
+    const ctx = await browser.newContext({ viewport: { width: 1000, height: 800 } });
+    await ctx.addInitScript(([a, t, pal]) => {
+      try {
+        localStorage.setItem('mothmate.auth', JSON.stringify(a));
+        localStorage.setItem('mothmate.u.' + a.user.id + '.themeCache', JSON.stringify({ mode: t, palette: pal }));
+      } catch {}
+    }, [auth, theme, fern]);
     const page = await ctx.newPage(); await page.goto(base + '/privacy'); await page.screenshot({ path: `${OUT}/${theme}-privacy.png` }); report[`${theme}/privacy`] = await page.evaluate(scan); await ctx.close();
   }
   await browser.close(); server.close();
