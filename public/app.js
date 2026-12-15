@@ -3893,12 +3893,18 @@ const autoFilled = {};     // what we last put in each box ourselves
 const isFree = n => !Object.prototype.hasOwnProperty.call(locked, n);
 const matchValue = (m, f) => (f === 'taxon' ? m.taxon : f === 'common' ? m.vernacular : m.code) || '';
 
+const speciesSearchCache = new Map();   // group|query -> results, so retyping a prefix is instant
 async function nbnSearch(q, group = formControl('record_group').value || 'Moths') {
   if (!q || q.length < 2) return [];
+  const key = group + '|' + q.toLowerCase();
+  if (speciesSearchCache.has(key)) return speciesSearchCache.get(key);
   try {
     const res = await authFetch('/api/species-search?q=' + encodeURIComponent(q) + '&group=' + encodeURIComponent(group));
     if (!res.ok) return [];
-    return await res.json();
+    const data = await res.json();
+    speciesSearchCache.set(key, data);
+    if (speciesSearchCache.size > 200) speciesSearchCache.delete(speciesSearchCache.keys().next().value);
+    return data;
   } catch { return []; }
 }
 

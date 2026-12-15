@@ -826,9 +826,31 @@ async function authenticate(req, res, next, allowPendingDeletion) {
     const header = req.headers.authorization || '';
     const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
     if (!token) return res.status(401).json({ error: 'Please sign in.' });
-    const { data, error } = await dataDb.auth.getUser(token);
+    // Read the claims first (the signature is still checked by getUser below) so the profile
+    // and revocation lookups can run alongside the token check instead of after it. Three
+    // serial round trips were most of the delay on every API call.
+    let claims = null;
+    try {
+      claims = JSON.parse(Buffer.from(token.split('.')[1] || '', 'base64url').toString('utf8'));
+    } catch (claimErr) { /* handled after getUser says whether the token is valid */ }
+    const claimedSub = claims && typeof claims.sub === 'string' && UUID_RE.test(claims.sub) ? claims.sub : null;
+    const sessionId = claims && typeof claims.session_id === 'string' ? claims.session_id : null;
+    const [userRes, profileRes, revokedRes] = await Promise.all([
+      dataDb.auth.getUser(token),
+      claimedSub
+        ? dataDb.from('profiles').select('id, username, role, deletion_requested_at, suspended_at, last_seen_at')
+            .eq('id', claimedSub).maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+      sessionId
+        ? dataDb.from('revoked_sessions').select('session_id').eq('session_id', sessionId).maybeSingle()
+        : Promise.resolve({ data: null, error: null })
+    ]);
+    const { data, error } = userRes;
     if (error || !data || !data.user) return res.status(401).json({ error: 'Please sign in.' });
-    const profile = await getAccountProfile(data.user.id);
+    if (!claims) return res.status(401).json({ error: 'Please sign in again.' });
+    if (claimedSub !== data.user.id) return res.status(401).json({ error: 'Please sign in.' });
+    if (profileRes.error) throw profileRes.error;
+    const profile = profileRes.data;
     if (!profile) return res.status(403).json({ error: 'Account setup is incomplete.' });
     if (profile.suspended_at) return res.status(403).json({ error: 'This account is suspended.', code: 'ACCOUNT_SUSPENDED' });
     if (idleTooLong(profile)) return res.status(401).json({ error: IDLE_MESSAGE, code: 'SESSION_IDLE' });
@@ -839,26 +861,15 @@ async function authenticate(req, res, next, allowPendingDeletion) {
         deletion_requested_at: profile.deletion_requested_at
       });
     }
+    // Revoked sessions stop working on the next request, not when the token expires.
+    if (revokedRes.error) throw revokedRes.error;
+    if (revokedRes.data) return res.status(401).json({ error: 'This session was signed out. Please sign in again.', code: 'SESSION_REVOKED' });
     req.user = data.user;
     req.token = token;
     req.profile = profile;
-    touchLastSeen(profile);
-    let claims;
-    try {
-      claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
-    } catch (claimErr) {
-      console.error('Auth token claims could not be read:', claimErr.message);
-      return res.status(401).json({ error: 'Please sign in again.' });
-    }
-    req.sessionId = typeof claims.session_id === 'string' ? claims.session_id : null;
+    req.sessionId = sessionId;
     req.authAal = claims.aal === 'aal2' ? 'aal2' : 'aal1';
-    if (req.sessionId) {
-      // Revoked sessions stop working on the next request, not when the token expires.
-      const { data: revoked, error: revokeErr } = await dataDb.from('revoked_sessions')
-        .select('session_id').eq('session_id', req.sessionId).maybeSingle();
-      if (revokeErr) throw revokeErr;
-      if (revoked) return res.status(401).json({ error: 'This session was signed out. Please sign in again.', code: 'SESSION_REVOKED' });
-    }
+    touchLastSeen(profile);
     next();
   } catch (err) {
     console.error('Auth check error:', err);
@@ -2476,9 +2487,6 @@ async function searchTaxaDb(q, limit) {
 // ---- NBN Atlas (occurrence records, licence-checked) --------------------------
 const nbnCache = new Map();               // query -> { time, data }
 const NBN_CACHE_MS = 10 * 60 * 1000;
-// How long autofill is willing to wait for the external NBN lookup when the local checklist
-// already has something to show. NBN can take seconds; the local list is the source of truth.
-const NBN_MERGE_WAIT_MS = 400;
 
 async function searchNbn(q, group) {
   const key = (group && group !== 'Moths' ? group + '|' : '') + q.toLowerCase();
@@ -2550,13 +2558,27 @@ async function searchNbn(q, group) {
 
 // GET /api/species-search?q=...   (path kept so the front end keeps working)
 // -> [{ taxon, vernacular, code, taxonId, taxonListItemKey, matchedSynonym, license, dataProviderName, source }]
+// Suggestions are shared reference data (checklist names and NBN's public list), never
+// account data, so the finished list is kept for a few minutes. A repeated query then costs
+// one auth check and nothing else.
+const speciesCache = new Map();           // "group|query" -> { time, data }
+const SPECIES_CACHE_MS = 10 * 60 * 1000;
+
 app.get('/api/species-search', requireAuth, async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (q.length < 2 || q.length > 80) return res.json([]);
 
   const group = GROUPS.includes(req.query.group) ? req.query.group : 'Moths';
-  // Both lookups go out together: the external one is the slower of the two, so the
-  // reference-list query costs nothing extra in wall-clock time.
+  const cacheKey = group + '|' + q.toLowerCase();
+  const cached = speciesCache.get(cacheKey);
+  if (cached && Date.now() - cached.time < SPECIES_CACHE_MS) return res.json(cached.data);
+
+  // NBN runs alongside the local checklist. When the local checklist has answers they are
+  // returned without waiting for NBN; NBN's extra names are merged only if its answer is
+  // already cached, otherwise the background lookup just warms that cache for next time.
+  // With no local results (other groups, or a name not on the checklist) NBN is the only
+  // source, so that case still waits for it.
+  const nbnKey = (group !== 'Moths' ? group + '|' : '') + q.toLowerCase();
   const nbnPromise = searchNbn(q, group).catch(err => {
     console.error('NBN Atlas lookup failed (continuing with ABH only):', err.message);
     return [];
@@ -2572,14 +2594,12 @@ app.get('/api/species-search', requireAuth, async (req, res) => {
     }
     if (!abh.length) abh = searchAbh(q, 20);
   }
-  // Do not make suggestions wait on NBN when the local checklist can answer. A full page of
-  // local results is returned at once; a partial page waits briefly for NBN's extra names.
-  // With no local results (other groups, or a name not on the checklist) NBN is the only source.
   let nbn = [];
-  if (abh.length < 20) {
-    nbn = abh.length
-      ? await Promise.race([nbnPromise, new Promise(resolve => setTimeout(() => resolve([]), NBN_MERGE_WAIT_MS))])
-      : await nbnPromise;
+  if (!abh.length) {
+    nbn = await nbnPromise;
+  } else {
+    const hit = nbnCache.get(nbnKey);
+    if (hit && Date.now() - hit.time < NBN_CACHE_MS) nbn = hit.data || [];
   }
   const nbnByTaxon = new Map(nbn.map(n => [n.taxon.toLowerCase(), n]));
 
@@ -2609,6 +2629,8 @@ app.get('/api/species-search', requireAuth, async (req, res) => {
       source: attributionText(n.dataProviderName)
     });
   }
+  speciesCache.set(cacheKey, { time: Date.now(), data: out });
+  if (speciesCache.size > 500) speciesCache.delete(speciesCache.keys().next().value);
   res.json(out);
 });
 
