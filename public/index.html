@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=57"></script>
+<script src="/theme.js?v=58"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -1780,6 +1780,22 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
   </div>
 </div>
 
+<div class="modal-overlay" id="tempPasswordModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="tempPasswordTitle">
+    <h3 id="tempPasswordTitle">Choose your own password</h3>
+    <p>This account was set up with a temporary password. Enter it below and pick a password only you know. You will sign in again with the new one.</p>
+    <form id="tempPasswordForm">
+      <div class="field"><label for="tp-current">Temporary password</label><input id="tp-current" type="password" autocomplete="current-password" required></div>
+      <div class="field"><label for="tp-new">New password (at least 8 characters)</label><input id="tp-new" type="password" autocomplete="new-password" minlength="8" required></div>
+      <p class="status" id="tpStatus" role="status"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-secondary" id="tpSignOut">Sign out</button>
+        <button type="submit" class="btn-primary" id="tpSave">Change password</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <div class="modal-overlay" id="accountRecoveryModal" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="accountRecoveryTitle">
     <h3 id="accountRecoveryTitle">Account deletion is pending</h3>
@@ -1798,6 +1814,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=57"></script>
+<script src="/app.js?v=58"></script>
 </body>
 </html>

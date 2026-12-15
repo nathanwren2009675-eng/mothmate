@@ -263,6 +263,37 @@ async function cleanup() {
       });
       check('the new account can sign in straight away with the temporary password',
         signedInNew.status === 200 && Boolean(signedInNew.data.access_token), `status ${signedInNew.status}`);
+      check('a new account is asked to choose its own password',
+        Boolean(signedInNew.data.user && signedInNew.data.user.must_change_password === true));
+      if (newId) {
+        const firstToken = signedInNew.data.access_token;
+        const blocked = await call('/api/dashboard', { token: firstToken });
+        check('a temporary password cannot load data until it is changed',
+          blocked.status === 403 && blocked.data && blocked.data.code === 'PASSWORD_CHANGE_REQUIRED', `status ${blocked.status}`);
+        const changed = await call('/api/auth/change-password', { method: 'POST', token: firstToken, body: { current: newPassword, password: newPassword + 'x' } });
+        check('the owner can choose a new password straight away', changed.status === 200 && changed.data && changed.data.success === true, `status ${changed.status}`);
+        const reopened = await call('/api/auth/signin', { method: 'POST', body: { identifier: newUsername, password: newPassword + 'x' } });
+        check('once changed, the flag is cleared and the account works normally',
+          reopened.status === 200 && reopened.data.user && reopened.data.user.must_change_password === false, `status ${reopened.status}`);
+        const dash = await call('/api/dashboard', { token: reopened.data.access_token });
+        check('the account can load its dashboard after choosing a password', dash.status === 200, `status ${dash.status}`);
+        const tempPw = 'Temp-' + crypto.randomBytes(8).toString('hex') + '!aA1';
+        const notAdminTmp = await call(`/api/admin/users/${newId}/temporary-password`, { method: 'POST', token: a.access_token, body: { password: tempPw } });
+        check('ordinary user cannot set a temporary password', notAdminTmp.status === 403, `status ${notAdminTmp.status}`);
+        const shortTmp = await call(`/api/admin/users/${newId}/temporary-password`, { method: 'POST', token: admToken, body: { password: 'short' } });
+        check('temporary password enforces the password rules', shortTmp.status === 400, `status ${shortTmp.status}`);
+        const setTmp = await call(`/api/admin/users/${newId}/temporary-password`, { method: 'POST', token: admToken, body: { password: tempPw } });
+        check('admin can set a temporary password', setTmp.status === 200 && setTmp.data && setTmp.data.success === true, `status ${setTmp.status}`);
+        const oldPw = await call('/api/auth/signin', { method: 'POST', body: { identifier: newUsername, password: newPassword + 'x' } });
+        check('the old password stops working', oldPw.status !== 200, `status ${oldPw.status}`);
+        const tmpIn = await call('/api/auth/signin', { method: 'POST', body: { identifier: newUsername, password: tempPw } });
+        check('the temporary password works and is flagged', tmpIn.status === 200 && Boolean(tmpIn.data.user && tmpIn.data.user.must_change_password === true), `status ${tmpIn.status}`);
+        const blocked2 = await call('/api/load', { token: tmpIn.data.access_token });
+        check('the account is blocked again until the new temporary password is replaced', blocked2.status === 403 && blocked2.data && blocked2.data.code === 'PASSWORD_CHANGE_REQUIRED', `status ${blocked2.status}`);
+        const auditTmp = await db.from('admin_audit').select('id', { count: 'exact', head: true })
+          .eq('action', 'temporary_password_set').eq('target_user_id', newId).eq('actor_id', admin.id);
+        check('setting a temporary password is logged', (auditTmp.count || 0) >= 1);
+      }
       const dupName = await call('/api/admin/users', {
         method: 'POST', token: admToken, body: { email: newEmail.replace('@', '+2@'), username: newUsername, password: newPassword }
       });

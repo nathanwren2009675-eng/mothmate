@@ -130,6 +130,36 @@ function showAccountRecovery(requestedAt) {
   document.getElementById('cancelAccountDeletion').hidden = expired;
   modal.hidden = false;
 }
+// An admin-created account, or one given a temporary password, must pick its own password
+// before the server will do anything else for it. Reopened whenever PASSWORD_CHANGE_REQUIRED.
+let tempPasswordWired = false;
+function showTempPasswordChange() {
+  const modal = document.getElementById('tempPasswordModal');
+  if (!modal) return;
+  modal.hidden = false;
+  if (tempPasswordWired) return;
+  tempPasswordWired = true;
+  const status = document.getElementById('tpStatus');
+  document.getElementById('tpSignOut').onclick = () => { clearAuth(); location.reload(); };
+  document.getElementById('tempPasswordForm').onsubmit = async event => {
+    event.preventDefault();
+    const current = document.getElementById('tp-current').value, password = document.getElementById('tp-new').value;
+    if (!current || !password) { flash(status, 'Enter the temporary password and the new one.', true); return; }
+    if (password.length < 8) { flash(status, 'The new password must be at least 8 characters.', true); return; }
+    const button = document.getElementById('tpSave');
+    button.disabled = true; flash(status, 'Changing the password...');
+    try {
+      const res = await authFetch('/api/auth/change-password', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ current, password })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not change the password.');
+      try { sessionStorage.setItem('mothmate.passwordNotice', 'Your password has been changed. Please sign in with your new one.'); } catch {}
+      clearAuth(); location.reload();
+    } catch (error) { flash(status, error.message, true); button.disabled = false; }
+  };
+}
 
 // fetch() that sends the sign-in token, renews it once if it has expired, and signs out if that fails
 async function authFetch(url, opts = {}) {
@@ -146,6 +176,7 @@ async function authFetch(url, opts = {}) {
   if (res.status === 403) {
     const data = await res.clone().json().catch(() => ({}));
     if (data.code === 'ACCOUNT_DELETION_PENDING') showAccountRecovery(data.deletion_requested_at);
+    if (data.code === 'PASSWORD_CHANGE_REQUIRED') showTempPasswordChange();
   }
   return res;
 }
@@ -166,6 +197,7 @@ async function authFetch(url, opts = {}) {
     ['pointerdown', 'keydown', 'focus'].forEach(ev => window.addEventListener(ev, idleReset, { passive: true }));
     idleReset();
     if (accountPending) showAccountRecovery(auth.user.deletion_requested_at);
+    if (auth.user.must_change_password) showTempPasswordChange();
     document.getElementById('btnSignOut').onclick = async () => {
       try { await authFetch('/api/auth/signout', { method: 'POST' }); } catch {}
       clearAuth(); location.reload();
@@ -293,6 +325,13 @@ async function authFetch(url, opts = {}) {
       status.className = 'status success'; status.textContent = notice;
     }
   } catch (storageErr) { console.warn('Could not read the account-deletion notice:', storageErr); }
+  try {
+    const notice = sessionStorage.getItem('mothmate.passwordNotice');
+    if (notice) {
+      sessionStorage.removeItem('mothmate.passwordNotice');
+      status.className = 'status success'; status.textContent = notice;
+    }
+  } catch (storageErr) { console.warn('Could not read the password notice:', storageErr); }
 
   async function postJSON(url, body) {
     const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -2554,6 +2593,7 @@ function renderAdminUsers(users) {
         ${standardAccount ? '<button type="button" class="btn-secondary" data-admin-action="promote">Make admin</button>' : ''}
         ${user.role === 'admin' && !self ? '<button type="button" class="btn-secondary" data-admin-action="demote">Remove admin</button>' : ''}
         ${!self && !user.deletion_requested_at ? '<button type="button" class="btn-secondary" data-admin-action="reset">Send password reset</button>' : ''}
+        ${!self && !user.deletion_requested_at ? '<button type="button" class="btn-secondary" data-admin-action="temp-password">Set temporary password</button>' : ''}
         ${!self && !user.deletion_requested_at ? `<button type="button" class="btn-danger" data-admin-action="delete">${user.role === 'admin' ? 'Delete admin account' : 'Schedule deletion'}</button>` : ''}
         ${self ? '<span class="subtle">This is you</span>' : ''}
       </div>
@@ -2655,7 +2695,7 @@ if (isAdmin) {
         body: JSON.stringify({ email, username, password })
       });
       document.getElementById('adminCreateForm').reset();
-      flash(status, `Account "${result.user.username}" created. Give them the email address and the temporary password yourself; they can change it in Settings.`);
+      flash(status, `Account "${result.user.username}" created. Give them the email address and the temporary password yourself; they will choose their own password when they first sign in.`);
     } catch (error) {
       flash(status, error.message, true);
     } finally {
@@ -2736,6 +2776,18 @@ if (isAdmin) {
         });
         flash(document.getElementById('adminSearchStatus'), makingAdmin ? 'Account is now an admin.' : 'Admin access removed.');
         await searchAdminAccounts();
+      } catch (error) { flash(document.getElementById('adminSearchStatus'), error.message, true); }
+      finally { button.disabled = false; }
+      return;
+    }
+    if (action === 'temp-password') {
+      const pw = window.prompt('Enter a new temporary password (at least 8 characters). Their existing sessions will be signed out, and they will choose their own password at next sign-in.');
+      if (pw === null) return;
+      if (pw.length < 8) { flash(document.getElementById('adminSearchStatus'), 'The temporary password must be at least 8 characters.', true); return; }
+      button.disabled = true;
+      try {
+        await adminRequest(`/api/admin/users/${encodeURIComponent(userId)}/temporary-password`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) });
+        flash(document.getElementById('adminSearchStatus'), 'Temporary password set. Pass it on yourself; they will choose their own password when they next sign in.');
       } catch (error) { flash(document.getElementById('adminSearchStatus'), error.message, true); }
       finally { button.disabled = false; }
       return;

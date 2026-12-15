@@ -13,7 +13,7 @@ const mockAdminAuth = { ...mockAuth, user: { ...mockAuth.user, role: 'admin' } }
 const adminTarget = { id: '22222222-2222-4222-8222-222222222222', username: 'other-user', role: 'user', deletion_requested_at: null, suspended_at: null, suspension_reason: null };
 const adminRecord = { id: 501, record_uuid: recordUuid(501), code: '73.501', taxon: 'Admin test moth', common: 'Admin moth', location: 'Admin site', grid_reference: 'TL1234', vice_county: 'VC1', quantity: 2, stage: 'Adult', status: 'Confirmed', sex: 'Female', date: '2025-08-01', recorder: 'Other recorder', determiner: 'Other determiner', method: 'MV', reference: '', comment: 'Private test note', source: '', record_group: 'Moths' };
 const adminRecords = [adminRecord];
-let adminSuspensionCalls = 0, adminDeletionCalls = 0, adminExportCalls = 0, adminCreateCalls = 0, lastAdminCreate = null;
+let adminSuspensionCalls = 0, adminDeletionCalls = 0, adminExportCalls = 0, adminCreateCalls = 0, lastAdminCreate = null, adminTempPwCalls = 0, lastTempPw = null;
 let db = [1, 2, 3].map(i => ({ id: i, record_uuid: recordUuid(i), code: '73.00' + i, taxon: 'Taxon ' + i, common: 'Moth ' + i, location: 'Garden', grid_reference: 'TM 5 9', vice_county: 'East Suffolk', quantity: i, stage: 'Adult', status: 'Not recorded', sex: 'Not Recorded', date: '2025-07-0' + i, recorder: 'A', determiner: 'A', method: 'MV', reference: '', comment: '', source: '', record_group: 'Moths' }));
 let siteDb = [], nearbySite = null;
 const deletedDb = new Map();
@@ -76,6 +76,12 @@ const server = http.createServer(async (req, res) => {
       const b = await body(req);
       adminCreateCalls++; lastAdminCreate = b;
       return json({ success: true, user: { id: '33333333-3333-4333-8333-333333333333', username: b.username, email: b.email } }, 201);
+    }
+    const adminTempPwMatch = u.pathname.match(/^\/api\/admin\/users\/([^/]+)\/temporary-password$/);
+    if (adminTempPwMatch && req.method === 'POST') {
+      const b = await body(req);
+      adminTempPwCalls++; lastTempPw = b.password;
+      return json({ success: true });
     }
     const adminRecordsMatch = u.pathname.match(/^\/api\/admin\/users\/([^/]+)\/records$/);
     if (adminRecordsMatch && req.method === 'GET') {
@@ -266,7 +272,12 @@ const server = http.createServer(async (req, res) => {
       const b = await body(req); mfaConfirmCalls++;
       return b.code === '123456' ? json({ success: true }) : json({ error: 'Incorrect code' }, 400);
     }
-    if (u.pathname === '/api/auth/change-password') { passwordChangeCalls++; return json({ error: 'Simulated test rejection; no password changed.' }, 400); }
+    if (u.pathname === '/api/auth/change-password') {
+      passwordChangeCalls++;
+      const b = await body(req);
+      if (b.current === 'Temp-pass-123' && b.password === 'New-pass-1234') return json({ success: true });
+      return json({ error: 'Simulated test rejection; no password changed.' }, 400);
+    }
     return json({}, 404);
   }
   if (u.pathname.startsWith('/vendor/maplibre-gl/')) {
@@ -1515,6 +1526,26 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   }
 
   check(errs.length === 0, 'whole signed-in run: no script or CSP errors ' + JSON.stringify(errs));
+  // ---------- an admin-created account must choose its own password first ----------
+  { const c = await browser.newContext({ viewport: { width: 375, height: 700 } });
+    await c.addInitScript(a => {
+      if (!sessionStorage.getItem('mothmate.testAuthSeeded')) {
+        localStorage.setItem('mothmate.auth', JSON.stringify(a));
+        sessionStorage.setItem('mothmate.testAuthSeeded', '1');
+      }
+    }, { ...mockAuth, user: { ...mockAuth.user, must_change_password: true } });
+    const page = await c.newPage();
+    await page.goto(base + '/'); await page.waitForSelector('#tempPasswordModal:not([hidden])');
+    check(await page.isVisible('#tempPasswordModal') && await page.isVisible('#tp-new'),
+      'temporary password: the choose-your-own-password dialog opens on load');
+    await page.fill('#tp-current', 'Temp-pass-123'); await page.fill('#tp-new', 'New-pass-1234');
+    await page.click('#tpSave');
+    await page.waitForSelector('#authGate', { state: 'visible' });
+    check(await page.evaluate(() => !localStorage.getItem('mothmate.auth')),
+      'temporary password: after changing it the account is signed out to sign in again');
+    check((await page.locator('#authStatus').innerText()).includes('Your password has been changed'),
+      'temporary password: the sign-in page says the password was changed');
+    await c.close(); }
   await browser.close(); server.close();
   console.log(fails ? `\n${fails} CHECK(S) FAILED` : '\nALL FRONT-END CHECKS PASSED'); process.exit(fails ? 1 : 0);
 })().catch(e => { console.error('TEST CRASHED', e); process.exit(2); });

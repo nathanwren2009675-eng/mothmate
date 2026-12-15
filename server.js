@@ -249,15 +249,25 @@ const NEARBY_SITE_RADIUS_M = (() => {
   return Number.isFinite(n) && n >= 5 && n <= 5000 ? Math.round(n) : 100;
 })();
 const IDLE_MESSAGE = 'You were signed out after 30 minutes of inactivity. Please sign in again.';
+// While an admin-set temporary password is still in use, only these routes answer. Everything
+// else waits until the owner has chosen a password of their own.
+const PASSWORD_CHANGE_PATHS = new Set([
+  '/api/auth/me', '/api/auth/change-password', '/api/auth/signout', '/api/auth/signout-everywhere',
+  '/api/auth/delete-account', '/api/auth/cancel-account-deletion'
+]);
 
 // ---- authentication -----------------------------------------------------------
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
-function validCredentials(email, password) {
-  if (typeof email !== 'string' || typeof password !== 'string') return 'Email and password are required.';
-  if (!EMAIL_RE.test(email.trim()) || email.length > 320) return 'Please enter a valid email address.';
+function passwordProblem(password) {
+  if (typeof password !== 'string' || !password) return 'Password is required.';
   if (password.length < 8) return 'Password must be at least 8 characters.';
   if (password.length > 200) return 'Password is too long.';
   return null;
+}
+function validCredentials(email, password) {
+  if (typeof email !== 'string' || typeof password !== 'string') return 'Email and password are required.';
+  if (!EMAIL_RE.test(email.trim()) || email.length > 320) return 'Please enter a valid email address.';
+  return passwordProblem(password);
 }
 const USERNAME_RE = /^[A-Za-z0-9_.-]{3,20}$/;
 const SITE_URL = process.env.SITE_URL || '';   // where the email-confirmation link should send people
@@ -299,7 +309,8 @@ function publicUser(u, profile) {
     email: u.email,
     username: profile ? profile.username : '',
     role: profile ? profile.role : 'user',
-    deletion_requested_at: profile ? profile.deletion_requested_at : null
+    deletion_requested_at: profile ? profile.deletion_requested_at : null,
+    must_change_password: Boolean(u && u.app_metadata && u.app_metadata.must_change_password)
   };
 }
 async function sessionPayload(session, profile) {
@@ -900,11 +911,16 @@ async function authenticate(req, res, next, allowPendingDeletion) {
     // Revoked sessions stop working on the next request, not when the token expires.
     if (revokedRes.error) throw revokedRes.error;
     if (revokedRes.data) return res.status(401).json({ error: 'This session was signed out. Please sign in again.', code: 'SESSION_REVOKED' });
+    const mustChangePassword = Boolean(data.user.app_metadata && data.user.app_metadata.must_change_password);
+    if (mustChangePassword && !PASSWORD_CHANGE_PATHS.has(req.path)) {
+      return res.status(403).json({ error: 'Choose your own password before continuing.', code: 'PASSWORD_CHANGE_REQUIRED' });
+    }
     req.user = data.user;
     req.token = token;
     req.profile = profile;
     req.sessionId = sessionId;
     req.authAal = claims.aal === 'aal2' ? 'aal2' : 'aal1';
+    req.mustChangePassword = mustChangePassword;
     touchLastSeen(profile);
     next();
   } catch (err) {
@@ -1032,7 +1048,8 @@ app.post('/api/auth/change-password', authLimiter, requireAuth, async (req, res)
     if (password === current) return res.status(400).json({ error: 'The new password must be different from the current one.' });
     const { data: check, error: pwErr } = await authDb.auth.signInWithPassword({ email: req.user.email, password: current });
     if (pwErr || !check || !check.session) return res.status(400).json({ error: 'Your current password is not correct.' });
-    const { error: upErr } = await dataDb.auth.admin.updateUserById(req.user.id, { password });
+    const meta = { ...(req.user.app_metadata || {}), must_change_password: false };
+    const { error: upErr } = await dataDb.auth.admin.updateUserById(req.user.id, { password, app_metadata: meta });
     if (upErr) { console.error('Change-password error:', upErr.message); return res.status(400).json({ error: 'Could not change the password. Please try again.' }); }
     const { error: signoutErr } = await dataDb.auth.admin.signOut(check.session.access_token, 'global');
     if (signoutErr) console.error('Change-password session cleanup failed:', signoutErr.message);
@@ -1156,6 +1173,34 @@ app.patch('/api/admin/users/:userId/role', adminLimiter, requireAuth, requireAdm
   } catch (err) {
     console.error('Admin role change failed:', err);
     res.status(500).json({ error: 'Could not change that account role.' });
+  }
+});
+
+// Set a new temporary password for someone who is locked out (useful while reset emails
+// cannot be sent). Like account creation, it signs every existing session out and the owner
+// must choose their own password before the account will do anything else.
+app.post('/api/admin/users/:userId/temporary-password', adminLimiter, requireAuth, requireAdmin, requireRecentMfa, async (req, res) => {
+  try {
+    const targetUserId = requireAdminTarget(req, res);
+    if (!targetUserId) return;
+    const password = req.body && req.body.password;
+    const problem = passwordProblem(password);
+    if (problem) return res.status(400).json({ error: problem });
+    const { data: found, error: findErr } = await dataDb.auth.admin.getUserById(targetUserId);
+    if (findErr) throw findErr;
+    if (!found || !found.user) return res.status(404).json({ error: 'Account not found.' });
+    const meta = { ...(found.user.app_metadata || {}), must_change_password: true };
+    const { error: upErr } = await dataDb.auth.admin.updateUserById(targetUserId, { password, app_metadata: meta });
+    if (upErr) { console.error('Admin temporary password failed:', upErr.message); return res.status(400).json({ error: 'Could not set a temporary password.' }); }
+    const { error: revokeErr } = await dataDb.rpc('admin_revoke_user_sessions', {
+      p_actor_id: req.user.id, p_target_user_id: targetUserId, p_session_id: null, p_reason: 'temporary_password_set'
+    });
+    if (revokeErr) console.error('Admin temporary password session cleanup failed:', revokeErr.message);
+    await writeAdminAudit(req.user.id, targetUserId, 'temporary_password_set');
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Admin temporary password failed:', err);
+    res.status(500).json({ error: 'Could not set a temporary password.' });
   }
 });
 
@@ -1686,7 +1731,8 @@ app.get('/api/admin/users', adminLimiter, requireAuth, requireAdmin, async (req,
 
 // Create an ordinary account when public sign-up is switched off. The admin sets a
 // temporary password and passes it on; the account gets no special rights and can sign in
-// straight away. Asks for a fresh authenticator code like the other sensitive admin actions.
+// straight away, but the flag in app_metadata means it cannot do anything else until its owner
+// chooses a new password. Asks for a fresh authenticator code like the other sensitive admin actions.
 app.post('/api/admin/users', adminLimiter, requireAuth, requireAdmin, requireRecentMfa, async (req, res) => {
   try {
     const body = req.body || {};
@@ -1703,7 +1749,9 @@ app.post('/api/admin/users', adminLimiter, requireAuth, requireAdmin, requireRec
       .select('id').eq('username_lower', usernameLower).maybeSingle();
     if (lookupErr) throw lookupErr;
     if (taken) return res.status(409).json({ error: 'That username is already taken.' });
-    const { data, error } = await dataDb.auth.admin.createUser({ email, password, email_confirm: true });
+    const { data, error } = await dataDb.auth.admin.createUser({
+      email, password, email_confirm: true, app_metadata: { must_change_password: true }
+    });
     if (error || !data || !data.user) {
       const exists = error && /already|exists|registered/i.test(error.message || '');
       return res.status(exists ? 409 : 400).json({
