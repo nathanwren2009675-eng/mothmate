@@ -1656,6 +1656,121 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     check((await page.locator('#authStatus').innerText()).includes('Your password has been changed'),
       'temporary password: the sign-in page says the password was changed');
     await c.close(); }
+  // ---------- Species list page: every species, filtered by site, year, month or name ----------
+  { const extras = [
+      { taxon: 'Orchard Moth', common: 'Orchard Moth', location: 'Orchard', date: '2024-05-10', quantity: 4 },
+      { taxon: 'Taxon 1', common: 'Moth 1', location: 'Orchard', date: '2024-08-20', quantity: 1 }];
+    // Earlier tests leave their own records in the mock database, so this block runs on a
+    // clean copy (3 records at Garden in July 2025) plus two at Orchard, then puts it back.
+    const savedDb = db;
+    db = [1, 2, 3].map(i => ({ id: i, record_uuid: recordUuid(i), code: '73.00' + i, taxon: 'Taxon ' + i, common: 'Moth ' + i, location: 'Garden', grid_reference: 'TM 5 9', vice_county: 'East Suffolk', quantity: i, stage: 'Adult', status: 'Not recorded', sex: 'Not Recorded', date: '2025-07-0' + i, recorder: 'A', determiner: 'A', method: 'MV', reference: '', comment: '', source: '', record_group: 'Moths' }));
+    for (const e of extras) { const id = nextId++;
+      db.push({ id, record_uuid: recordUuid(id), code: '73.900', grid_reference: 'TM 5 9', vice_county: 'East Suffolk', stage: 'Adult', status: 'Not recorded', sex: 'Not Recorded', recorder: 'A', determiner: 'A', method: 'MV', reference: '', comment: '', source: '', record_group: 'Moths', ...e }); }
+    const c = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await c.addInitScript(a => {
+      if (!sessionStorage.getItem('mothmate.testAuthSeeded')) {
+        localStorage.setItem('mothmate.auth', JSON.stringify(a));
+        sessionStorage.setItem('mothmate.testAuthSeeded', '1');
+      }
+    }, mockAuth);
+    const page = await c.newPage(); const perrs = [];
+    page.on('pageerror', e => perrs.push(String(e)));
+    await page.goto(base + '/'); await page.waitForSelector('#btnAll');
+    check(await page.locator('#pageDashboard .species-card, #pageDashboard #speciesList').count() === 0 &&
+      await page.locator('.dash-rail #topSitesList').count() === 1,
+      'species page: the species card has left the dashboard and Sites by records sits in the right-hand column');
+    await page.click('#btnMenuToggle');
+    check(await page.locator('#headerMenu #btnSpecies').count() === 1 && await page.locator('nav #btnSpecies').count() === 0,
+      'species page: Species list sits in the Manage menu, not the main bar');
+    await page.click('#btnSpecies');
+    await page.waitForSelector('#speciesList button[data-species]');
+    const opened = await page.evaluate(() => ({
+      active: document.getElementById('pageSpecies').classList.contains('active'),
+      current: document.getElementById('btnSpecies').getAttribute('aria-current'),
+      menuHidden: document.getElementById('headerMenu').hidden,
+      site: document.getElementById('speciesSite').value, year: document.getElementById('speciesYear').value,
+      month: document.getElementById('speciesMonth').value, search: document.getElementById('speciesSearch').value }));
+    check(opened.active && opened.current === 'page' && opened.menuHidden &&
+      opened.site === '' && opened.year === '' && opened.month === '' && opened.search === '',
+      'species page: the menu opens the Species list page with all filters at their defaults');
+    const spRows = async () => page.locator('#speciesList button[data-species]').allInnerTexts();
+    const spNote = async () => page.locator('#speciesCardNote').innerText();
+    let rows = await spRows();
+    check(rows.length === 4 && rows[0].includes('Moth 1') && rows[0].includes('2') && rows[3].includes('Orchard Moth'),
+      'species page: the default list covers every species at all sites and dates, most recorded first ' + JSON.stringify(rows));
+    check(/4 species/.test(await spNote()) && /5 records/.test(await spNote()) &&
+      /all sites/.test(await spNote()) && /all dates/.test(await spNote()),
+      'species page: the summary names the species and record counts, sites and dates ' + await spNote());
+    const siteOpts = await page.locator('#speciesSite option').allInnerTexts();
+    const yearOpts = await page.locator('#speciesYear option').allInnerTexts();
+    const monthOpts = await page.locator('#speciesMonth option').allInnerTexts();
+    check(siteOpts.join('|') === 'All sites|Garden|Orchard' && yearOpts.join('|') === 'All years|2025|2024' &&
+      monthOpts.length === 13 && monthOpts[0] === 'All months' && monthOpts[7] === 'July',
+      'species page: Site lists all sites A to Z, Year runs newest first and Month runs January to December ' +
+      JSON.stringify([siteOpts, yearOpts, monthOpts.slice(0, 3)]));
+    const styles = await page.evaluate(() => {
+      const pick = el => { const cs = getComputedStyle(el); return [cs.borderTopWidth, cs.borderTopStyle, cs.borderRadius, cs.height, cs.fontSize, cs.backgroundImage !== 'none'].join('|'); };
+      return { species: pick(document.getElementById('speciesSite')), add: pick(document.getElementById('f-stage')),
+        height: document.getElementById('speciesSite').getBoundingClientRect().height };
+    });
+    check(styles.species === styles.add && styles.height === 38,
+      'species page: the dropdowns match the Add Record dropdown style ' + JSON.stringify(styles));
+    await page.selectOption('#speciesSite', { label: 'Orchard' });
+    rows = await spRows();
+    check(rows.length === 2 && rows[0].includes('Moth 1') && rows[1].includes('Orchard Moth') &&
+      /Orchard/.test(await spNote()) && /2 records/.test(await spNote()),
+      'species page: the Site dropdown narrows the list to that site ' + await spNote());
+    await page.selectOption('#speciesSite', '');
+    await page.selectOption('#speciesYear', '2024');
+    rows = await spRows();
+    check(rows.length === 2 && rows.every(r => /Moth 1|Orchard Moth/.test(r)) && /2024/.test(await spNote()),
+      'species page: the Year dropdown narrows the list to that year ' + await spNote());
+    await page.selectOption('#speciesYear', '');
+    await page.selectOption('#speciesMonth', '7');
+    rows = await spRows();
+    check(rows.length === 3 && rows.every(r => /Moth [123]/.test(r)) && /July, any year/.test(await spNote()),
+      'species page: the Month dropdown with All years shows that month across every year ' + await spNote());
+    await page.selectOption('#speciesYear', '2024');
+    await page.selectOption('#speciesMonth', '5');
+    rows = await spRows();
+    check(rows.length === 1 && rows[0].includes('Orchard Moth') && /May 2024/.test(await spNote()),
+      'species page: Year and Month combine to one month of one year ' + await spNote());
+    await page.selectOption('#speciesYear', ''); await page.selectOption('#speciesMonth', '');
+    await page.fill('#speciesSearch', 'orch');
+    rows = await spRows();
+    check(rows.length === 1 && rows[0].includes('Orchard Moth'), 'species page: the search box narrows the list by name');
+    await page.fill('#speciesSearch', 'zzz');
+    check((await spRows()).length === 0 && /No species match/.test(await spNote()),
+      'species page: a search with no matches says so plainly');
+    await page.fill('#speciesSearch', '');
+    await page.selectOption('#speciesSite', { label: 'Orchard' });
+    await page.locator('#speciesList button[data-species]').first().click();
+    await page.waitForSelector('#allList .row-checkbox');
+    check(await page.evaluate(() => document.getElementById('pageAll').classList.contains('active') && document.getElementById('s-taxon').value === 'Taxon 1') &&
+      await page.locator('#allList .row-checkbox').count() === 2,
+      'species page: clicking a species opens All Records filtered to that species');
+    // Opening the page again starts over at all sites, years, months and an empty search.
+    await page.click('#btnMenuToggle'); await page.click('#btnSpecies');
+    await page.waitForSelector('#speciesList button[data-species]');
+    const reopened = await page.evaluate(() => ({
+      site: document.getElementById('speciesSite').value, year: document.getElementById('speciesYear').value,
+      month: document.getElementById('speciesMonth').value, search: document.getElementById('speciesSearch').value }));
+    rows = await spRows();
+    check(reopened.site === '' && reopened.year === '' && reopened.month === '' && reopened.search === '' && rows.length === 4,
+      'species page: opening the page again resets every filter to show all species');
+    await page.click('#btnDashboard');
+    await page.click('#statSpecies');
+    await page.waitForSelector('#speciesList button[data-species]');
+    check(await page.evaluate(() => document.getElementById('pageSpecies').classList.contains('active') &&
+      document.getElementById('btnSpecies').getAttribute('aria-current') === 'page'),
+      'species page: the Species recorded stat card opens the page');
+    await page.setViewportSize({ width: 375, height: 700 }); await page.waitForTimeout(250);
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+      'phone width, Species list: no sideways scrolling');
+    check(perrs.length === 0, 'species page: no script errors ' + JSON.stringify(perrs));
+    await c.close();
+    db = savedDb; }
+
   // ---------- Sign out from the hamburger menu ----------
   { const c = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     await c.addInitScript(a => {

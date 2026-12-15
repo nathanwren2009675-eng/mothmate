@@ -712,6 +712,7 @@ async function loadAllRecords() {
   renderMultiFilterOptions();
   updateDashboard();
   renderAllRecords();
+  if (document.getElementById('pageSpecies').classList.contains('active')) renderSpeciesPage();
 }
 
 // After a save or delete: the dashboard totals are cheap to refresh, but the full record
@@ -1168,7 +1169,6 @@ function paintDashboard() {
   renderMonthChart();
   renderRecent();
   renderTopSpecies();
-  renderSpeciesList();
   renderTopSites();
   scheduleSiteMap();
 }
@@ -1305,36 +1305,65 @@ document.getElementById('dashSite').onchange = (e) => { dashSite = e.target.valu
 document.getElementById('dashAdd').onclick = () => document.getElementById('btnAdd').click();
 
 // ========== DASHBOARD: SPECIES LIST, SITE RANKING, QUICK FILTERS ==========
-// The dashboard totals come from the database, but the lists below them are built from the
-// record list the page already holds. That keeps the dashboard to one extra request and lets
-// every row be clicked through to the matching records.
-let speciesQuery = '', speciesDate = '', speciesShown = 50;
+// ===== Species list page =====
+// Built from the record list the page already holds. It opens showing every species at every
+// site and date; the dropdowns and the search box only narrow what is already loaded.
+let speciesSite = '', speciesYear = '', speciesMonth = '', speciesQuery = '', speciesShown = 50;
+let speciesFilterKey = '';
 function dateKeyToText(key) {
   if (!key) return '';
   const y = Math.floor(key / 10000), m = Math.floor(key / 100) % 100, d = key % 100;
   if (!y) return '';
   return m ? `${d || 1} ${monthLabelLong(m - 1).slice(0, 3)} ${y}` : String(y);
 }
-function dashScope() {
-  const group = document.getElementById('dashGroup').value;
-  const year = dashYear === 'all' ? null : Number(dashYear);
-  const wanted = speciesDate ? parseDateParts(speciesDate) : null;
+function speciesScope() {
+  const year = speciesYear ? Number(speciesYear) : null;
+  const month = speciesMonth ? Number(speciesMonth) : null;
   return allRecords.filter(r => {
-    if (group && (r.record_group || 'Moths') !== group) return false;
-    const p = parseDateParts(r.date);
-    if (year && (!p || p.y !== year)) return false;
-    if (dashSite && String(r.location || '').trim().toLowerCase() !== dashSite) return false;
-    if (wanted && (!p || p.y !== wanted.y || p.m !== wanted.m || p.d !== wanted.d)) return false;
+    if (speciesSite && String(r.location || '').trim().toLowerCase() !== speciesSite) return false;
+    if (year || month) {
+      const p = parseDateParts(r.date);
+      if (!p) return false;
+      if (year && p.y !== year) return false;
+      if (month && p.m !== month) return false;
+    }
     return true;
   });
 }
-function renderSpeciesList() {
+function fillSpeciesFilters() {
+  const siteSel = document.getElementById('speciesSite');
+  const yearSel = document.getElementById('speciesYear');
+  const monthSel = document.getElementById('speciesMonth');
+  const siteNames = new Map();   // lower-case key -> spelling as first written
+  const years = new Set();
+  allRecords.forEach(r => {
+    const n = String(r.location || '').trim();
+    if (n && !siteNames.has(n.toLowerCase())) siteNames.set(n.toLowerCase(), n);
+    const p = parseDateParts(r.date);
+    if (p && p.y) years.add(p.y);
+  });
+  const sites = [...siteNames.entries()].sort((x, y) => x[1].localeCompare(y[1], 'en-GB', { sensitivity: 'base' }));
+  const yearList = [...years].sort((x, y) => y - x);
+  const key = sites.map(e => e[0]).join('\u0001') + '\u0002' + yearList.join(',');
+  if (key !== speciesFilterKey) {
+    speciesFilterKey = key;
+    if (speciesSite && !siteNames.has(speciesSite)) speciesSite = '';
+    if (speciesYear && !years.has(Number(speciesYear))) speciesYear = '';
+    siteSel.innerHTML = '<option value="">All sites</option>' +
+      sites.map(([k, n]) => `<option value="${escapeHtml(k)}">${escapeHtml(n)}</option>`).join('');
+    yearSel.innerHTML = '<option value="">All years</option>' +
+      yearList.map(y => `<option value="${y}">${y}</option>`).join('');
+    if (!monthSel.options.length) monthSel.innerHTML = '<option value="">All months</option>' +
+      Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}">${monthLabelLong(i)}</option>`).join('');
+  }
+  siteSel.value = speciesSite;
+  yearSel.value = speciesYear;
+  monthSel.value = speciesMonth;
+}
+function renderSpeciesPage() {
   const list = document.getElementById('speciesList');
   const note = document.getElementById('speciesCardNote');
   const more = document.getElementById('speciesMore');
-  const scope = [dashYear === 'all' ? 'all years' : dashYear,
-    dashSite ? (document.getElementById('dashSite').selectedOptions[0]?.textContent || dashSite) : 'all sites',
-    speciesDate ? 'on ' + speciesDate.split('-').reverse().join('/') : ''].filter(Boolean).join(' · ');
   if (!recordsLoaded) {
     note.textContent = 'Loading your records…';
     list.innerHTML = Array.from({ length: 6 }, () => '<li class="skel-row" aria-hidden="true"><div class="skel-line"></div></li>').join('');
@@ -1342,7 +1371,8 @@ function renderSpeciesList() {
     if (loadRecordsIfNeeded) loadRecordsIfNeeded().catch(() => {});
     return;
   }
-  const scoped = dashScope();
+  fillSpeciesFilters();
+  const scoped = speciesScope();
   const map = new Map();
   scoped.forEach(r => {
     const key = normName(r.taxon || r.common);
@@ -1360,8 +1390,13 @@ function renderSpeciesList() {
   const q = speciesQuery.trim().toLowerCase();
   const rows = [...map.values()]
     .filter(row => !q || `${row.name} ${row.taxon} ${row.common}`.toLowerCase().includes(q))
-    .sort((a, b) => b.records - a.records || a.name.localeCompare(b.name, 'en-GB'));
-  document.getElementById('speciesCardTitle').textContent = speciesDate ? 'Species on this date' : 'Species recorded';
+    .sort((x, y) => y.records - x.records || x.name.localeCompare(y.name, 'en-GB'));
+  const siteLabel = speciesSite ? (document.getElementById('speciesSite').selectedOptions[0]?.textContent || speciesSite) : 'all sites';
+  const monthName = speciesMonth ? monthLabelLong(Number(speciesMonth) - 1) : '';
+  const dateLabel = monthName && speciesYear ? `${monthName} ${speciesYear}`
+    : monthName ? `${monthName}, any year`
+    : speciesYear ? `${speciesYear}` : 'all dates';
+  const scope = `${siteLabel} · ${dateLabel}`;
   note.textContent = rows.length
     ? `${rows.length.toLocaleString()} species · ${scoped.length.toLocaleString()} records · ${scope}`
     : `No species match ${scope}.`;
@@ -1430,26 +1465,13 @@ document.getElementById('statMonth').onclick = () => {
   openRecordsWith({ date: `${monthLabelLong(now.getMonth())} ${now.getFullYear()}` });
 };
 document.getElementById('statSites').onclick = () => document.getElementById('btnSites').click();
-document.getElementById('statSpecies').onclick = () => {
-  const card = document.querySelector('.species-card');
-  card.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-  document.getElementById('speciesSearch').focus({ preventScroll: true });
-};
+document.getElementById('statSpecies').onclick = () => document.getElementById('btnSpecies').click();
 document.getElementById('topSitesLink').onclick = () => document.getElementById('btnSites').click();
-document.getElementById('speciesSearch').oninput = (e) => { speciesQuery = e.target.value; speciesShown = 50; renderSpeciesList(); };
-document.getElementById('speciesDate').onchange = (e) => {
-  speciesDate = e.target.value;
-  document.getElementById('speciesDateClear').hidden = !speciesDate;
-  speciesShown = 50;
-  renderSpeciesList();
-};
-document.getElementById('speciesDateClear').onclick = () => {
-  speciesDate = '';
-  document.getElementById('speciesDate').value = '';
-  document.getElementById('speciesDateClear').hidden = true;
-  renderSpeciesList();
-};
-document.getElementById('speciesMore').onclick = () => { speciesShown += 50; renderSpeciesList(); };
+document.getElementById('speciesSite').onchange = (e) => { speciesSite = e.target.value; speciesShown = 50; renderSpeciesPage(); };
+document.getElementById('speciesYear').onchange = (e) => { speciesYear = e.target.value; speciesShown = 50; renderSpeciesPage(); };
+document.getElementById('speciesMonth').onchange = (e) => { speciesMonth = e.target.value; speciesShown = 50; renderSpeciesPage(); };
+document.getElementById('speciesSearch').oninput = (e) => { speciesQuery = e.target.value; speciesShown = 50; renderSpeciesPage(); };
+document.getElementById('speciesMore').onclick = () => { speciesShown += 50; renderSpeciesPage(); };
 
 
 // ========== SUGGESTIONS ==========
@@ -2453,7 +2475,7 @@ const adminMenuDivider = document.getElementById('adminMenuDivider');
 const isAdmin = Boolean(auth && auth.user && auth.user.role === 'admin');
 adminMenuButton.hidden = !isAdmin;
 adminMenuDivider.hidden = !isAdmin;
-const PAGE_TRIGGERS = 'nav button, #headerMenu #btnSites, #headerMenu [data-lists-section], #btnSettings, #btnAdmin';
+const PAGE_TRIGGERS = 'nav button, #headerMenu #btnSites, #headerMenu #btnSpecies, #headerMenu [data-lists-section], #btnSettings, #btnAdmin';
 function showPage(btn, event) {
   document.querySelectorAll(PAGE_TRIGGERS).forEach(b => {
     b.classList.remove('active');
@@ -2476,6 +2498,14 @@ function showPage(btn, event) {
   if (pageId === 'pageAnalysis') { renderAnalysis(); loadRecordsIfNeeded().then(renderAnalysis); }
   if (pageId === 'pageSites') loadServerSites().then(renderSiteList).catch(() => {});
   if (pageId === 'pageLists') { renderMethodList(); renderReferenceList(); renderPresetList(); }
+  if (pageId === 'pageSpecies') {
+    // Every visit starts over: all sites, all years, all months, no search.
+    speciesSite = ''; speciesYear = ''; speciesMonth = ''; speciesQuery = ''; speciesShown = 50;
+    const speciesSearchEl = document.getElementById('speciesSearch');
+    if (speciesSearchEl) speciesSearchEl.value = '';
+    renderSpeciesPage();
+    loadRecordsIfNeeded().then(renderSpeciesPage).catch(() => {});
+  }
   if (pageId === 'pageAdd') loadRecordsIfNeeded().catch(() => {});
   if (pageId === 'pageAdd') setTimeout(() => {     // start typing straight away: vernacular name first
     const c = formControl('common').readOnly ? formControl('taxon') : formControl('common');

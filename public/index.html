@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=62"></script>
+<script src="/theme.js?v=63"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -799,7 +799,11 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 
 /* ===== Dashboard: species list and site ranking ===== */
 .dash-pair { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 12px; margin-top: 12px; align-items: start; }
-.species-card .dash-ctl input[type="search"] { min-width: 160px; }
+.species-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 16px; }
+.species-tools .field { flex: 1 1 180px; min-width: 160px; max-width: 300px; }
+#pageSpecies .field input { height: 38px; }
+#pageSpecies .species-list { max-height: none; overflow: visible; }
+#pageSpecies .species-list button { padding: 10px 6px; }
 .species-list { list-style: none; margin: 6px 0 0; padding: 0; max-height: 420px; overflow-y: auto; }
 .species-list li { border-bottom: 1px solid var(--green-wash); }
 .species-list li:last-child { border-bottom: 0; }
@@ -939,6 +943,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
   <div id="headerMenu" class="header-menu" hidden>
     <h2>Manage</h2>
     <button type="button" id="btnSites" aria-keyshortcuts="Alt+6" title="Alt+6">Sites</button>
+    <button type="button" id="btnSpecies">Species list</button>
     <button type="button" id="btnManageSites">Add or edit a site</button>
     <button type="button" id="btnManageMethods" data-page="pageLists" data-lists-section="listsMethods">Manage methods</button>
     <button type="button" id="btnManageReferences" data-page="pageLists" data-lists-section="listsReferences">Manage references</button>
@@ -1001,26 +1006,11 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
         <div class="dash-card-head"><h3 id="topTitle">Moths by species</h3><select id="speciesMetric" aria-label="Show records or quantity by species"><option value="records">Records</option><option value="moths">Moths</option></select></div>
         <ul class="top-list" id="topList"></ul>
       </section>
+      <section class="dash-card" aria-labelledby="topSitesTitle">
+        <div class="dash-card-head"><h3 id="topSitesTitle">Sites by records</h3><button type="button" class="btn-ghost" id="topSitesLink">All sites</button></div>
+        <ul class="top-list" id="topSitesList"></ul>
+      </section>
     </div>
-  </div>
-  <div class="dash-pair">
-    <section class="dash-card species-card" aria-labelledby="speciesCardTitle">
-      <div class="dash-card-head">
-        <h3 id="speciesCardTitle">Species recorded</h3>
-        <div class="dash-ctl">
-          <input id="speciesSearch" type="search" autocomplete="off" placeholder="Find a species" aria-label="Find a species in this list">
-          <input id="speciesDate" type="date" aria-label="Show only species recorded on this date">
-          <button type="button" class="btn-ghost" id="speciesDateClear" hidden>Clear date</button>
-        </div>
-      </div>
-      <p class="subtle" id="speciesCardNote">Loading your records&hellip;</p>
-      <ol class="species-list" id="speciesList" aria-live="polite"></ol>
-      <button type="button" class="btn-secondary" id="speciesMore" hidden>Show more species</button>
-    </section>
-    <section class="dash-card" aria-labelledby="topSitesTitle">
-      <div class="dash-card-head"><h3 id="topSitesTitle">Sites by records</h3><button type="button" class="btn-ghost" id="topSitesLink">All sites</button></div>
-      <ul class="top-list" id="topSitesList"></ul>
-    </section>
   </div>
   </div>
 
@@ -1366,6 +1356,31 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <thead><tr class="head-row"><th scope="col">Site</th><th scope="col">Grid reference</th><th scope="col">Vice county</th><th scope="col">Coordinates</th><th scope="col">Records</th><th scope="col">Actions</th></tr></thead>
       <tbody id="siteList"></tbody>
     </table>
+  </div>
+</div>
+
+<div id="pageSpecies" class="page">
+  <header class="page-head">
+    <div>
+      <h2>Species list</h2>
+      <p class="page-lede">Every species you have recorded, across all your sites and dates. Narrow it with the filters, then click a species to see its records.</p>
+    </div>
+  </header>
+  <div class="settings-grid">
+    <section class="set-card wide" aria-label="Filter the species list">
+      <div class="species-tools">
+        <div class="field"><label for="speciesSite">Site</label><select id="speciesSite"></select></div>
+        <div class="field"><label for="speciesYear">Year</label><select id="speciesYear"></select></div>
+        <div class="field"><label for="speciesMonth">Month</label><select id="speciesMonth"></select></div>
+        <div class="field"><label for="speciesSearch">Find a species</label><input id="speciesSearch" type="search" autocomplete="off" placeholder="Common or scientific name"></div>
+      </div>
+    </section>
+    <section class="set-card wide" aria-labelledby="speciesListH">
+      <h3 id="speciesListH">Species recorded</h3>
+      <p class="subtle" id="speciesCardNote" role="status">Loading your records&hellip;</p>
+      <ol class="species-list" id="speciesList" aria-live="polite"></ol>
+      <button type="button" class="btn-secondary" id="speciesMore" hidden>Show more species</button>
+    </section>
   </div>
 </div>
 
@@ -1826,6 +1841,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=62"></script>
+<script src="/app.js?v=63"></script>
 </body>
 </html>
