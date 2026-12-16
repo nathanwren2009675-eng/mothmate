@@ -599,6 +599,11 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.goto(base + '/'); await page.waitForSelector('#btnAll');
   await page.keyboard.press('Alt+3');
   check(await page.isVisible('#loadScreen'), 'loading screen: shown while records load');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const calmSpin = await page.evaluate(() => { const cs = getComputedStyle(document.querySelector('.load-spinner')); return [cs.animationName, cs.animationDuration, cs.animationIterationCount]; });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  check(calmSpin[0] === 'load-spin' && parseFloat(calmSpin[1]) >= 0.8 && calmSpin[2] === 'infinite',
+    'loading screen: the wheel keeps turning when the device asks for reduced motion ' + JSON.stringify(calmSpin));
   check(await page.locator('#allList .skel-row').count() === 8, 'skeleton: 8 placeholder rows show while records load');
   await page.waitForSelector('.row-checkbox'); loadDelay = 0;
   check(await page.isHidden('#loadScreen'), 'loading screen: hidden once records have loaded');
