@@ -266,8 +266,13 @@ def build(path):
             changed = [False]
             def sub(m):
                 tok = m.group(0)
-                # A variable already has the right value in both themes: theme.js sets the dark
-                # set from the chosen palette, so leave it instead of baking in the default greens.
+                # The header colour is a dark bar, so it works as a background in both themes.
+                # As text or an outline it would be near-black on a dark page, so swap it for
+                # the dark theme's ink or accent line instead.
+                if tok == 'var(--header-bg)' and role == 'fg': changed[0] = True; return 'var(--dark-ink)'
+                if tok == 'var(--header-bg)' and role == 'bd': changed[0] = True; return 'var(--dark-accent-line)'
+                # Any other variable already has the right value in both themes: theme.js sets
+                # the dark set from the chosen palette, so leave it alone.
                 if tok.startswith('var('): return tok
                 key = norm_colour(tok)
                 # White washes are sheets only when they are backgrounds; as text or a border on
