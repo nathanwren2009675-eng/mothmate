@@ -63,6 +63,12 @@ LIGHT_TO_TOKEN = {
     'rgba(255,255,255,0.85)': 'var(--sheet)',
     'rgba(255,255,255,0.65)': 'var(--sheet)',
     'rgba(255,255,255,0.78)': 'var(--sheet)',
+    'rgba(255,255,255,0.55)': 'var(--sheet)',
+    'rgba(112,212,160,0.18)': 'var(--green-wash)',
+    'rgba(5,46,21,0.12)': 'var(--dark-line-2)',
+    'rgba(255,240,238,0.9)': 'var(--danger-bg)',
+    'rgba(255,240,238,0.8)': 'var(--danger-bg)',
+    '#7a9a3a': 'var(--dark-lock)',
 }
 
 DARK_TO_TOKEN = {
@@ -87,41 +93,49 @@ DARK_TO_TOKEN = {
     '#492b29': 'var(--danger-line)',
     'rgba(20,40,28,0.78)': 'var(--sheet)',
     'rgba(20,40,28,0.8)': 'var(--sheet)',
+    'rgba(20,40,28,0.75)': 'var(--sheet)',
+    'rgba(20,40,28,0.7)': 'var(--sheet)',
+    'rgba(20,40,28,0.55)': 'var(--sheet)',
     'rgba(46,82,63,0.55)': 'var(--sheet-line)',
 }
 
+def norm_colour(text):
+    return re.sub(r'\s+', '', text.lower())
+
+LIGHT_MAP = {norm_colour(k): v for k, v in LIGHT_TO_TOKEN.items()}
+DARK_MAP = {norm_colour(k): v for k, v in DARK_TO_TOKEN.items()}
+
 EXTRA = """
-/* Buttons and chips that are dark green in the light theme become a clearer mid green on the dark page. */
-html[data-theme="dark"] .btn-primary, html[data-theme="dark"] .import-btn { background: #14803f; border-color: #14803f; color: #fff; }
-html[data-theme="dark"] .btn-primary:hover, html[data-theme="dark"] .import-btn:hover { background: #116d35; }
-html[data-theme="dark"] .lock-btn.on { background: #14803f; border-color: #6ecf93; color: #fff; }
-html[data-theme="dark"] .auth-tabs button.active { background: #14803f; color: #fff; }
-html[data-theme="dark"] .mc-col.now .mc-bar { background: #1fae5c; }
-html[data-theme="dark"] .toast-success { background: #14803f; }
+/* Dark-mode fills and outlines that the light rules set with one fixed colour. Every colour
+   below is a palette token, so each theme gets its own dark version instead of Fern's green. */
+html[data-theme="dark"] .btn-primary, html[data-theme="dark"] .import-btn { background: var(--dark-btn); border-color: var(--dark-btn); color: var(--on-fill); }
+html[data-theme="dark"] .btn-primary:hover, html[data-theme="dark"] .import-btn:hover { background: var(--dark-btn); filter: brightness(1.12); }
+html[data-theme="dark"] .lock-btn.on { background: var(--dark-btn); border-color: var(--dark-accent-line); color: var(--on-fill); }
+html[data-theme="dark"] .auth-tabs button.active { background: var(--dark-btn); color: var(--on-fill); }
+html[data-theme="dark"] .mc-col.now .mc-bar { background: var(--green-bright); }
+html[data-theme="dark"] .toast-success { background: var(--dark-btn); }
 html[data-theme="dark"] .seg[aria-pressed="true"],
-html[data-theme="dark"] .map-mode button.active { color: #fff; }
+html[data-theme="dark"] .map-mode button.active { color: var(--on-fill); }
 html[data-theme="dark"] .toast button { background: rgba(0,0,0,0.3); }
-html[data-theme="dark"] select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23d4f4e1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.5l5 5 5-5'/%3E%3C/svg%3E"); }
-html[data-theme="dark"] :focus-visible { outline-color: #6ecf93; }
+/* The chevron is an SVG image, so it cannot take a CSS variable; a neutral light grey sits well on every dark field. */
+html[data-theme="dark"] select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23cfcfcf' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.5l5 5 5-5'/%3E%3C/svg%3E"); }
+html[data-theme="dark"] :focus-visible { outline-color: var(--dark-accent-line); }
 html[data-theme="dark"] #pageAdd .field input,
 html[data-theme="dark"] #pageAdd .field textarea,
-html[data-theme="dark"] #pageAdd .field select { border-color: #6ecf93; }
-html[data-theme="dark"] #pageAdd .field input.locked,
-html[data-theme="dark"] #pageAdd .field textarea.locked,
-html[data-theme="dark"] #pageAdd .field select.locked { border-color: #adca72; }
+html[data-theme="dark"] #pageAdd .field select { border-color: var(--dark-accent-line); }
 html[data-theme="dark"] .field input:not(.locked),
 html[data-theme="dark"] .field textarea:not(.locked),
-html[data-theme="dark"] .record-filter-grid input { border-color: #6ecf93; }
+html[data-theme="dark"] .record-filter-grid input { border-color: var(--dark-accent-line); }
 html[data-theme="dark"] .field input[data-list] {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23d4f4e1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.5l5 5 5-5'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23cfcfcf' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.5l5 5 5-5'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 14px center;
 }
-html[data-theme="dark"] .field input.locked,
-html[data-theme="dark"] .field textarea.locked { border-color: #adca72; }
-/* Boxes that have no colour of their own (the sign-in form) get the green-tinted dark look, not the browser's grey. :where() keeps this at the lowest priority so every specific rule above still wins. */
-html[data-theme="dark"] :where(input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]):not([type=color]), textarea, select) { background-color: #1c2920; color: #d4f4e1; border-color: #2e523f; }
-html[data-theme="dark"] :where(input, textarea)::placeholder { color: #8fbca4; }
+/* Boxes that have no colour of their own (the sign-in form) use the palette's dark field and
+   ink, not the browser's grey. :where() keeps this at the lowest priority so every specific
+   rule above still wins. */
+:where(html[data-theme="dark"]) :where(input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]):not([type=color]), textarea, select) { background-color: var(--dark-field); color: var(--dark-ink); border-color: var(--dark-line); }
+:where(html[data-theme="dark"]) :where(input, textarea)::placeholder { color: var(--dark-ink-3); }
 """ if 'btn-primary' in open(sys.argv[1], newline='').read() else ''
 
 def parse_color(tok):
@@ -147,28 +161,27 @@ def hls(c): return colorsys.rgb_to_hls(c[0], c[1], c[2])
 def map_color(role, c):
     r, g, b, a = c
     h, l, s = hls(c)
+    grey = s < 0.05                      # white, grey or black: keep it neutral, never tint it green
     if role == 'bg':
         if (r, g, b) == (1, 1, 1) and a < 1:                       # a see-through white sheet
-            return (20 / 255, 40 / 255, 28 / 255, a) if a >= 0.5 else c
+            return (*colorsys.hls_to_rgb(0, 0.07 + (l - 0.60) * 0.16, 0), a) if a >= 0.5 else c
         if l >= 0.60:
-            if s < 0.05: h, s = 0.39, 0.30
             nl = 0.07 + (l - 0.60) * 0.16
-            return (*colorsys.hls_to_rgb(h, nl, min(s, 0.45) * 0.65 if s >= 0.05 else s), a)
+            return (*colorsys.hls_to_rgb(h, nl, 0 if grey else min(s, 0.45) * 0.65), a)
         return c
     if role == 'fg':
         if l <= 0.55:
             nl = 0.95 - l * 0.55
-            if s < 0.05: h, s = 0.39, 0.25
-            return (*colorsys.hls_to_rgb(h, nl, min(s, 0.6)), a)
+            return (*colorsys.hls_to_rgb(h, nl, 0 if grey else min(s, 0.6)), a)
         return c
     if role == 'bd':
         if fmt(*c) in KEEP_ACCENT: return c
+        if grey and l >= 0.85: return c                            # a pale border on the dark header stays pale
         if l >= 0.55:
             nl = 0.16 + (1 - l) * 0.25
-            if s < 0.05: h, s = 0.39, 0.3
-            return (*colorsys.hls_to_rgb(h, nl, min(s, 0.4) * 0.7), a)
+            return (*colorsys.hls_to_rgb(h, nl, 0 if grey else min(s, 0.4) * 0.7), a)
         nl = 0.62
-        return (*colorsys.hls_to_rgb(h, nl, min(s, 0.5)), a)
+        return (*colorsys.hls_to_rgb(h, nl, 0 if grey else min(s, 0.5)), a)
     return c
 
 def role_of(prop):
@@ -252,12 +265,23 @@ def build(path):
             if accent and role in ('fg', 'bd'): continue
             changed = [False]
             def sub(m):
-                tok = m.group(0); c = resolve(tok)
+                tok = m.group(0)
+                # A variable already has the right value in both themes: theme.js sets the dark
+                # set from the chosen palette, so leave it instead of baking in the default greens.
+                if tok.startswith('var('): return tok
+                key = norm_colour(tok)
+                # White washes are sheets only when they are backgrounds; as text or a border on
+                # the dark header they should stay white.
+                if key in LIGHT_MAP and (role == 'bg' or not key.startswith('rgba(255,255,255')):
+                    changed[0] = True; return LIGHT_MAP[key]
+                c = resolve(tok)
                 if not c: return tok
                 if dark_brand_bg and role == 'bd' and hls(c)[1] < 0.55: return tok
                 nc = map_color(role, c)
                 if fmt(*nc) == fmt(*c): return tok
-                changed[0] = True; return fmt(*nc)
+                changed[0] = True
+                lit = fmt(*nc)
+                return DARK_MAP.get(norm_colour(lit), lit)
             nv = TOKEN.sub(sub, v)
             if changed[0]: new.append(f'{p}: {nv}')
         if not new: continue
@@ -270,7 +294,8 @@ def build(path):
     # reaches every rule instead of leaving the original colours behind.
     for table in (LIGHT_TO_TOKEN, DARK_TO_TOKEN):
         for literal, token in table.items():
-            text = re.sub(re.escape(literal) + r'\b', token, text, flags=re.I)
+            tail = r'(?![0-9a-fA-F])' if literal.startswith('#') else r'(?![0-9.])'
+            text = re.sub(re.escape(literal) + tail, token, text, flags=re.I)
     return text
 
 if __name__ == '__main__':

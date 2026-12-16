@@ -1339,6 +1339,62 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.locator('#pf-theme').focus(); await page.keyboard.press('Tab');
   const darkFocus = await page.evaluate(() => { const s = getComputedStyle(document.activeElement); return [s.outlineStyle, s.outlineWidth, s.outlineColor]; });
   check(darkFocus[0] === 'solid' && darkFocus[1] === '3px' && darkFocus[2] === 'rgb(110, 207, 147)', 'focus: keyboard ring uses the shared dark-theme style');
+  // Dark surfaces must not inherit Fern's green when another palette (or a neutral one) is chosen.
+  const darkSurfaces = await page.evaluate(() => {
+    const theme = window.mmTheme, presets = theme.presets;
+    // Colour changes ease over 150ms here, so switch the easing off while sampling.
+    const calm = document.createElement('style');
+    calm.textContent = '*,*::before,*::after{transition:none!important;animation:none!important}';
+    document.head.appendChild(calm);
+    const rgb = s => {
+      s = String(s).trim();
+      if (s[0] === '#') {
+        const h = s.length === 4 ? s.slice(1).split('').map(c => c + c).join('') : s.slice(1);
+        return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16));
+      }
+      return (s.match(/[\d.]+/g) || []).map(Number);
+    };
+    const read = sel => rgb(getComputedStyle(document.querySelector(sel)).backgroundColor);
+    // Near-grey counts as neutral: Ink's seeds are #1c1c1e, so a point or two of blue is the palette's own.
+    const neutral = c => Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) <= 4;
+    const redish = c => c[0] > c[1] && c[0] > c[2];
+    const out = {};
+    const look = (name, palette) => {
+      theme.preview(palette);
+      const rootStyle = getComputedStyle(document.documentElement);
+      out[name] = {
+        card: read('#pageSettings .set-card'), button: read('#pageSettings .btn-primary'),
+        header: read('.top-header'), accentLine: rgb(rootStyle.getPropertyValue('--dark-accent-line')),
+        field: read('#pf-theme')
+      };
+    };
+    const p = name => ({ preset: name, primary: presets[name].primary, secondary: presets[name].secondary, tertiary: presets[name].tertiary, accent: presets[name].accent });
+    look('ink', p('mono'));
+    look('black', { preset: 'custom', primary: '#0a0a0a', secondary: '#f2f2f2', tertiary: '#ffffff', accent: '#d0d0d0' });
+    look('red', { preset: 'custom', primary: '#7a1d1d', secondary: '#f5dede', tertiary: '#ffffff', accent: '#ffb3a7' });
+    look('orchid', p('orchid'));
+    look('fern', p('fern'));
+    calm.remove();
+    theme.apply();
+    const ok = (name, key, fn) => fn(out[name][key]);
+    return {
+      blackNeutral: ['card', 'button', 'header', 'accentLine', 'field'].every(k => ok('black', k, neutral)),
+      inkNeutral: ['card', 'button', 'header', 'accentLine', 'field'].every(k => ok('ink', k, neutral)),
+      redCardNeutral: ok('red', 'card', neutral) && ok('red', 'field', neutral),
+      redAccent: ok('red', 'header', redish) && ok('red', 'button', redish) && ok('red', 'accentLine', redish),
+      orchidAccent: neutral(out.orchid.card) && neutral(out.orchid.field) &&
+        out.orchid.header[2] > out.orchid.header[1] && out.orchid.accentLine[2] > out.orchid.accentLine[1],
+      fernAccentGreen: ok('fern', 'button', c => c[1] > c[0] + 20 && c[1] > c[2] + 20) &&
+        ok('fern', 'accentLine', c => c[1] > c[0] + 20 && c[1] > c[2] + 20),
+      out
+    };
+  });
+  check(darkSurfaces.blackNeutral && darkSurfaces.inkNeutral,
+    'theme: a neutral (black or Ink) palette gives neutral grey surfaces in dark mode ' + JSON.stringify(darkSurfaces.out));
+  check(darkSurfaces.redCardNeutral && darkSurfaces.redAccent,
+    'theme: a red custom palette keeps neutral surfaces and a red header, button and focus outline in dark mode ' + JSON.stringify(darkSurfaces.out));
+  check(darkSurfaces.orchidAccent && darkSurfaces.fernAccentGreen,
+    'theme: presets keep their own hue in dark mode and Fern keeps its green accents ' + JSON.stringify(darkSurfaces.out));
   await checkStaticPageTheme('dark');
   check(themeState('a').active.mode === 'dark' &&
     await page.evaluate(() => !localStorage.getItem('mothmate.theme') && !localStorage.getItem('mothmate.palette') &&

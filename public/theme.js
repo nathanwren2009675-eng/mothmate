@@ -204,36 +204,42 @@
       t['--accent-wash'] = at(A, 0.96, 0.5);
 
     } else {
+      // Dark mode: surfaces are neutral grey so no theme inherits another theme's tint (a
+      // black or grey palette stays grey, never green). The header, buttons, control
+      // outlines, focus ring and text accents follow the palette's own hue, and grey or
+      // black seeds give greys. Fern keeps its shipped green ramp below.
+      var fern = p.preset === 'fern';
+      var surf = function (seed, l, cScale) { return fern ? at(seed, l, cScale) : oklchToHex(clamp(l, 0, 1), 0, 0); };
+      var sheet = surf(T, 0.21, 0.35);
       t['--header-bg'] = at(P, 0.20, 1.1);
-      t['--bg-main'] = oklchToHex(0.23, Math.min(S.c * 0.45, 0.035), S.h);
-      t['--green-dark'] = readable(at(P, 0.94, 0.25), at(T, 0.16, 0.4), 7);   // main text
-      t['--green-mid'] = readable(at(P, 0.84, 0.3), at(T, 0.16, 0.4), 4.5);
+      t['--bg-main'] = fern ? oklchToHex(0.23, Math.min(S.c * 0.45, 0.035), S.h) : oklchToHex(0.23, 0, 0);
+      t['--green-dark'] = readable(at(P, 0.94, 0.25), sheet, 7);   // main text
+      t['--green-mid'] = readable(at(P, 0.84, 0.3), sheet, 4.5);
       t['--green-main'] = at(P, 0.72, 0.7);
       t['--green-light'] = at(P, 0.76, 0.6);
       t['--green-bright'] = at(P, 0.66, 0.7);
       t['--green-pale'] = at(P, 0.44, 0.5);
-      t['--green-soft'] = readable(at(P, 0.78, 0.45), at(T, 0.16, 0.4), 4.5);
+      t['--green-soft'] = readable(at(P, 0.78, 0.45), sheet, 4.5);
       t['--green-line'] = at(P, 0.34, 0.4);
       t['--green-wash'] = at(P, 0.26, 0.35);
       t['--lime'] = at(A, Math.max(A.l, 0.82), 0.9);
-      t['--sheet'] = rgba(at(T, 0.21, 0.35), 0.78);
-      t['--sheet-solid'] = at(T, 0.21, 0.35);
-      t['--sheet-line'] = rgba(at(P, 0.38, 0.4), 0.55);
-      t['--field'] = at(T, 0.24, 0.4);
+      t['--sheet'] = rgba(sheet, 0.78);
+      t['--sheet-solid'] = sheet;
+      t['--sheet-line'] = rgba(surf(P, 0.38, 0.4), 0.55);
+      t['--field'] = surf(T, 0.24, 0.4);
       t['--shadow'] = 'rgba(0,0,0,0.45)';
       t['--on-primary'] = readable('#ffffff', at(P, 0.20, 1.1), 4.5);
       t['--on-accent'] = readable(at(P, 0.18, 1), at(A, Math.max(A.l, 0.82), 0.9), 4.5);
-      t['--dark-field'] = at(T, 0.24, 0.4);
-      t['--dark-ink'] = readable(at(P, 0.94, 0.25), at(T, 0.28, 0.35), 7);
-      t['--dark-ink-2'] = readable(at(P, 0.86, 0.3), at(T, 0.28, 0.35), 4.5);
-      t['--dark-ink-3'] = readable(at(P, 0.78, 0.4), at(T, 0.28, 0.35), 4.5);
-      t['--dark-field'] = at(T, 0.24, 0.4);
-      t['--dark-bg-2'] = at(T, 0.18, 0.35);
-      t['--dark-line'] = at(P, 0.36, 0.4);
-      t['--dark-line-2'] = at(P, 0.31, 0.4);
-      t['--dark-line-3'] = at(P, 0.33, 0.4);
-      t['--dark-accent-line'] = readable(at(P, 0.70, 0.6), at(T, 0.21, 0.35), 3);
-      t['--dark-focus'] = readable(at(P, 0.74, 0.6), at(T, 0.21, 0.35), 3);
+      t['--dark-ink'] = readable(at(P, 0.94, 0.25), sheet, 7);
+      t['--dark-ink-2'] = readable(at(P, 0.86, 0.3), sheet, 4.5);
+      t['--dark-ink-3'] = readable(at(P, 0.78, 0.4), sheet, 4.5);
+      t['--dark-field'] = surf(T, 0.24, 0.4);
+      t['--dark-bg-2'] = surf(T, 0.18, 0.35);
+      t['--dark-line'] = surf(P, 0.36, 0.4);
+      t['--dark-line-2'] = surf(P, 0.31, 0.4);
+      t['--dark-line-3'] = surf(P, 0.33, 0.4);
+      t['--dark-accent-line'] = readable(at(P, 0.70, 0.6), sheet, 3);
+      t['--dark-focus'] = readable(at(P, 0.74, 0.6), sheet, 3);
       t['--dark-lock'] = at(A, 0.80, 0.7);
       t['--dark-btn'] = at(P, 0.48, 0.9);
       t['--accent-wash'] = at(A, 0.30, 0.4);
@@ -303,12 +309,14 @@
 
   function apply() {
     var dark = isDark();
-    root.setAttribute('data-theme', dark ? 'dark' : 'light');
-    root.style.colorScheme = dark ? 'dark' : 'light';
     var p = palette();
     var t;
     try { t = tokens(p, dark); } catch (e) { t = tokens(DEFAULT_PALETTE, dark); }
+    // Set the colours before the attribute: anything that reacts to data-theme changing
+    // (a stylesheet, a test, the browser painting) then never sees old colours in the new mode.
     Object.keys(t).forEach(function (k) { root.style.setProperty(k, t[k]); });
+    root.style.colorScheme = dark ? 'dark' : 'light';
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
     var m = document.querySelector('meta[name="theme-color"]');
     if (m) m.setAttribute('content', t['--header-bg']);
   }
