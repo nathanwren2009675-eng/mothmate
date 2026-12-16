@@ -38,14 +38,15 @@ The schema snapshot is regenerated from production with the command at the top o
 ## Automatic daily backup
 
 `.github/workflows/backup.yml` runs the backup plus the restore test daily at 03:17 UTC
-and keeps each dump as a 90-day artifact. Add the `SUPABASE_DB_URL` repository secret,
+and keeps each dump as a 30-day artifact. Add the `SUPABASE_DB_URL` repository secret,
 then run the workflow once by hand to confirm it.
 
 ## Retention
 
 - Local dumps: newest two (pruned by `backup.sh`, `KEEP_DUMPS` to change).
-- GitHub artifacts: 90 days (`retention-days: 90`) — this is the long history. It does not
-  use workspace storage. Until the workflow is running, the local dumps are the only copies.
+- GitHub artifacts: 30 days (`retention-days: 30`) — deliberately the same as the 30-day
+  account purge, so a deleted account does not sit in older dumps. It does not use workspace
+  storage. Until the workflow is running, the local dumps are the only copies.
 - Monthly: download one artifact and run `restore-test.sh` on it, so a backup that has
   never been restored is never relied on.
 - The live database separately purges soft-deleted records and version history after

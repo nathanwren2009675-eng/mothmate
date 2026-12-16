@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=64"></script>
+<script src="/theme.js?v=65"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -120,7 +120,7 @@ nav button.active { color: var(--on-primary); border-bottom-color: var(--on-prim
 .stat-item:nth-child(1) { border-top-color: var(--green-bright); }
 .stat-item:nth-child(2) { border-top-color: var(--lime); }
 .stat-item:nth-child(3) { border-top-color: var(--green-bright); }
-.stat-value { font-size: var(--step-3); font-weight: 700; color: var(--green-dark); margin: 2px 0 0; line-height: 1.2; }
+.stat-value { font-size: var(--step-3); font-weight: 700; color: var(--green-dark); margin: 2px 0 0; line-height: 1.2; overflow-wrap: anywhere; }
 /* Before the first totals arrive the numbers are dots, not a misleading zero. */
 .stat-row[aria-busy="true"] .stat-value { color: var(--muted, var(--green-soft)); font-weight: 500; }
 .stat-label { font-size: 12px; color: var(--green-light); text-transform: uppercase; letter-spacing: 1.5px; }
@@ -161,15 +161,15 @@ nav button.active { color: var(--on-primary); border-bottom-color: var(--on-prim
 }
 #addForm { position: relative; max-width: 980px; margin-top: 10px; background: rgba(255,255,255,0.7); padding: 14px 16px; border-radius: 14px; }
 .form-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px 14px; }
-.field { grid-column: span 3; position: relative; }
+.field { grid-column: span 3; position: relative; min-width: 0; }
 .span-1 { grid-column: span 1; }
 .span-2 { grid-column: span 2; }
 .span-3 { grid-column: span 3; }
 .span-4 { grid-column: span 4; }
 .span-6 { grid-column: span 6; }
-.label-row { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+.label-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 6px; margin-bottom: 6px; }
 .label-row label { margin-bottom: 0; }
-.chips { display: flex; gap: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip {
   background: var(--green-wash);
   border: 1px solid var(--green-line);
@@ -215,6 +215,13 @@ nav button.active { color: var(--on-primary); border-bottom-color: var(--on-prim
 .status { margin-top: 8px; font-size: 14px; min-height: 20px; }
 .error { color: var(--danger); }
 .success { color: var(--header-bg); }
+/* Record form errors: a summary at the top points to each field, whose message sits beside it. */
+.error-summary { margin: 0 0 12px; padding: 10px 14px; border: 2px solid var(--danger); border-radius: 10px; background: var(--danger-bg); color: var(--danger); font-size: 14px; }
+.error-summary strong { display: block; margin-bottom: 2px; }
+.error-summary ul { margin: 0; padding-left: 20px; }
+.error-summary a { color: var(--danger); font-weight: 600; }
+.field-error { margin-top: 4px; color: var(--danger); font-size: 13px; font-weight: 600; line-height: 1.4; }
+.field [aria-invalid="true"], #pageAdd .field [aria-invalid="true"] { border-color: var(--danger); }
 .counts { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0 0 var(--space-3); padding: var(--space-2) var(--space-4); border: 1px solid var(--green-line); border-radius: 10px; background: rgba(255,255,255,0.55); font-size: 14px; }
 .count-total { color: var(--green-mid); }
 .count-filtered { color: var(--header-bg); font-weight: 600; }
@@ -248,7 +255,7 @@ nav button.active { color: var(--on-primary); border-bottom-color: var(--on-prim
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   min-width: 0; height: 38px; padding: 7px 11px; border: 2px solid var(--header-bg);
   border-radius: 10px; background: var(--sheet-solid); color: var(--green-dark); cursor: pointer;
-  font-size: 14px; list-style: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 14px; list-style: none; overflow-wrap: anywhere;
 }
 .multi-filter > summary::-webkit-details-marker { display: none; }
 .multi-filter > summary::after { content: "▾"; flex: 0 0 auto; }
@@ -337,12 +344,17 @@ nav button.active { color: var(--on-primary); border-bottom-color: var(--on-prim
 .row-history:hover { background: var(--green-wash); }
 html[data-theme="dark"] .row-history { color: var(--dark-ink-3); border-color: var(--dark-line); }
 html[data-theme="dark"] .row-history:hover { background: var(--dark-bg-2); }
-.record-card-actions { display: flex; gap: 5px; }
+.record-card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
 .records-table tbody tr.row-selected { background: var(--green-wash); }
 .record-cards { display: none; }
 .record-card { min-width: 0; padding: 12px; border: 1px solid var(--green-line); border-radius: 14px; background: rgba(255,255,255,0.75); }
 .record-card.row-selected { border: 2px solid var(--header-bg); background: var(--green-wash); }
 .record-card-head { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: start; gap: 9px; }
+/* narrow phones and large text: actions drop below the title instead of squeezing it */
+@media (max-width: 420px) {
+  .record-card-head { grid-template-columns: 24px minmax(0, 1fr); }
+  .record-card-actions { grid-column: 2; justify-content: flex-start; }
+}
 .record-card-head input { width: 19px; height: 19px; margin: 3px 0 0; accent-color: var(--green-main); }
 .record-card-date { color: var(--green-mid); font-size: 12px; font-weight: 700; }
 .record-card h3 { margin: 2px 0 0; color: var(--green-dark); font-size: 16px; overflow-wrap: anywhere; }
@@ -390,11 +402,11 @@ html[data-theme="dark"] .row-history:hover { background: var(--dark-bg-2); }
 .modal-detail { margin-top: 12px; padding: 10px 14px; background: var(--green-wash); border-radius: 10px; font-size: 13.5px; color: var(--green-dark); }
 .confirm-field { display: block; margin-top: 14px; font-size: 13px; font-weight: 600; color: var(--green-dark); }
 .confirm-field input {
-  width: 100%; height: 42px; margin-top: 6px; padding: 7px 12px;
+  width: 100%; min-height: 42px; margin-top: 6px; padding: 7px 12px;
   border: 2px solid var(--header-bg); border-radius: 10px; background: var(--sheet-solid); color: var(--green-dark); font-size: 16px;
 }
 .confirm-field input:focus { outline: 3px solid var(--green-dark); outline-offset: 2px; }
-.modal-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 22px; }
+.modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; margin-top: 22px; }
 .dropzone {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
   margin-top: 12px; max-width: 900px; padding: 28px 20px;
@@ -419,7 +431,8 @@ html[data-theme="dark"] .row-history:hover { background: var(--dark-bg-2); }
 .import-mode input { accent-color: var(--header-bg); }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
 .toolbar .clear-btn { margin-bottom: 0; }
-.sort-bar { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 600; color: var(--green-dark); }
+.sort-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; max-width: 100%; font-size: 14px; font-weight: 600; color: var(--green-dark); }
+.sort-bar select { min-width: 0; max-width: 100%; }
 .chips { align-items: center; }
 .lock-btn {
   display: inline-flex; align-items: center; justify-content: center;
@@ -464,6 +477,17 @@ html[data-theme="dark"] .row-history:hover { background: var(--dark-bg-2); }
 body.logged-out > *:not(#authGate) { display: none !important; }
 #authGate { display: none; min-height: 100vh; align-items: center; justify-content: center; padding: 24px; background: var(--header-bg); }
 body.logged-out #authGate { display: flex; }
+/* Loading screen: covers the app from the moment a signed-in session opens it until the
+   records have arrived (app.js adds .records-ready), so a slow account never flashes empty
+   figures. Hidden completely for signed-out visitors. The same card shows "Signing you out"
+   while a sign-out is in progress (body.signing-out), so the app is never left half-usable. */
+#loadScreen { display: none; position: fixed; inset: 0; z-index: 1500; align-items: center; justify-content: center; padding: 24px; background: var(--header-bg); }
+body:not(.logged-out):not(.records-ready) #loadScreen,
+body.signing-out #loadScreen { display: flex; }
+.load-card { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.load-spinner { width: 42px; height: 42px; margin-top: 18px; border-radius: 50%; border: 4px solid var(--green-wash); border-top-color: var(--green-main); animation: load-spin .9s linear infinite; }
+.load-text { margin: 12px 0 0; font-size: 14px; color: var(--green-mid); }
+@keyframes load-spin { to { transform: rotate(360deg); } }
 .auth-card { width: 100%; max-width: 400px; background: var(--sheet-solid); border-radius: 18px; padding: 32px 28px; box-shadow: 0 12px 40px rgba(0,0,0,0.35); }
 .auth-brand { font-size: 28px; font-weight: 700; color: var(--green-dark); }
 .auth-sub { font-size: 13px; color: var(--green-mid); margin-bottom: 22px; }
@@ -621,11 +645,11 @@ dialog[open], .modal-card { transform-origin: center; animation: dialog-in .16s 
   min-width: 0;
 }
 .dash-card + .dash-card { margin-top: var(--space-3); }
-.dash-card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 10px; }
+.dash-card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 10px; }
 .dash-card h3 { font-size: 15px; color: var(--green-dark); font-weight: 600; }
 .month-chart { display: flex; align-items: flex-end; gap: 8px; height: 190px; padding-top: 6px; }
 .mc-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; }
-.mc-val { font-size: 11.5px; font-weight: 700; color: var(--green-main); height: 16px; }
+.mc-val { font-size: 11.5px; font-weight: 700; color: var(--green-main); min-height: 16px; line-height: 1.2; }
 .mc-bar { width: 100%; max-width: 44px; border-radius: 8px 8px 3px 3px; background: var(--green-bright); opacity: .75; min-height: 4px; transition: height .4s ease; }
 .mc-bar.empty { background: var(--green-bright); opacity: .6; }
 .mc-col.now .mc-bar { background: var(--green-main); opacity: 1; }
@@ -634,12 +658,12 @@ dialog[open], .modal-card { transform-origin: center; animation: dialog-in .16s 
 .recent-list li { display: flex; align-items: baseline; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--green-line); font-size: 13.5px; }
 .recent-list li:last-child, .top-list li:last-child { border-bottom: none; }
 .recent-list .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green-bright); flex: none; align-self: center; }
-.recent-list .nm { font-weight: 600; color: var(--green-dark); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-list .nm { font-weight: 600; color: var(--green-dark); min-width: 0; overflow-wrap: anywhere; }
 .recent-list .qty { color: var(--green-soft); font-size: 12px; }
 .recent-list .dt { margin-left: auto; color: var(--green-soft); font-size: 12px; white-space: nowrap; }
 .top-list li { padding: 5px 0; font-size: 13.5px; }
 .top-list .row { display: flex; justify-content: space-between; gap: 8px; }
-.top-list .nm { font-weight: 600; color: var(--green-dark); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-list .nm { font-weight: 600; color: var(--green-dark); min-width: 0; overflow-wrap: anywhere; }
 .top-list .n { color: var(--green-soft); font-size: 12.5px; }
 .top-list .bar { height: 5px; border-radius: 3px; background: var(--green-line); margin-top: 3px; }
 .top-list .bar i { display: block; height: 100%; border-radius: 3px; background: var(--green-bright); }
@@ -843,10 +867,22 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 }
-/* touch screens: every navigation target is at least 44px tall */
+/* touch screens: navigation, row actions, map controls and icon-only buttons keep the 44px tap floor */
 @media (pointer: coarse) {
-  nav button { min-height: 44px; }
-  .header-menu button { min-height: 44px; }
+  nav button, .header-menu button, .row-edit, .row-del, .row-history, .manage-list li button, .row-actions button,
+  .map-mode button, #siteMapSummary button, #siteMap .map-open-site, #siteMap .maplibregl-popup-close-button,
+  .cal-btn, .lock-btn, .menu-toggle, .pw-toggle, .toast button, .chip {
+    min-height: var(--tap-min); min-width: var(--tap-min);
+  }
+  .chip, .pw-toggle, .manage-list li button, .row-actions button { display: inline-flex; align-items: center; justify-content: center; }
+  .cal-btn, .lock-btn, .menu-toggle { width: var(--tap-min); height: var(--tap-min); }
+  .date-wrap input[type="text"] { min-height: var(--tap-min); padding-right: 52px; }
+  /* ordinary buttons and disclosure rows get the same floor on touch */
+  .btn-primary, .btn-secondary, .btn-danger, .btn-ghost, .seg, .clear-btn, .theme-preset, .history-item .btn-secondary,
+  .theme-save .btn-primary, .theme-save .btn-ghost, .theme-saved-actions .btn-ghost,
+  .top-list button.top-site, summary { min-height: var(--tap-min); }
+  .btn-primary, .btn-secondary, .btn-danger, .btn-ghost, .seg { display: inline-flex; align-items: center; justify-content: center; }
+  .top-list button.top-site, summary { display: flex; align-items: center; }
 }
 /* long commentary is easier to read at a sensible measure */
 .page > p, .dash-card > p, .set-card > p { max-width: 72ch; }
@@ -868,6 +904,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 #siteMapSummary { list-style: none; margin: 8px 0 0; padding: 0; max-height: 132px; overflow: auto; }
 #siteMapSummary li { padding: 2px 0; }
 #siteMapSummary button { background: none; border: 0; padding: 0; font: inherit; color: var(--green-main); text-decoration: underline; cursor: pointer; }
+#siteMapSummary button.map-show-all { display: inline-block; margin-top: 4px; padding: 4px 0; font-weight: 600; }
 @media (max-width: 700px) { .map-mode button { min-height: 44px; padding: 8px 12px; } }
 /* Analysis page */
 .analysis-stat { cursor: default; }
@@ -885,6 +922,14 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </head>
 <body class="logged-out">
 <a class="skip-link" href="#main">Skip to main content</a>
+
+<div id="loadScreen">
+  <div class="auth-card load-card" role="status" aria-live="polite">
+    <div class="auth-brand">MothMate</div>
+    <div class="load-spinner" aria-hidden="true"></div>
+    <p class="load-text" id="loadScreenText">Loading your records&hellip;</p>
+  </div>
+</div>
 
 <div id="authGate">
   <div class="auth-card">
@@ -904,7 +949,8 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <div class="auth-field" id="confirmWrap" hidden><label for="auth-confirm">Confirm password</label><div class="pw-wrap"><input id="auth-confirm" type="password" autocomplete="new-password"><button type="button" class="pw-toggle" data-for="auth-confirm" aria-label="Show password" aria-pressed="false">Show</button></div></div>
       <label class="auth-check" id="consentWrap" hidden><input type="checkbox" id="auth-consent"><span>I agree to the <a href="/terms" target="_blank" rel="noopener">Terms of Use</a> and the <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></span></label>
       <button type="submit" class="btn-primary" id="authSubmit">Sign in</button>
-      <p class="auth-forgot" id="forgotWrap"><button type="button" class="link-btn" id="btnForgot">Forgot your password?</button></p>
+      <p class="auth-forgot" id="forgotWrap"><button type="button" class="link-btn" id="btnForgot">Forgot your password?</button> &middot; <button type="button" class="link-btn" id="btnResend">Resend confirmation email</button></p>
+      <p class="auth-forgot" id="backWrap" hidden><button type="button" class="link-btn" id="btnBackSignin">Back to sign in</button></p>
       <p id="authStatus" class="status" role="alert"></p>
     </form>
     <form id="adminOtpForm" hidden>
@@ -1004,7 +1050,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       </div>
       <p class="subtle" id="siteMapStatus" role="status" aria-live="polite">Loading your sites&hellip;</p>
       <div id="siteMap" role="region" aria-label="Map of where species were recorded" aria-describedby="siteMapKeys"></div>
-      <div id="mapLegend" class="map-legend" aria-hidden="true"></div>
+      <div id="mapLegend" class="map-legend" role="note" aria-label="Map legend"></div>
       <p class="subtle" id="siteMapKeys">When the map has focus, the arrow keys move it, plus and minus zoom, and Tab reaches the zoom buttons. Every site and species on the map is also listed below it in text.</p>
       <ul id="siteMapSummary" class="subtle" aria-label="Map summary"></ul>
       <p class="subtle map-note">Tiles from <a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> load with this page, so the provider sees your IP address and the approximate area on screen. Site names and records are never sent to it. <a href="https://openfreemap.org/privacy/" target="_blank" rel="noopener noreferrer">Privacy</a> · <a href="https://openfreemap.org/tos/" target="_blank" rel="noopener noreferrer">Terms</a>. Map rendering: MapLibre GL JS, <a href="/licenses/maplibre-gl.txt">BSD-3-Clause</a>.</p>
@@ -1099,7 +1145,11 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
   </header>
   <div class="preset-bar" id="presetBar" aria-label="Presets"></div>
   <div class="add-layout"><div class="add-main">
-  <form id="addForm" autocomplete="off">
+  <form id="addForm" autocomplete="off" novalidate>
+    <div id="addErrorSummary" class="error-summary" role="alert" tabindex="-1" hidden>
+      <strong>Check these fields before saving:</strong>
+      <ul></ul>
+    </div>
     <div class="group-row" role="group" aria-label="What are you recording?">
       <span class="group-label">Recording:</span>
       <button type="button" class="seg" data-group="Moths" aria-pressed="true">Moths</button>
@@ -1744,7 +1794,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     </div>
     <p class="status" id="bulkEditStatus" role="status"></p>
     <div class="modal-actions">
-      <button type="button" class="btn-secondary" id="bulkEditCancel">Cancel</button>
+      <button type="button" class="btn-secondary" id="bulkEditCancel" data-modal-dismiss>Cancel</button>
       <button type="submit" class="btn-primary" id="bulkEditSave">Apply changes</button>
     </div>
   </form>
@@ -1756,7 +1806,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <p id="confirmMessage"></p>
     <div class="modal-detail" id="confirmDetail" hidden></div>
     <div class="modal-actions">
-      <button type="button" class="btn-secondary" id="confirmCancel">Cancel</button>
+      <button type="button" class="btn-secondary" id="confirmCancel" data-modal-dismiss>Cancel</button>
       <button type="button" class="btn-danger" id="confirmOk">Delete</button>
     </div>
   </div>
@@ -1771,7 +1821,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <input id="bulkDeleteCount" type="text" inputmode="numeric" autocomplete="off">
     </label>
     <div class="modal-actions">
-      <button type="button" class="btn-secondary" id="bulkDeleteCancel">Cancel</button>
+      <button type="button" class="btn-secondary" id="bulkDeleteCancel" data-modal-dismiss>Cancel</button>
       <button type="button" class="btn-danger" id="bulkDeleteConfirm" disabled>Delete records</button>
     </div>
   </div>
@@ -1787,7 +1837,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <span id="fileNameExt">.txt</span>
     </div>
     <div class="modal-actions">
-      <button type="button" class="btn-secondary" id="fileNameCancel">Cancel</button>
+      <button type="button" class="btn-secondary" id="fileNameCancel" data-modal-dismiss>Cancel</button>
       <button type="button" class="btn-primary" id="fileNameOk">Download</button>
     </div>
   </div>
@@ -1800,7 +1850,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <div class="field" style="margin-top:12px"><label for="deleteAccountPassword">Enter your password to confirm</label><input id="deleteAccountPassword" type="password" autocomplete="current-password"></div>
     <p class="status error" id="deleteAccountStatus" role="alert"></p>
     <div class="modal-actions">
-      <button type="button" class="btn-secondary" id="deleteAccountCancel">Cancel</button>
+      <button type="button" class="btn-secondary" id="deleteAccountCancel" data-modal-dismiss>Cancel</button>
       <button type="button" class="btn-danger" id="deleteAccountOk">Schedule deletion</button>
     </div>
   </div>
@@ -1812,7 +1862,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <p class="modal-detail" id="historySubtitle"></p>
     <div class="record-history-list" id="historyModalList"></div>
     <div class="modal-actions">
-      <button type="button" class="btn-secondary" id="historyClose">Close</button>
+      <button type="button" class="btn-secondary" id="historyClose" data-modal-dismiss>Close</button>
     </div>
   </div>
 </div>
@@ -1823,7 +1873,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <div id="deletedRecordsList" class="deleted-records-list"></div>
     <p class="status" id="deletedRecordsModalStatus" role="status"></p>
     <div class="modal-actions">
-      <button type="button" class="btn-secondary" id="deletedRecordsClose">Close</button>
+      <button type="button" class="btn-secondary" id="deletedRecordsClose" data-modal-dismiss>Close</button>
       <button type="button" class="btn-secondary" id="deletedRecordsMore" hidden>Load more</button>
     </div>
   </div>
@@ -1863,6 +1913,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=64"></script>
+<script src="/app.js?v=71"></script>
 </body>
 </html>

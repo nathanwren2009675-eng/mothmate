@@ -19,6 +19,7 @@ Private biological recording app (moths, plants, other wildlife). Node/Express s
 - Dark theme: `public/theme.js` (tiny file in `<head>` that sets `data-theme` before the page draws; remembers Match my device / Light / Dark) and `public/dark.css` / `dark-legal.css`. **The dark CSS is generated**: after changing any colour in the page's `<style>`, run `python3 tools/make-dark.py public/index.html public/dark.css` (and `... public/privacy.html public/dark-legal.css` for the legal pages). Never edit the dark files by hand; special cases go in `EXTRA` inside `tools/make-dark.py`. Then run `test/shots.js` and look at the screens.
 - `public/sw.js`: offline shell only. It must never cache `/api/` (records are private). When the shell changes, bump `CACHE` here **and** `app.js?v=` in `index.html` together, or browsers keep the old script.
 - `public/privacy.html`, `terms.html`: drafts with [BRACKETED] placeholders the owner must fill in.
+- `CHECKLIST.md`: pre-launch build, security, accessibility and performance checklist, limited to what applies to MothMate. Ticked items were seen in the code on 16 Dec 2026, not tested there.
 - `supabase/schema.sql`: full public schema for a fresh database; `supabase/restore-stubs.sql` adds the Supabase-managed `auth` objects a plain restore needs; `supabase/migrations/` holds the versioned changes with matching `down/` rollbacks. `supabase-setup.sql` is the SQL Editor copy of every phase and is safe to re-run.
 - `supabase/migrations/20261212231500_account_sites_and_atomic_records.sql`: Phase 5 schema for account-owned sites, 100 m nearby lookup, aggregated dashboard map data, and atomic site + record creation. Scratch-tested; do not assume production has it until explicitly applied.
 
@@ -43,3 +44,8 @@ List what was changed and tested, what failed, what is unfinished, and the next 
 
 ## NBN Exchange export (Dec 2026)
 - Settings > Your data > File format now has a third option: NBN Exchange (.csv). The column list is `NBN_COLUMNS` in `public/app.js`; change it there if a recorder's import rejects the file. Method, reference and status are folded into Comment, since the format has no columns for them. Dates are ISO; `record_uuid` is the RecordKey, so a resent file updates rather than duplicates. Covered by `npm test`.
+
+## Per-account settings (Dec 2026)
+- Saved lists and view choices (`SYNCED_SETTINGS` in `public/app.js`: prefs, methods, references, presets, sorts, analysis group, dashboard and map choices, exact names, export format) live on the account in `public.account_settings` (service-role only, one JSON row per account) through `GET/PUT /api/settings`. The server validates and clips every field in `cleanSettings`; add new keys there before adding them to `SYNCED_SETTINGS`.
+- The per-account browser copy under `mothmate.u.<id>.*` is only a cache. On load `syncSettingsFromAccount()` uploads local settings if the account has none, otherwise adopts the account copy and reloads once (guarded by a fingerprint in `sessionStorage`); edits push with a 500 ms debounce, retry after 15 s or on `online`, and sign-out flushes a pending save before `clearAuth()` clears all `mothmate.u.<id>.*` keys.
+- Sites and themes keep their own account stores; padlocks are never saved.

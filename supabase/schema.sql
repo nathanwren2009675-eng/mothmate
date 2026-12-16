@@ -1154,10 +1154,10 @@ $$;
 
 
 --
--- Name: revoke_own_sessions(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+-- Name: revoke_own_sessions(uuid, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.revoke_own_sessions(p_user_id uuid, p_keep_session_id uuid DEFAULT NULL::uuid) RETURNS integer
+CREATE FUNCTION public.revoke_own_sessions(p_user_id uuid, p_keep_session_id uuid DEFAULT NULL::uuid, p_session_id uuid DEFAULT NULL::uuid) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
     AS $$
@@ -1171,13 +1171,19 @@ BEGIN
   SELECT s.id, s.user_id, p_user_id, 'self'
   FROM auth.sessions s
   WHERE s.user_id = p_user_id
-    AND (p_keep_session_id IS NULL OR s.id <> p_keep_session_id)
+    AND (
+      (p_session_id IS NOT NULL AND s.id = p_session_id)
+      OR (p_session_id IS NULL AND (p_keep_session_id IS NULL OR s.id <> p_keep_session_id))
+    )
   ON CONFLICT (session_id) DO NOTHING;
   GET DIAGNOSTICS v_count = ROW_COUNT;
 
   DELETE FROM auth.sessions s
   WHERE s.user_id = p_user_id
-    AND (p_keep_session_id IS NULL OR s.id <> p_keep_session_id);
+    AND (
+      (p_session_id IS NOT NULL AND s.id = p_session_id)
+      OR (p_session_id IS NULL AND (p_keep_session_id IS NULL OR s.id <> p_keep_session_id))
+    );
   RETURN v_count;
 END;
 $$;
@@ -1649,6 +1655,18 @@ CREATE TABLE public.themes (
 
 
 --
+-- Name: account_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.account_settings (
+    user_id uuid NOT NULL,
+    settings jsonb DEFAULT '{}'::jsonb NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT account_settings_settings_check CHECK ((jsonb_typeof(settings) = 'object'::text))
+);
+
+
+--
 -- Name: admin_action_confirmations admin_action_confirmations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1782,6 +1800,14 @@ ALTER TABLE ONLY public.taxon_names
 
 ALTER TABLE ONLY public.taxon_names
     ADD CONSTRAINT taxon_names_taxon_id_name_lower_kind_key UNIQUE (taxon_id, name_lower, kind);
+
+
+--
+-- Name: account_settings account_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_settings
+    ADD CONSTRAINT account_settings_pkey PRIMARY KEY (user_id);
 
 
 --
@@ -2041,6 +2067,14 @@ ALTER TABLE ONLY public.taxon_names
 
 
 --
+-- Name: account_settings account_settings_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_settings
+    ADD CONSTRAINT account_settings_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: themes themes_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2159,6 +2193,13 @@ ALTER TABLE public.taxon_names ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY taxon_names_read ON public.taxon_names FOR SELECT TO authenticated USING (true);
+
+
+--
+-- Name: account_settings; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.account_settings ENABLE ROW LEVEL SECURITY;
 
 
 --

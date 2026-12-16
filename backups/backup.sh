@@ -53,7 +53,7 @@ bytes="$(stat -c%s "$file" 2>/dev/null || echo 0)"
   >/dev/null || echo "Warning: the dump is good, but this run could not be recorded (see the Admin page)."
 
 # Retention: the newest KEEP dumps, by date, never by age alone. Daily history lives in the
-# GitHub workflow's artifacts (90 days); keeping weeks of 28 MB dumps in the project fills the
+# GitHub workflow's artifacts (30 days); keeping weeks of 28 MB dumps in the project fills the
 # workspace for no extra safety. The newest dump is never deleted, even if KEEP is 0.
 KEEP="${KEEP_DUMPS:-2}"
 mapfile -t dumps < <(find backups -maxdepth 1 -name 'mothmate-*.sql.gz' -type f -printf '%T@ %p\n' \

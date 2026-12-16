@@ -903,10 +903,14 @@ BEGIN
 END;
 $$;
 
--- A signed-in user ending their own sessions ("sign out everywhere", account deletion).
+-- A signed-in user ending their own sessions ("sign out everywhere", account deletion,
+-- or one chosen device). With p_session_id, only that session ends; otherwise every
+-- session except p_keep_session_id ends (NULL means all of them).
+DROP FUNCTION IF EXISTS public.revoke_own_sessions(uuid, uuid);
 CREATE OR REPLACE FUNCTION public.revoke_own_sessions(
   p_user_id uuid,
-  p_keep_session_id uuid DEFAULT NULL
+  p_keep_session_id uuid DEFAULT NULL,
+  p_session_id uuid DEFAULT NULL
 )
 RETURNS integer
 LANGUAGE plpgsql
@@ -923,13 +927,19 @@ BEGIN
   SELECT s.id, s.user_id, p_user_id, 'self'
   FROM auth.sessions s
   WHERE s.user_id = p_user_id
-    AND (p_keep_session_id IS NULL OR s.id <> p_keep_session_id)
+    AND (
+      (p_session_id IS NOT NULL AND s.id = p_session_id)
+      OR (p_session_id IS NULL AND (p_keep_session_id IS NULL OR s.id <> p_keep_session_id))
+    )
   ON CONFLICT (session_id) DO NOTHING;
   GET DIAGNOSTICS v_count = ROW_COUNT;
 
   DELETE FROM auth.sessions s
   WHERE s.user_id = p_user_id
-    AND (p_keep_session_id IS NULL OR s.id <> p_keep_session_id);
+    AND (
+      (p_session_id IS NOT NULL AND s.id = p_session_id)
+      OR (p_session_id IS NULL AND (p_keep_session_id IS NULL OR s.id <> p_keep_session_id))
+    );
   RETURN v_count;
 END;
 $$;
@@ -1137,14 +1147,14 @@ $$;
 
 REVOKE ALL ON FUNCTION public.list_user_sessions(uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.admin_revoke_user_sessions(uuid, uuid, uuid, text) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.revoke_own_sessions(uuid, uuid) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.revoke_own_sessions(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.admin_set_user_role(uuid, uuid, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.admin_delete_account(uuid, uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.purge_expired_private_data() FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.list_user_sessions(uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.admin_revoke_user_sessions(uuid, uuid, uuid, text) TO service_role;
-GRANT EXECUTE ON FUNCTION public.revoke_own_sessions(uuid, uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION public.revoke_own_sessions(uuid, uuid, uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.admin_set_user_role(uuid, uuid, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.admin_delete_account(uuid, uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.purge_expired_private_data() TO service_role;
@@ -1609,3 +1619,24 @@ ALTER TABLE public.profiles
 INSERT INTO public.schema_migrations (version, name)
 VALUES ('20261215200000', 'account_themes')
 ON CONFLICT (version) DO NOTHING;
+
+-- ============================================================================
+-- Phase 11: per-account app settings
+-- Versioned source: supabase/migrations/20261216140000_account_settings.sql
+-- (Rollback: supabase/migrations/down/20261216140000_down.sql.)
+-- Safe to re-run. Server-only table: RLS on, no browser grants, service_role only.
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.account_settings (
+  user_id    uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  settings   jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(settings) = 'object'),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.account_settings ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.account_settings FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_settings TO service_role;
+
+INSERT INTO public.schema_migrations (version, name)
+VALUES ('20261216140000', 'account_settings')
+ON CONFLICT (version) DO NOTHING;
+

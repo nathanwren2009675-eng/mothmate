@@ -234,6 +234,7 @@ function makeCounter(max, windowMs) {
   };
 }
 const forgotPerEmail = makeCounter(3, 60 * 60 * 1000);   // at most 3 reset emails an hour to any one address
+const resendPerEmail = makeCounter(3, 60 * 60 * 1000);   // at most 3 confirmation emails an hour to any one address
 const resetMailLimiter = makeCounter(20, 60 * 60 * 1000); // admin-triggered reset emails, across all accounts
 const refreshLimiter = rateLimit(120, 15 * 60 * 1000);
 
@@ -534,11 +535,18 @@ app.post('/api/auth/signup', authLimiter, async (req, res) => {
     const { data, error } = await authDb.auth.signUp({ email: email.trim(), password, options });
     const alreadyRegistered = data && data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0;
     if (error || !data || !data.user || alreadyRegistered) {
-      if (error) console.error('Signup error:', error.message);
-      if (error && /signups? not allowed/i.test(error.message || '')) {
+      const message = (error && error.message) || '';
+      if (error) console.error('Signup error:', message);
+      if (/signups? not allowed/i.test(message)) {
         return res.status(403).json({ error: 'New accounts are created by an admin at the moment. Please ask the site owner for an account.' });
       }
-      return res.status(400).json({ error: 'Could not create the account. If you already have one, please sign in.' });
+      if (/rate limit|too many/i.test(message) || (error && error.code === 'over_email_send_rate_limit')) {
+        return res.status(429).json({ error: 'Too many confirmation emails have been sent in the last few minutes. Please wait a while and try again. If you already signed up, use "Resend confirmation email" on the sign-in page.' });
+      }
+      if (alreadyRegistered || /already|registered|exists/i.test(message)) {
+        return res.status(409).json({ error: 'An account with that email already exists. Please sign in, or use "Forgot your password?" if you cannot get in.' });
+      }
+      return res.status(400).json({ error: 'Could not create the account. Please check the details and try again.' });
     }
 
     const profile = { id: data.user.id, username: uname, role: 'user', deletion_requested_at: null };
@@ -557,6 +565,28 @@ app.post('/api/auth/signup', authLimiter, async (req, res) => {
     console.error('Signup error:', err);
     res.status(500).json({ error: 'Something went wrong. Please try again.' });
   }
+});
+
+// Send a fresh confirmation link to someone who signed up but has not confirmed yet.
+// The answer is the same whether or not the address has an account, so it cannot be used
+// to find out who is registered. Only a rate-limited mail service gets a different reply.
+app.post('/api/auth/resend-confirmation', authLimiter, async (req, res) => {
+  try {
+    const email = String((req.body || {}).email || '').trim();
+    if (!EMAIL_RE.test(email) || email.length > 320) return res.status(400).json({ error: 'Please enter a valid email address.' });
+    if (!resendPerEmail(email.toLowerCase())) {
+      return res.status(429).json({ error: 'Too many confirmation emails have been requested for that address. Please wait a few minutes and try again.' });
+    }
+    const options = SITE_URL ? { emailRedirectTo: SITE_URL } : {};
+    const { error } = await authDb.auth.resend({ type: 'signup', email, options });
+    if (error) {
+      console.error('Resend confirmation failed:', error.message);
+      if (/rate limit|too many/i.test(error.message || '') || error.code === 'over_email_send_rate_limit') {
+        return res.status(429).json({ error: 'The email service is limiting how often messages can be sent. Please wait a while and try again.' });
+      }
+    }
+  } catch (err) { console.error('Resend confirmation error:', err.message); }
+  res.json({ success: true });
 });
 
 // Sign in with an email address OR a username
@@ -1028,13 +1058,24 @@ app.post('/api/auth/delete-account', authLimiter, requireAuth, async (req, res) 
 
 app.post('/api/auth/cancel-account-deletion', authLimiter, requireAuthAllowPending, async (req, res) => {
   try {
+    // Nothing scheduled: the account is already active, so say so instead of reporting an error.
+    if (!req.profile || !req.profile.deletion_requested_at) {
+      return res.json({ success: true, restored: false });
+    }
     const { error } = await dataDb.rpc('cancel_account_deletion', { p_user_id: req.user.id });
-    if (error) throw error;
+    if (error) {
+      const message = error.message || '';
+      if (/no pending account deletion/i.test(message)) return res.json({ success: true, restored: false });
+      if (/recovery period has expired/i.test(message)) {
+        return res.status(400).json({ error: 'The 30-day recovery period has expired. The account can no longer be restored.' });
+      }
+      throw error;
+    }
     dropLoadCache(req.user.id);
-    res.json({ success: true });
+    res.json({ success: true, restored: true });
   } catch (err) {
-    console.error('Account deletion recovery failed:', err);
-    res.status(400).json({ error: 'Could not restore the account. The 30-day recovery period may have expired.' });
+    console.error('Account deletion recovery failed:', err.message);
+    res.status(500).json({ error: 'Could not restore the account. Please try again.' });
   }
 });
 
@@ -1215,15 +1256,17 @@ app.post('/api/admin/users/:userId/password-reset', adminLimiter, requireAuth, r
     const { data: found, error: findErr } = await dataDb.auth.admin.getUserById(targetUserId);
     if (findErr) throw findErr;
     const email = found && found.user && found.user.email;
-    let sent = false;
+    let sent = false, reason = email ? 'send_failed' : 'no_email';
     if (email) {
       const options = SITE_URL ? { redirectTo: SITE_URL } : {};
       const { error } = await authDb.auth.resetPasswordForEmail(email, options);
-      if (error) console.error('Admin password reset email failed:', error.message);
-      else sent = true;
+      if (error) {
+        console.error('Admin password reset email failed:', error.message);
+        if (/rate limit|too many/i.test(error.message || '') || error.code === 'over_email_send_rate_limit') reason = 'throttled';
+      } else { sent = true; reason = ''; }
     }
     await writeAdminAudit(req.user.id, targetUserId, sent ? 'password_reset_sent' : 'password_reset_failed');
-    res.json({ success: true, sent });
+    res.json({ success: true, sent, reason });
   } catch (err) {
     console.error('Admin password reset failed:', err);
     res.status(500).json({ error: 'Could not send a reset email for that account.' });
@@ -1275,13 +1318,14 @@ app.post('/api/admin/users/:userId/sessions/revoke', adminLimiter, requireAuth, 
 // Everything an ordinary user owns, for their own download.
 app.get('/api/account/export', requireAuth, async (req, res) => {
   try {
-    const [records, sites, themeData] = await Promise.all([fetchAllRecords(req.user.id), adminSites(req.user.id), accountThemes(req.user.id)]);
+    const [records, sites, themeData, settingsData] = await Promise.all([fetchAllRecords(req.user.id), adminSites(req.user.id), accountThemes(req.user.id), accountSettings(req.user.id)]);
     const sitesById = new Map(sites.map(s => [s.id, s]));
     res.json({
       exported_at: new Date().toISOString(),
       account: publicUser(req.user, req.profile),
       sites,
       themes: themeData.themes,
+      settings: settingsData.settings,
       count: records.length,
       records: records.map(r => withSite(r, sitesById))
     });
@@ -1627,6 +1671,104 @@ app.put('/api/theme', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('Theme choice save failed:', err);
     res.status(500).json({ error: 'Could not save the theme choice.' });
+  }
+});
+
+// ---- per-account app settings (methods, references, presets, form defaults, view choices) ----
+// Stored as one JSON object per account. Every value is checked here and clipped to a fixed
+// shape, so a bad or oversized request can never store anything unexpected.
+const SETTINGS_GROUPS = ['Moths', 'Plants', 'Other wildlife'];
+const SETTINGS_SORT_FIELDS = ['date', 'taxon', 'common', 'quantity', 'location', 'recorder', 'method', 'stage', 'status',
+  'reference', 'sex', 'vice_county', 'grid_reference', 'determiner', 'code'];
+const SETTINGS_SITE_SORTS = ['name', 'grid', 'vc', 'count'];
+const settingsText = (v, max = 300) => typeof v === 'string' ? v.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, max) : '';
+function settingsList(v, max = 500) {
+  if (!Array.isArray(v)) return null;
+  const out = [];
+  v.slice(0, max).forEach(item => { const s = settingsText(item); if (s && !out.includes(s)) out.push(s); });
+  return out;
+}
+function cleanPresetSettings(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const id = typeof raw.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(raw.id) ? raw.id : '';
+  const name = settingsText(raw.name, 120);
+  if (!id || !name) return null;
+  return { id, name, method: settingsText(raw.method), site: settingsText(raw.site), recorder: settingsText(raw.recorder),
+    determiner: settingsText(raw.determiner), sex: settingsText(raw.sex, 40), stage: settingsText(raw.stage, 60),
+    status: settingsText(raw.status, 60), date: raw.date === 'yesterday' ? 'yesterday' : 'today' };
+}
+function cleanSettings(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'Invalid settings.' };
+  const out = {}, has = key => Object.prototype.hasOwnProperty.call(raw, key);
+  for (const key of ['methods', 'references']) {
+    if (!has(key)) continue;
+    const list = settingsList(raw[key]);
+    if (!list) return { error: `Invalid ${key} list.` };
+    out[key] = list;
+  }
+  if (has('presets')) {
+    if (!Array.isArray(raw.presets)) return { error: 'Invalid presets list.' };
+    out.presets = raw.presets.slice(0, 200).map(cleanPresetSettings).filter(Boolean);
+  }
+  if (has('prefs')) {
+    const p = raw.prefs;
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return { error: 'Invalid default settings.' };
+    out.prefs = {
+      group: SETTINGS_GROUPS.includes(p.group) ? p.group : 'Moths',
+      recorder: settingsText(p.recorder), determiner: settingsText(p.determiner), method: settingsText(p.method),
+      density: p.density === 'compact' ? 'compact' : 'comfortable',
+      size: ['normal', 'large', 'xlarge'].includes(p.size) ? p.size : 'normal',
+      idle: ['0', '15', '60', '240', '480'].includes(String(p.idle)) ? String(p.idle) : '480'
+    };
+  }
+  for (const key of ['sort', 'siteSort']) {
+    if (!has(key)) continue;
+    const v = raw[key];
+    const fields = key === 'sort' ? SETTINGS_SORT_FIELDS : SETTINGS_SITE_SORTS;
+    if (!v || typeof v !== 'object' || !fields.includes(v.field) || !['asc', 'desc'].includes(v.dir)) return { error: 'Invalid sort setting.' };
+    out[key] = { field: v.field, dir: v.dir };
+  }
+  for (const [key, allowed] of [['analysisGroup', ['', ...SETTINGS_GROUPS]], ['dashGroup', ['', ...SETTINGS_GROUPS]],
+    ['dashMetric', ['records', 'moths', 'species']], ['dashSpeciesMetric', ['records', 'moths']], ['mapMode', ['richness', 'first']],
+    ['exportFormat', ['tsv', 'csv', 'nbn']]]) {
+    if (!has(key)) continue;
+    if (!allowed.includes(raw[key])) return { error: `Invalid ${key} setting.` };
+    out[key] = raw[key];
+  }
+  if (has('exactNames')) {
+    if (typeof raw.exactNames !== 'boolean') return { error: 'Invalid name matching setting.' };
+    out.exactNames = raw.exactNames;
+  }
+  return { value: out };
+}
+async function accountSettings(userId) {
+  const { data, error } = await dataDb.from('account_settings').select('settings, updated_at').eq('user_id', userId).maybeSingle();
+  if (error) throw error;
+  const settings = data && data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings) ? data.settings : {};
+  return { settings, updatedAt: data ? data.updated_at : null };
+}
+app.get('/api/settings', requireAuth, async (req, res) => {
+  try {
+    res.json(await accountSettings(req.user.id));
+  } catch (err) {
+    console.error('Settings load failed:', err.message);
+    res.status(500).json({ error: 'Could not load your settings.' });
+  }
+});
+app.put('/api/settings', requireAuth, async (req, res) => {
+  try {
+    const clean = cleanSettings(req.body && req.body.settings);
+    if (clean.error) return res.status(400).json({ error: clean.error });
+    const current = await accountSettings(req.user.id);
+    const settings = { ...current.settings, ...clean.value };
+    const updatedAt = new Date().toISOString();
+    const { error } = await dataDb.from('account_settings')
+      .upsert({ user_id: req.user.id, settings, updated_at: updatedAt }, { onConflict: 'user_id' });
+    if (error) throw error;
+    res.json({ settings, updatedAt });
+  } catch (err) {
+    console.error('Settings save failed:', err.message);
+    res.status(500).json({ error: 'Could not save your settings.' });
   }
 });
 
@@ -2411,11 +2553,23 @@ app.patch('/api/records/:id', requireAuth, async (req, res) => {
 
 // Batch import — adds records, never deletes anything
 const importing = new Set();   // user ids with an import running (one at a time, so a few big uploads can't fill the server's memory)
+const importsPerAccount = makeCounter(6, 15 * 60 * 1000);   // at most 6 import requests per account per 15 minutes
+const IMPORT_TIMEOUT_MS = Number(process.env.IMPORT_TIMEOUT_MS) || 5 * 60 * 1000;
 function oneImportAtATime(req, res, next) {
   const uid = req.user.id;
   if (importing.has(uid)) return res.status(429).json({ success: false, error: 'An import is already running. Please wait for it to finish.' });
+  if (!importsPerAccount(uid)) return res.status(429).json({ success: false, error: 'Too many imports. Please wait a few minutes and try again.' });
   importing.add(uid);
-  res.on('close', () => importing.delete(uid));
+  // Bound how long one request can hold the slot and the parsed JSON. The database transaction
+  // still finishes or rolls back on its own; repeating the import is safe because record_uuid
+  // clashes are skipped.
+  const timer = setTimeout(() => {
+    if (!res.headersSent) res.status(503).json({ success: false, error: 'The import is taking too long. Check what was added before trying again.' });
+  }, IMPORT_TIMEOUT_MS);
+  timer.unref();
+  const release = () => { clearTimeout(timer); importing.delete(uid); };
+  res.on('finish', release);
+  res.on('close', release);
   next();
 }
 app.post('/api/records/batch', requireAuth, oneImportAtATime, bigJson, async (req, res) => {

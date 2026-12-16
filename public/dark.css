@@ -45,6 +45,11 @@ html[data-theme="dark"] .btn-ghost { color: var(--dark-ink); }
 html[data-theme="dark"] .btn-ghost:hover { color: var(--dark-ink); }
 html[data-theme="dark"] .error { color: var(--danger); }
 html[data-theme="dark"] .success { color: var(--dark-ink); }
+html[data-theme="dark"] .error-summary { border: 2px solid #cf736e; background: #2a1917; color: var(--danger); }
+html[data-theme="dark"] .error-summary a { color: var(--danger); }
+html[data-theme="dark"] .field-error { color: var(--danger); }
+html[data-theme="dark"] .field [aria-invalid="true"],
+html[data-theme="dark"] #pageAdd .field [aria-invalid="true"] { border-color: #cf736e; }
 html[data-theme="dark"] .counts { border: 1px solid var(--dark-line-2); background: rgba(20,40,28,0.55); }
 html[data-theme="dark"] .count-total { color: var(--dark-ink-2); }
 html[data-theme="dark"] .count-filtered { color: var(--dark-ink); }
@@ -140,6 +145,8 @@ html[data-theme="dark"] .field input.locked,
 html[data-theme="dark"] .field textarea.locked { background: #242715; border-color: var(--dark-lock); }
 html[data-theme="dark"] .manage-list li { border-bottom: 1px solid var(--dark-line-2); }
 html[data-theme="dark"] .manage-list li button { color: var(--danger); }
+html[data-theme="dark"] .load-spinner { border: 4px solid #223c2e; border-top-color: var(--dark-focus); }
+html[data-theme="dark"] .load-text { color: var(--dark-ink-2); }
 html[data-theme="dark"] .auth-card { background: var(--dark-field); }
 html[data-theme="dark"] .auth-brand { color: var(--dark-ink); }
 html[data-theme="dark"] .auth-sub { color: var(--dark-ink-2); }

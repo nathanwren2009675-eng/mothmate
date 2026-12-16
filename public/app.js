@@ -4,6 +4,20 @@ const LOCAL_DELETION_PREFIX = 'mothmate.accountDeletion.';
 const NOTICE_KEY = 'mothmate.notice';
 const IDLE_MS = 30 * 60 * 1000;   // same limit the server enforces
 const ACCOUNT_RECOVERY_MS = 30 * 24 * 60 * 60 * 1000;
+// crypto.randomUUID only exists in secure contexts (HTTPS or localhost). Build a UUID v4
+// from crypto.getRandomValues instead so saving and importing still work over plain HTTP.
+function newUuid() {
+  if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+    try { return window.crypto.randomUUID(); } catch (err) { /* fall through to the manual version */ }
+  }
+  const b = new Uint8Array(16);
+  if (window.crypto && typeof window.crypto.getRandomValues === 'function') window.crypto.getRandomValues(b);
+  else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const hex = Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 function readAuth() {
   try {
     const a = JSON.parse(localStorage.getItem(AUTH_KEY));
@@ -13,7 +27,22 @@ function readAuth() {
 function storeAuth(a) {
   try { localStorage.setItem(AUTH_KEY, JSON.stringify({ access_token: a.access_token, refresh_token: a.refresh_token, expires_at: a.expires_at, user: a.user })); } catch {}
 }
-function clearAuth() { try { localStorage.removeItem(AUTH_KEY); } catch {} }
+// Everything remembered for one account on this browser: settings and theme first-paint copy.
+// Signing out removes all of it, so the next person on a shared computer sees nothing.
+function clearAccountLocalKeys(userId) {
+  try {
+    const prefix = 'mothmate.u.' + userId + '.';
+    Object.keys(localStorage).filter(key => key.startsWith(prefix)).forEach(key => localStorage.removeItem(key));
+  } catch {}
+}
+function clearAuth() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(AUTH_KEY) || 'null');
+    if (saved && saved.user && saved.user.id) clearAccountLocalKeys(saved.user.id);
+  } catch {}
+  try { sessionStorage.removeItem('mothmate.settingsAdopted'); } catch {}
+  try { localStorage.removeItem(AUTH_KEY); } catch {}
+}
 function clearExpiredLocalAccountData() {
   try {
     Object.keys(localStorage).filter(key => key.startsWith(LOCAL_DELETION_PREFIX)).forEach(key => {
@@ -75,6 +104,7 @@ if (auth) {
       ['sites', 'methods', 'locks', 'sort'].forEach(k => {
         const old = localStorage.getItem('mothmate.' + k);
         if (old !== null && localStorage.getItem(NS + k) === null) localStorage.setItem(NS + k, old);
+        if (old !== null) localStorage.removeItem('mothmate.' + k);   // don't leave the old copy behind on a shared computer
       });
       localStorage.setItem('mothmate.legacyMigrated', '1');
     }
@@ -106,10 +136,37 @@ function refreshSession() {
   }
   return refreshPromise;
 }
-function forceSignOut() { clearAuth(); location.reload(); }
+// Puts the loading card into sign-out mode so the app is covered while the session ends.
+function showSigningOut() {
+  const label = document.getElementById('loadScreenText');
+  if (label) label.textContent = 'Signing you out…';
+  document.body.classList.add('signing-out');
+  clearTimeout(loadScreenTimer);
+}
+// Shows the card straight away, tells the server if asked, then returns to the sign-in page.
+// The request is given a few seconds at most, so a slow network can't leave the card stuck.
+async function signOut(endpoint) {
+  if (document.body.classList.contains('signing-out')) return;
+  showSigningOut();
+  // A setting edited just before signing out may still be waiting on the short save delay.
+  // Send it now, but never let a stalled save hold up the sign-out card for more than a second.
+  if (localStorage.getItem(NS + 'settingsPending')) {
+    await Promise.race([pushSettings(), new Promise(resolve => setTimeout(resolve, 1000))]);
+  }
+  if (endpoint) {
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), 4000);
+    try { await authFetch(endpoint, { method: 'POST', signal: stop.signal }); } catch {}
+    clearTimeout(timer);
+  }
+  clearAuth();
+  location.reload();
+}
+function forceSignOut() { showSigningOut(); clearAuth(); location.reload(); }
 // The server ended the session because it went unused. Say why on the sign-in page.
 function signedOutForIdle() {
   try { localStorage.setItem(NOTICE_KEY, 'idle'); } catch {}
+  showSigningOut();
   clearAuth();
   location.reload();
   return false;
@@ -140,7 +197,7 @@ function showTempPasswordChange() {
   if (tempPasswordWired) return;
   tempPasswordWired = true;
   const status = document.getElementById('tpStatus');
-  document.getElementById('tpSignOut').onclick = () => { clearAuth(); location.reload(); };
+  document.getElementById('tpSignOut').onclick = () => signOut();
   document.getElementById('tempPasswordForm').onsubmit = async event => {
     event.preventDefault();
     const current = document.getElementById('tp-current').value, password = document.getElementById('tp-new').value;
@@ -156,7 +213,7 @@ function showTempPasswordChange() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not change the password.');
       try { sessionStorage.setItem('mothmate.passwordNotice', 'Your password has been changed. Please sign in with your new one.'); } catch {}
-      clearAuth(); location.reload();
+      await signOut();
     } catch (error) { flash(status, error.message, true); button.disabled = false; }
   };
 }
@@ -198,10 +255,7 @@ async function authFetch(url, opts = {}) {
     idleReset();
     if (accountPending) showAccountRecovery(auth.user.deletion_requested_at);
     if (auth.user.must_change_password) showTempPasswordChange();
-    document.getElementById('btnSignOut').onclick = async () => {
-      try { await authFetch('/api/auth/signout', { method: 'POST' }); } catch {}
-      clearAuth(); location.reload();
-    };
+    document.getElementById('btnSignOut').onclick = () => signOut('/api/auth/signout');
     document.getElementById('accountRecoverySignOut').onclick = () => document.getElementById('btnSignOut').click();
     document.getElementById('cancelAccountDeletion').onclick = async () => {
       const button = document.getElementById('cancelAccountDeletion');
@@ -247,7 +301,7 @@ async function authFetch(url, opts = {}) {
           localStorage.setItem(LOCAL_DELETION_PREFIX + auth.user.id, data.deletion_requested_at || new Date().toISOString());
           sessionStorage.setItem('mothmate.accountDeletionNotice', 'Account deletion is scheduled. Sign in within 30 days to restore your account and records.');
         } catch (storageErr) { console.warn('Could not save local account-deletion notice:', storageErr); }
-        clearAuth(); location.reload();
+        await signOut();
       } catch (err) {
         dstatus.className = 'status error'; dstatus.textContent = err.message; dok.disabled = false;
       }
@@ -271,35 +325,39 @@ async function authFetch(url, opts = {}) {
   const show = (id, on) => { document.getElementById(id).hidden = !on; };
   const HINTS = {
     forgot: 'Enter the email you signed up with and we will send you a link to choose a new password.',
-    reset: 'Choose a new password for your account.'
+    reset: 'Choose a new password for your account.',
+    resend: 'Enter the email you signed up with and we will send a new confirmation link.'
   };
   let signupsAllowed = true;   // set to false once the server reports self sign-up is off
   function setMode(m) {
     if (m === 'signup' && !signupsAllowed) m = 'signin';
     mode = m;
-    const signup = m === 'signup', signin = m === 'signin', forgot = m === 'forgot', reset = m === 'reset';
+    const signup = m === 'signup', signin = m === 'signin', forgot = m === 'forgot', reset = m === 'reset', resend = m === 'resend';
     document.getElementById('tabSignin').classList.toggle('active', signin);
     document.getElementById('tabSignup').classList.toggle('active', signup);
     show('usernameWrap', signup);
     show('emailWrap', !reset);
-    show('passwordWrap', !forgot);
+    show('passwordWrap', !forgot && !resend);
     show('confirmWrap', signup || reset);
     show('consentWrap', signup);
     show('forgotWrap', signin);
+    show('backWrap', resend);
     const hint = document.getElementById('authHint');
     hint.hidden = !HINTS[m]; hint.textContent = HINTS[m] || '';
     const idInput = document.getElementById('auth-email');
-    idInput.type = (signup || forgot) ? 'email' : 'text';
-    idInput.autocomplete = (signup || forgot) ? 'email' : 'username';
-    document.getElementById('emailLabel').textContent = (signup || forgot) ? 'Email' : 'Email or username';
+    idInput.type = (signup || forgot || resend) ? 'email' : 'text';
+    idInput.autocomplete = (signup || forgot || resend) ? 'email' : 'username';
+    document.getElementById('emailLabel').textContent = (signup || forgot || resend) ? 'Email' : 'Email or username';
     document.getElementById('passwordLabel').textContent = reset ? 'New password' : 'Password';
-    document.getElementById('authSubmit').textContent = signup ? 'Create account' : forgot ? 'Send reset link' : reset ? 'Set new password' : 'Sign in';
+    document.getElementById('authSubmit').textContent = signup ? 'Create account' : forgot ? 'Send reset link' : resend ? 'Resend confirmation email' : reset ? 'Set new password' : 'Sign in';
     pw.autocomplete = (signup || reset) ? 'new-password' : 'current-password';
     status.textContent = ''; status.className = 'status';
   }
   document.getElementById('tabSignin').onclick = () => setMode('signin');
   document.getElementById('tabSignup').onclick = () => setMode('signup');
   document.getElementById('btnForgot').onclick = () => setMode('forgot');
+  document.getElementById('btnResend').onclick = () => setMode('resend');
+  document.getElementById('btnBackSignin').onclick = () => setMode('signin');
   document.querySelectorAll('.pw-toggle').forEach(b => b.onclick = () => {
     const input = document.getElementById(b.dataset.for);
     const reveal = input.type === 'password';
@@ -433,6 +491,17 @@ async function authFetch(url, opts = {}) {
       finally { btn.disabled = false; }
       return;
     }
+    if (mode === 'resend') {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { status.textContent = 'Please enter a valid email address.'; return; }
+      btn.disabled = true; status.className = 'status'; status.textContent = 'Sending...';
+      try {
+        await postJSON('/api/auth/resend-confirmation', { email });
+        status.className = 'status success';
+        status.textContent = 'If that email is waiting for confirmation, a new link is on its way. Check your inbox and spam folder.';
+      } catch (err) { status.className = 'status error'; status.textContent = err.message; }
+      finally { btn.disabled = false; }
+      return;
+    }
     if (mode === 'reset') {
       if (password.length < 8) { status.textContent = 'Password must be at least 8 characters.'; return; }
       if (password !== confirmPw.value) { status.textContent = 'The two passwords do not match.'; return; }
@@ -494,6 +563,13 @@ let allRecords = [];
 let recordsLoaded = false, recordsPromise = null;   // the full list is fetched on first use
 let dashData = null;                                  // totals from /api/dashboard
 let recordsLoading = false;
+let loadScreenTimer = null;
+// The loading screen is CSS-driven: body:not(.logged-out):not(.records-ready) shows it.
+// Hide it once the first load settles (or fails), so it can never leave the app covered.
+function markRecordsReady() {
+  clearTimeout(loadScreenTimer);
+  document.body.classList.add('records-ready');
+}
 let recordsLoadFailed = false;   // true after a failed first load, so the table keeps showing the error and Try again button   // true while the first load runs, so the table shows placeholders instead of "no records"
 let editingRecordId = null;
 let editingRecordVersion = null;   // the version the edit form was opened with
@@ -665,6 +741,103 @@ function loadJSON(key, fallback) {
 }
 function saveJSON(key, val) {
   try { localStorage.setItem(key, JSON.stringify(val)); } catch {}
+  if (auth && SYNCED_SETTINGS.some(name => key === NS + name)) queueSettingsPush();
+}
+
+// ----- account settings sync -------------------------------------------------------------
+// These live on the account (GET/PUT /api/settings). The per-account browser copy is only a
+// cache so the page paints at once and keeps working offline; changes are pushed to the
+// server and another device picks them up on its next load. Sites and themes have their own
+// account stores; padlocks are never saved.
+const SYNCED_SETTINGS = ['prefs', 'methods', 'references', 'presets', 'sort', 'siteSort', 'analysisGroup',
+  'dashGroup', 'dashMetric', 'dashSpeciesMetric', 'mapMode', 'exactNames', 'exportFormat'];
+let settingsPushTimer = null, settingsAdopting = false, settingsPushing = false, settingsVersion = 0;
+
+function localSettings() {
+  const out = {};
+  SYNCED_SETTINGS.forEach(name => {
+    const raw = localStorage.getItem(NS + name);
+    if (raw === null) return;
+    try { out[name] = JSON.parse(raw); } catch {}
+  });
+  return out;
+}
+function sortedSettings(value) {
+  if (Array.isArray(value)) return '[' + value.map(sortedSettings).join(',') + ']';
+  if (value && typeof value === 'object') return '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + sortedSettings(value[k])).join(',') + '}';
+  return JSON.stringify(value);
+}
+// Short fingerprint so the "already adopted" guard in sessionStorage holds no settings values.
+function settingsFingerprint(text) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+function scheduleSettingsPush(delay) {
+  clearTimeout(settingsPushTimer);
+  settingsPushTimer = setTimeout(pushSettings, delay);
+}
+function queueSettingsPush() {
+  if (!auth || settingsAdopting) return;
+  settingsVersion++;   // identifies this edit, so a slow save can't clear a newer one's mark
+  try { localStorage.setItem(NS + 'settingsPending', '1'); } catch {}
+  scheduleSettingsPush(500);
+}
+async function pushSettings() {
+  clearTimeout(settingsPushTimer); settingsPushTimer = null;
+  if (!auth || settingsAdopting) return;
+  // Never let two saves overlap: the older request could reach the server last and undo a newer edit.
+  if (settingsPushing) { scheduleSettingsPush(100); return; }
+  settingsPushing = true;
+  const version = settingsVersion;
+  try {
+    const res = await authFetch('/api/settings', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings: localSettings() })
+    });
+    if (!res.ok) throw new Error('save failed');
+    if (version === settingsVersion) { try { localStorage.removeItem(NS + 'settingsPending'); } catch {} }
+  } catch (err) {
+    // Keep the pending mark and try again shortly; local changes are still safe in the browser.
+    if (version === settingsVersion) scheduleSettingsPush(15000);
+  } finally {
+    settingsPushing = false;
+    if (version !== settingsVersion && localStorage.getItem(NS + 'settingsPending')) scheduleSettingsPush(100);
+  }
+}
+window.addEventListener('online', () => { if (auth && localStorage.getItem(NS + 'settingsPending')) pushSettings(); });
+
+// On sign-in: the account is the source of truth. First time (server empty) uploads what this
+// browser already had; otherwise adopts the account's settings and reloads once so every part
+// of the page starts from them. If a save is still pending, local changes win and are pushed.
+async function syncSettingsFromAccount() {
+  if (!auth) return;
+  if (localStorage.getItem(NS + 'settingsPending')) { pushSettings(); return; }
+  let data;
+  try {
+    const res = await authFetch('/api/settings');
+    if (!res.ok) return;
+    data = await res.json();
+  } catch { return; }
+  const remote = data && data.settings;
+  if (!remote || typeof remote !== 'object' || Array.isArray(remote)) return;
+  if (!Object.keys(remote).length) {
+    if (Object.keys(localSettings()).length) queueSettingsPush();
+    return;
+  }
+  if (sortedSettings(remote) === sortedSettings(localSettings())) return;
+  // If we already adopted this exact server copy and something still differs, don't reload in a loop.
+  const remoteKey = sortedSettings(remote), mark = settingsFingerprint(remoteKey);
+  if (sessionStorage.getItem('mothmate.settingsAdopted') === mark) return;
+  settingsAdopting = true;
+  try {
+    SYNCED_SETTINGS.forEach(name => {
+      if (Object.prototype.hasOwnProperty.call(remote, name)) localStorage.setItem(NS + name, JSON.stringify(remote[name]));
+      else localStorage.removeItem(NS + name);
+    });
+    sessionStorage.setItem('mothmate.settingsAdopted', mark);
+  } catch { settingsAdopting = false; return; }
+  location.reload();
 }
 
 // ========== SAVE & LOAD FROM SERVER ==========
@@ -682,7 +855,7 @@ async function saveRecords(records) {
 }
 
 async function createRecordWithSite(record, siteId, newSite) {
-  const recordUuid = record.record_uuid || crypto.randomUUID();
+  const recordUuid = record.record_uuid || newUuid();
   const res = await authFetch('/api/records/create', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1005,28 +1178,31 @@ function mapLegend(bands) {
   ).join('');
 }
 
-function mapSummary(payload) {
+let mapSummaryPayload = null, mapSummaryExpanded = false;
+function mapSummary(payload, keepExpanded = false) {
   const list = document.getElementById('siteMapSummary');
   if (!list) return;
+  if (payload) mapSummaryPayload = payload;
+  if (!keepExpanded) mapSummaryExpanded = false;
+  if (!mapSummaryPayload) return;
+  const data = mapSummaryPayload;
   const openButton = (name, label) =>
     `<button type="button" data-site="${escapeHtml(name)}" class="map-open">${escapeHtml(label)}</button>`;
-  if (mapMode === 'first') {
-    const rows = payload.records.slice().sort((a, b) => String(b.firstDate).localeCompare(String(a.firstDate)));
-    const shown = rows.slice(0, 12);
-    list.innerHTML = shown.length
-      ? `<li><strong>Latest first records</strong></li>` + shown.map(row =>
-        `<li>${escapeHtml(row.taxon)}${row.common ? ` (${escapeHtml(row.common)})` : ''} in ${escapeHtml(formatMapDate(row.firstDate))} at ${openButton(row.name, row.name)}</li>`
-      ).join('') + (rows.length > shown.length ? `<li>${(rows.length - shown.length).toLocaleString()} more species are on the map.</li>` : '')
-      : '';
-    return;
-  }
-  const rows = payload.sites.slice().sort((a, b) => b.speciesCount - a.speciesCount || b.recordCount - a.recordCount);
-  const shown = rows.slice(0, 12);
-  list.innerHTML = shown.length
-    ? `<li><strong>Sites with the most species</strong></li>` + shown.map(site =>
-      `<li>${openButton(site.raw || site.name, site.name)} (${escapeHtml(site.gridRef)}): ${site.speciesCount.toLocaleString()} species, ${site.recordCount.toLocaleString()} record${site.recordCount === 1 ? '' : 's'}</li>`
-    ).join('') + (rows.length > shown.length ? `<li>${(rows.length - shown.length).toLocaleString()} more sites are on the map.</li>` : '')
-    : '';
+  const first = mapMode === 'first';
+  const rows = first
+    ? data.records.slice().sort((a, b) => String(b.firstDate).localeCompare(String(a.firstDate))).map(row =>
+      `<li>${escapeHtml(row.taxon)}${row.common ? ` (${escapeHtml(row.common)})` : ''} in ${escapeHtml(formatMapDate(row.firstDate))} at ${openButton(row.name, row.name)}</li>`)
+    : data.sites.slice().sort((a, b) => b.speciesCount - a.speciesCount || b.recordCount - a.recordCount).map(site =>
+      `<li>${openButton(site.raw || site.name, site.name)} (${escapeHtml(site.gridRef)}): ${site.speciesCount.toLocaleString()} species, ${site.recordCount.toLocaleString()} record${site.recordCount === 1 ? '' : 's'}</li>`);
+  const noun = first ? 'first record' : 'site';
+  const shown = mapSummaryExpanded ? rows : rows.slice(0, 12);
+  list.setAttribute('aria-label', first ? 'First records shown on the map, as text' : 'Sites shown on the map, as text');
+  list.innerHTML = !rows.length ? '' :
+    `<li><strong>${first ? 'Latest first records' : 'Sites with the most species'}</strong></li>` + shown.join('') +
+    (rows.length > 12
+      ? `<li>${mapSummaryExpanded ? '' : `${(rows.length - 12).toLocaleString()} more ${noun}s are on the map. `}` +
+        `<button type="button" class="map-open map-show-all">${mapSummaryExpanded ? 'Show fewer' : `Show all ${rows.length.toLocaleString()} ${noun}s`}</button></li>`
+      : '');
 }
 
 async function paintSiteMap() {
@@ -1177,7 +1353,15 @@ function paintDashboard() {
 // A text list stands in for the map for screen readers, and its buttons open those records.
 document.getElementById('siteMapSummary').addEventListener('click', event => {
   const button = event.target.closest('button.map-open');
-  if (button) openRecordsWith({ site: button.dataset.site });
+  if (!button) return;
+  if (button.classList.contains('map-show-all')) {
+    mapSummaryExpanded = !mapSummaryExpanded;
+    mapSummary(null, true);
+    const toggle = document.querySelector('#siteMapSummary .map-show-all');
+    if (toggle) toggle.focus();
+    return;
+  }
+  openRecordsWith({ site: button.dataset.site });
 });
 
 const siteMatches = r => !dashSite || String(r.location || '').trim().toLowerCase() === dashSite;
@@ -2850,7 +3034,10 @@ if (isAdmin) {
       button.disabled = true;
       try {
         const result = await adminRequest(`/api/admin/users/${encodeURIComponent(userId)}/password-reset`, { method: 'POST' });
-        flash(document.getElementById('adminSearchStatus'), result.sent ? 'Reset email sent.' : 'No email address on that account.', !result.sent);
+        const notSent = result.reason === 'no_email' ? 'No email address on that account.'
+          : result.reason === 'throttled' ? 'The email service is limiting how often messages can be sent. No reset email went out; try again later.'
+          : 'The reset email could not be sent. Please try again later.';
+        flash(document.getElementById('adminSearchStatus'), result.sent ? 'Reset email sent.' : notSent, !result.sent);
         await searchAdminAccounts();
       } catch (error) { flash(document.getElementById('adminSearchStatus'), error.message, true); }
       finally { button.disabled = false; }
@@ -2940,6 +3127,7 @@ function startEditRecord(id) {
   applyLockUI();
   refreshSpeciesLinks();
   setRecordEditMode(true);
+  clearAddErrors();
   document.getElementById('addStatus').textContent = '';
   document.getElementById('btnAdd').click();
   formControl('taxon').focus();
@@ -3097,6 +3285,7 @@ addForm.addEventListener('reset', () => {
   vcByHand = false; setMsg(vcMsg, '');
   resetAutofillState();
   closeSuggest();
+  clearAddErrors();
   document.getElementById('addStatus').textContent = '';
   setTimeout(() => { applyLockUI(); refreshSpeciesLinks(); }, 0);   // after the browser has reset the values
 });
@@ -4231,7 +4420,7 @@ addForm.addEventListener('input', (e) => { if (e.target.name === 'taxon' || e.ta
 // ========== TAB THROUGH ADD RECORD, SKIPPING LOCKED FIELDS ==========
 function tabbableAddFields() {
   return [...addForm.querySelectorAll('.form-grid input, .form-grid textarea, .form-grid select')]
-    .filter(el => !el.disabled && el.type !== 'hidden');
+    .filter(el => !el.disabled && el.type !== 'hidden' && el.tabIndex !== -1 && !el.closest('dialog'));
 }
 addForm.querySelectorAll('.form-grid input, .form-grid textarea, .form-grid select').forEach(el => {
   el.addEventListener('keydown', (e) => {
@@ -4252,6 +4441,66 @@ addForm.querySelectorAll('.form-grid input, .form-grid textarea, .form-grid sele
   });
 });
 
+// Field errors: each message sits beside its field, is tied to it with aria-describedby and
+// aria-invalid, and is listed in the summary at the top of the form, which takes focus.
+const ADD_FIELD_LABELS = { taxon: 'Taxon', date: 'Observation date', quantity: 'Quantity', recorder: 'Recorder', determiner: 'Determiner' };
+const ADD_REQUIRED = ['taxon', 'date', 'recorder', 'determiner'];
+function setAddFieldError(name, message) {
+  const ctl = formControl(name);
+  if (!ctl) return;
+  const field = ctl.closest('.field');
+  let note = field.querySelector('.field-error');
+  if (!note) {
+    note = document.createElement('p');
+    note.className = 'field-error';
+    note.id = ctl.id + '-error';
+    field.appendChild(note);
+  }
+  const ids = (ctl.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+  if (message) {
+    note.textContent = message;
+    note.hidden = false;
+    ctl.setAttribute('aria-invalid', 'true');
+    if (!ids.includes(note.id)) ctl.setAttribute('aria-describedby', [...ids, note.id].join(' '));
+  } else {
+    note.textContent = '';
+    note.hidden = true;
+    ctl.removeAttribute('aria-invalid');
+    const rest = ids.filter(id => id !== note.id);
+    if (rest.length) ctl.setAttribute('aria-describedby', rest.join(' ')); else ctl.removeAttribute('aria-describedby');
+  }
+}
+function clearAddErrors() {
+  Object.keys(ADD_FIELD_LABELS).forEach(name => setAddFieldError(name, ''));
+  const summary = document.getElementById('addErrorSummary');
+  summary.hidden = true;
+  summary.querySelector('ul').innerHTML = '';
+}
+function showAddErrors(problems) {
+  const summary = document.getElementById('addErrorSummary');
+  summary.querySelector('ul').innerHTML = problems.map(({ name, message }) =>
+    `<li><a href="#${formControl(name).id}">${escapeHtml(message)}</a></li>`).join('');
+  problems.forEach(({ name, message }) => setAddFieldError(name, message));
+  summary.hidden = false;
+  summary.focus();
+}
+addForm.addEventListener('input', e => {
+  const name = e.target.name;
+  if (!name || !ADD_FIELD_LABELS[name]) return;
+  setAddFieldError(name, '');
+  const summary = document.getElementById('addErrorSummary');
+  summary.querySelectorAll(`a[href="#${formControl(name).id}"]`).forEach(a => a.closest('li').remove());
+  if (!summary.querySelector('li')) summary.hidden = true;
+});
+// Summary links move focus to the field instead of changing the address hash.
+document.getElementById('addErrorSummary').addEventListener('click', e => {
+  const link = e.target.closest('a[href^="#"]');
+  if (!link) return;
+  e.preventDefault();
+  const ctl = document.getElementById(link.getAttribute('href').slice(1));
+  if (ctl) ctl.focus();
+});
+
 addForm.onsubmit = async (e) => {
   e.preventDefault();
   syncSiteLock();   // make sure a typed saved site has its own grid reference and vice county
@@ -4265,16 +4514,23 @@ addForm.onsubmit = async (e) => {
   // only ask for those fields when the record had them, so saving never invents a name.
   const original = editingRecordId === null ? null
     : allRecords.find(r => String(r.id) === String(editingRecordId));
-  const missing = [['recorder', 'Recorder'], ['determiner', 'Determiner']].filter(([n]) =>
-    !val(n) && !(original && !String(original[n] || '').trim()));
-  if (missing.length) {
-    status.textContent = missing.map(m => m[1]).join(' and ') + (missing.length > 1 ? ' are' : ' is') + ' required.' +
-      (missing.some(([n]) => Object.prototype.hasOwnProperty.call(locked, n)) ? ' A locked box cannot be edited: click its padlock to unlock it.' : '');
-    status.className = 'status error';
-    const first = formControl(missing[0][0]);
-    if (!first.readOnly) first.focus();
+  const problems = ADD_REQUIRED
+    .filter(name => !val(name) && !(original && (name === 'recorder' || name === 'determiner') && !String(original[name] || '').trim()))
+    .map(name => ({
+      name,
+      message: `${ADD_FIELD_LABELS[name]} is required.` + (Object.prototype.hasOwnProperty.call(locked, name)
+        ? ' A locked box cannot be edited: click its padlock to unlock it.' : '')
+    }));
+  // The form uses novalidate so the messages above can be shown; check the quantity here too.
+  const qty = val('quantity');
+  if (qty && !/^\d+$/.test(qty)) {
+    problems.push({ name: 'quantity', message: 'Quantity must be a whole number of 0 or more.' });
+  }
+  if (problems.length) {
+    showAddErrors(problems);
     return;
   }
+  clearAddErrors();
   await fillViceCountyFromGrid();   // a grid reference with no vice county gets one before saving
   const record = {
     code: val('code'),
@@ -4351,6 +4607,12 @@ function closeSiteDecision() {
   pendingSiteNearest = null;
   pendingSitePoint = null;
 }
+// Escape closes the native dialog itself; tidy the pending state so nothing stale is reused.
+document.getElementById('siteDecision').addEventListener('close', () => {
+  pendingSiteRecord = null;
+  pendingSiteNearest = null;
+  pendingSitePoint = null;
+});
 function openSiteDecision(record, point, nearest, lookupError) {
   pendingSiteRecord = record;
   pendingSiteNearest = nearest;
@@ -4413,7 +4675,7 @@ function confirmLocationAccuracy(record) {
 }
 async function persistRecord(record, siteId, newSite) {
   const status = document.getElementById('addStatus');
-  record.record_uuid = record.record_uuid || crypto.randomUUID();
+  record.record_uuid = record.record_uuid || newUuid();
   // Clear the form straight away so the next record can be typed while this one saves. If the save fails,
   // every box you haven't touched since is put back.
   const before = [...addForm.elements].filter(el => el.name).map(el => [el, el.value]);
@@ -4553,7 +4815,9 @@ document.querySelectorAll('.chip[data-date]').forEach(chip => {
     const offset = parseInt(chip.dataset.date, 10);
     const d = new Date();
     d.setDate(d.getDate() + offset);
-    document.getElementById('f-date').value = `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`;
+    const dateInput = document.getElementById('f-date');
+    dateInput.value = `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`;
+    dateInput.dispatchEvent(new Event('input', { bubbles: true }));   // clears any date error
   };
 });
 
@@ -4563,7 +4827,9 @@ document.getElementById('calBtn').onclick = () => {
   try { picker.showPicker(); } catch { picker.click(); }
 };
 document.getElementById('datePicker').onchange = (e) => {
-  document.getElementById('f-date').value = e.target.value.split('-').reverse().join('/');
+  const dateInput = document.getElementById('f-date');
+  dateInput.value = e.target.value.split('-').reverse().join('/');
+  dateInput.dispatchEvent(new Event('input', { bubbles: true }));   // clears any date error
 };
 
 // ========== DOWNLOAD (same tab-separated layout as the file you import) ==========
@@ -5210,7 +5476,7 @@ document.getElementById('doImport').onclick = async () => {
     // undone afterwards. The server keeps a valid UUID it is given, so the marks survive the trip.
     const importUuids = new Set();
     fresh.forEach(r => {
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(r.record_uuid || ''))) r.record_uuid = crypto.randomUUID();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(r.record_uuid || ''))) r.record_uuid = newUuid();
       importUuids.add(String(r.record_uuid).toLowerCase());
     });
 
@@ -5264,7 +5530,7 @@ refreshSpeciesLinks();
 // The record list is fetched the first time it is needed (All Records or Add Record), not
 // on sign-in, so a large account does not have to download everything to see the dashboard.
 function loadRecordsIfNeeded() {
-  if (recordsLoaded) return Promise.resolve();
+  if (recordsLoaded) { markRecordsReady(); return Promise.resolve(); }
   if (recordsPromise) return recordsPromise;
   const allBody = document.getElementById('allList');
   allBody.setAttribute('aria-busy', 'true');
@@ -5278,12 +5544,15 @@ function loadRecordsIfNeeded() {
     .finally(() => {
       recordsLoading = false; recordsPromise = null;
       allBody.removeAttribute('aria-busy');
+      markRecordsReady();
       renderAllRecords();
     });
   return recordsPromise;
 }
 
 function initialLoad() {
+  // Never leave the loading screen covering the app if a request stalls.
+  loadScreenTimer = setTimeout(markRecordsReady, 30000);
   // The dashboard paints from its own endpoint first so it is never held up by the record
   // list. The list then loads straight after, in the background, so opening All Records
   // shows the real totals at once instead of an empty table.
@@ -5292,6 +5561,7 @@ function initialLoad() {
     .finally(() => { loadRecordsIfNeeded().catch(() => {}); });
 }
 if (auth) {
+  syncSettingsFromAccount();
   loadServerSites().then(synced => {
     if (!synced) toast('Could not sync your saved sites. Open Manage sites to retry.', { type: 'error' });
   });
@@ -5495,10 +5765,7 @@ function armIdle(force) {
   clearTimeout(idleTimer);
   if (!mins || !auth) return;
   idleArmedAt = Date.now();
-  idleTimer = setTimeout(async () => {
-    try { await authFetch('/api/auth/signout', { method: 'POST' }); } catch {}
-    clearAuth(); location.reload();
-  }, mins * 60000);
+  idleTimer = setTimeout(() => signOut('/api/auth/signout'), mins * 60000);
 }
 ['click', 'keydown', 'touchstart', 'scroll'].forEach(ev => window.addEventListener(ev, () => { if (Date.now() - idleArmedAt > 5000) armIdle(true); }, { passive: true }));
 
@@ -5523,10 +5790,7 @@ function armIdle(force) {
   });
 
   $s('setSignOut').onclick = () => $s('btnSignOut').click();
-  $s('setSignOutAll').onclick = async () => {
-    try { await authFetch('/api/auth/signout-everywhere', { method: 'POST' }); } catch {}
-    clearAuth(); location.reload();
-  };
+  $s('setSignOutAll').onclick = () => signOut('/api/auth/signout-everywhere');
   $s('changePasswordForm').addEventListener('submit', async e => {
     e.preventDefault();
     const st = $s('cpStatus'), cur = $s('cp-current').value, nw = $s('cp-new').value;
@@ -5538,7 +5802,7 @@ function armIdle(force) {
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || 'Could not change the password.');
       flash(st, 'Password changed. Please sign in again with the new one.');
-      setTimeout(() => { clearAuth(); location.reload(); }, 1800);
+      setTimeout(() => signOut(), 1800);
     } catch (e) { flash(st, e.message, true); $s('cpSave').disabled = false; }
   });
   document.querySelectorAll('#pageSettings .pw-toggle').forEach(b => {
@@ -5717,6 +5981,59 @@ function armIdle(force) {
 document.querySelectorAll('.status:not([role]), .grid-msg:not([role])').forEach(el => el.setAttribute('role', 'status'));
 document.querySelectorAll('.record-filter-grid input').forEach(el => { if (!el.labels.length && !el.getAttribute('aria-label')) el.setAttribute('aria-label', 'Search ' + (el.placeholder || el.id)); });
 
+
+// ========== MODAL DIALOGS: KEYBOARD BEHAVIOUR ==========
+// Every .modal-overlay is a modal dialog. Tab stays inside the open one, Escape closes it
+// through its own Cancel or Close button (the password and account gates have none, so they
+// stay put), and focus goes back to whatever opened it. The site-choice <dialog> handles
+// Escape, trapping and return focus itself as a native modal dialog.
+let modalReturnFocus = null;
+const modalOverlays = [...document.querySelectorAll('.modal-overlay')];
+document.addEventListener('focusin', e => {
+  if (!e.target.closest('.modal-overlay')) modalReturnFocus = e.target;
+});
+document.addEventListener('click', e => {
+  const opener = e.target.closest && e.target.closest('button, a[href], input, select, textarea');
+  if (opener && !opener.closest('.modal-overlay')) modalReturnFocus = opener;
+}, true);
+modalOverlays.forEach(overlay => {
+  let wasOpen = !overlay.hidden, trigger = null;
+  new MutationObserver(() => {
+    const open = !overlay.hidden;
+    if (open === wasOpen) return;
+    wasOpen = open;
+    if (open) {
+      trigger = modalReturnFocus && !overlay.contains(modalReturnFocus) ? modalReturnFocus : null;
+      return;
+    }
+    const active = document.activeElement;
+    const focusLost = !active || active === document.body || overlay.contains(active);
+    const fallback = document.querySelector('.page.active h2') || document.getElementById('main');
+    const target = trigger && trigger.isConnected && !trigger.disabled && trigger.getClientRects().length ? trigger : fallback;
+    trigger = null;
+    if (focusLost && target) {
+      if (target.tagName === 'H2' && !target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+      target.focus();
+    }
+  }).observe(overlay, { attributes: true, attributeFilter: ['hidden'] });
+});
+document.addEventListener('keydown', e => {
+  const overlay = modalOverlays.filter(o => !o.hidden).pop();
+  if (!overlay) return;
+  if (e.key === 'Escape') {
+    const dismiss = overlay.querySelector('[data-modal-dismiss]');
+    if (dismiss) { e.preventDefault(); dismiss.click(); }
+    return;
+  }
+  if (e.key !== 'Tab') return;
+  const items = [...overlay.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter(el => el.getClientRects().length && !el.hidden);
+  if (!items.length) { e.preventDefault(); return; }
+  const first = items[0], last = items[items.length - 1], active = document.activeElement;
+  if (!overlay.contains(active)) { e.preventDefault(); first.focus(); }
+  else if (e.shiftKey && active === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
+});
 
 // ========== NOTIFICATIONS, UNDO, CONNECTION STATUS, SHORTCUTS, OFFLINE SUPPORT ==========
 // A small message that appears at the bottom of the window. Errors are announced straight away by screen readers,

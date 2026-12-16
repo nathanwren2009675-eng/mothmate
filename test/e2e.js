@@ -6,7 +6,7 @@ const PUB = path.join(__dirname, '..', 'public');
 const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'", "img-src 'self' data: blob: https://tiles.openfreemap.org", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org https://tiles.openfreemap.org", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
 const MOCK_QR = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#fff"/></svg>').toString('base64');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-let nextId = 100, loadDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, mfaEnrolStartCalls = 0, mfaEnrolFinishCalls = 0, mfaVerifyCalls = 0, mfaConfirmCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0, selfSignupsEnabled = true;
+let nextId = 100, loadDelay = 0, signOutDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, mfaEnrolStartCalls = 0, mfaEnrolFinishCalls = 0, mfaVerifyCalls = 0, mfaConfirmCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0, selfSignupsEnabled = true;
 const recordUuid = id => '00000000-0000-4000-8000-' + String(id).padStart(12, '0');
 const mockAuth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me', role: 'user' } };
 const mockAdminAuth = { ...mockAuth, user: { ...mockAuth.user, role: 'admin' } };
@@ -24,6 +24,15 @@ const themeState = token => {
   return themeStores.get(token);
 };
 const themeStore = req => themeState(String(req.headers.authorization || '').replace(/^Bearer\s+/i, '') || 'none');
+// Account settings, keyed by account the same way. Kept separate from themes because the real
+// server uses a different table for them, and a test may want one account to fail to save.
+let failSettingsPut = false, settingsPutCalls = 0;
+const settingsStores = new Map();
+const settingsState = token => {
+  if (!settingsStores.has(token)) settingsStores.set(token, { settings: {}, updatedAt: null });
+  return settingsStores.get(token);
+};
+const settingsStore = req => settingsState(String(req.headers.authorization || '').replace(/^Bearer\s+/i, '') || 'none');
 const deletedDb = new Map();
 const body = req => new Promise(r => { let b = ''; req.on('data', c => b += c); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r({}); } }); });
 const server = http.createServer(async (req, res) => {
@@ -161,6 +170,22 @@ const server = http.createServer(async (req, res) => {
       }
       st.active = { mode: b.mode, preset: b.preset, themeId };
       return json({ active: st.active });
+    }
+    if (u.pathname === '/api/settings' && req.method === 'GET') {
+      const st = settingsStore(req);
+      return json({ settings: st.settings, updatedAt: st.updatedAt });
+    }
+    if (u.pathname === '/api/settings' && req.method === 'PUT') {
+      settingsPutCalls++;
+      if (failSettingsPut) return json({ error: 'Simulated settings save failure.' }, 500);
+      const b = await body(req);
+      if (!b.settings || typeof b.settings !== 'object' || Array.isArray(b.settings)) return json({ error: 'Invalid settings.' }, 400);
+      // The real server checks every value; that is covered by the unit tests. Here we only
+      // need the merge behaviour, so the browser can see what a second device would receive.
+      const st = settingsStore(req);
+      st.settings = { ...st.settings, ...b.settings };
+      st.updatedAt = new Date().toISOString();
+      return json({ settings: st.settings, updatedAt: st.updatedAt });
     }
     if (u.pathname === '/api/sites' && req.method === 'GET') return json({ sites: siteDb });
     if (u.pathname === '/api/sites' && req.method === 'POST') {
@@ -335,6 +360,9 @@ const server = http.createServer(async (req, res) => {
       const b = await body(req);
       if (b.current === 'Temp-pass-123' && b.password === 'New-pass-1234') return json({ success: true });
       return json({ error: 'Simulated test rejection; no password changed.' }, 400);
+    }
+    if (u.pathname === '/api/auth/signout' || u.pathname === '/api/auth/signout-everywhere') {
+      return setTimeout(() => json({ success: true }), signOutDelay);
     }
     return json({}, 404);
   }
@@ -549,6 +577,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await p2.route('https://tiles.openfreemap.org/**', route => route.abort());
     failLoads = 99; await p2.goto(base + '/'); await p2.click('#btnAll');
     await p2.waitForSelector('#retryLoad', { state: 'attached' });
+    check(await p2.isHidden('#loadScreen'), 'load failure: loading screen clears so Try again is usable');
     check(true, 'load failure: a Try again button is shown');
     failLoads = 0; await p2.click('#retryLoad');
     await p2.waitForFunction(() => document.querySelectorAll('.row-checkbox').length > 0);
@@ -569,8 +598,10 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   loadDelay = 900;
   await page.goto(base + '/'); await page.waitForSelector('#btnAll');
   await page.keyboard.press('Alt+3');
+  check(await page.isVisible('#loadScreen'), 'loading screen: shown while records load');
   check(await page.locator('#allList .skel-row').count() === 8, 'skeleton: 8 placeholder rows show while records load');
   await page.waitForSelector('.row-checkbox'); loadDelay = 0;
+  check(await page.isHidden('#loadScreen'), 'loading screen: hidden once records have loaded');
   check(await page.locator('.skel-row').count() === 0, 'skeleton: gone once records have loaded');
   check(await page.locator('.row-checkbox').count() === 3, 'records: 3 rows shown');
   // The list is prefetched after the dashboard paints, so opening All Records at once shows
@@ -1910,11 +1941,142 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     }, mockAuth);
     const page = await c.newPage();
     await page.goto(base + '/'); await page.waitForSelector('#btnAll');
+    signOutDelay = 700;
     await page.click('#btnMenuToggle'); await page.click('#btnSignOut');
+    await page.waitForSelector('#loadScreen', { state: 'visible' });
+    check(await page.locator('#loadScreenText').innerText() === 'Signing you out…' &&
+      await page.evaluate(() => document.getElementById('loadScreen').getBoundingClientRect().height >= innerHeight - 1),
+      'sign out: loading card covers the app and says "Signing you out" while the server ends the session');
     await page.waitForSelector('#authGate', { state: 'visible' });
-    check(await page.evaluate(() => !localStorage.getItem('mothmate.auth')) &&
+    signOutDelay = 0;
+    check(await page.isHidden('#loadScreen') && await page.evaluate(() => !localStorage.getItem('mothmate.auth')) &&
       await page.isVisible('#authGate'), 'sign out: Sign out in the hamburger menu signs out and shows the sign-in page');
     await c.close(); }
+
+  // ---------- settings follow the account, not the browser ----------
+  { const settingsAuth = { ...mockAuth, access_token: 's', refresh_token: 'rs',
+      user: { id: 'u3', email: 'settings@example.com', username: 'settings', role: 'user' } };
+    const otherSettingsAuth = { ...mockAuth, access_token: 't', refresh_token: 'rt',
+      user: { id: 'u4', email: 'other-settings@example.com', username: 'other-settings', role: 'user' } };
+    const waitFor = async (fn, ms = 6000) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        try { if (await fn()) return true; } catch {}
+        await new Promise(r => setTimeout(r, 75));
+      }
+      return false;
+    };
+    const seedAuth = ({ auth, pairs }) => {
+      if (sessionStorage.getItem('mothmate.testAuthSeeded')) return;
+      localStorage.setItem('mothmate.auth', JSON.stringify(auth));
+      (pairs || []).forEach(([k, v]) => localStorage.setItem(k, v));
+      sessionStorage.setItem('mothmate.testAuthSeeded', '1');
+    };
+
+    // Device one already had settings from before they moved to the account.
+    const c1 = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    // Another account's browser copy on the same machine must survive this account's sign-out.
+    await c1.addInitScript(seedAuth, { auth: settingsAuth, pairs: [
+      ['mothmate.u.u3.methods', JSON.stringify(['Account test method'])],
+      ['mothmate.u.u3.presets', JSON.stringify([{ id: 'p1', name: 'Account preset', recorder: 'A tester', date: 'today' }])],
+      ['mothmate.u.u4.themeCache', '{"keep":true}']
+    ] });
+    const p1 = await c1.newPage(); const errs1 = [];
+    p1.on('pageerror', e => errs1.push(String(e)));
+    await p1.goto(base + '/'); await p1.waitForSelector('#btnAll');
+    const uploadedOk = await waitFor(async () => {
+      const s = settingsState('s').settings;
+      return Array.isArray(s.methods) && s.methods.length === 1 && s.methods[0] === 'Account test method' &&
+        Array.isArray(s.presets) && s.presets[0] && s.presets[0].name === 'Account preset' &&
+        await p1.evaluate(() => !localStorage.getItem('mothmate.u.u3.settingsPending'));
+    });
+    check(uploadedOk, 'settings: a browser with existing settings uploads them to an empty account on first load');
+
+    // Editing a setting saves it to the account.
+    await p1.keyboard.press('Alt+7');
+    await p1.selectOption('#pf-density', 'compact');
+    check(await waitFor(async () => {
+      const prefs = settingsState('s').settings.prefs;
+      return prefs && prefs.density === 'compact' &&
+        await p1.evaluate(() => !localStorage.getItem('mothmate.u.u3.settingsPending'));
+    }), 'settings: changing a setting pushes it to the account');
+    check(await p1.evaluate(() => document.body.classList.contains('compact')),
+      'settings: the change still applies straight away in the page');
+
+    // A failed save keeps the local value and the pending mark, then retries.
+    failSettingsPut = true;
+    await p1.selectOption('#pf-size', 'large');
+    await p1.waitForTimeout(900);
+    const failedState = await p1.evaluate(() => ({
+      pending: localStorage.getItem('mothmate.u.u3.settingsPending') === '1',
+      size: JSON.parse(localStorage.getItem('mothmate.u.u3.prefs') || '{}').size }));
+    check(failedState.pending && failedState.size === 'large' && settingsState('s').settings.prefs.size !== 'large',
+      'settings: a failed save keeps the local edit and leaves it marked pending');
+    failSettingsPut = false;
+    await p1.evaluate(() => window.dispatchEvent(new Event('online')));
+    check(await waitFor(async () => settingsState('s').settings.prefs.size === 'large' &&
+      await p1.evaluate(() => !localStorage.getItem('mothmate.u.u3.settingsPending'))),
+      'settings: a pending change is sent again when the browser comes back online');
+
+    // An edit made just before signing out still reaches the account.
+    await p1.selectOption('#pf-size', 'normal');
+    await p1.click('#btnMenuToggle'); await p1.click('#btnSignOut');
+    await p1.waitForSelector('#authGate', { state: 'visible' });
+    check(settingsState('s').settings.prefs.size === 'normal',
+      'settings: a change still waiting on the short save delay is sent before sign-out clears the browser');
+    const afterOut = await p1.evaluate(() => ({
+      keys: Object.keys(localStorage).filter(k => k.startsWith('mothmate.u.u3.')),
+      otherKept: localStorage.getItem('mothmate.u.u4.themeCache') === '{"keep":true}',
+      adopted: sessionStorage.getItem('mothmate.settingsAdopted') }));
+    check(afterOut.keys.length === 0 && afterOut.otherKept && afterOut.adopted === null,
+      'settings: signing out clears all of this account\'s browser keys and leaves another account\'s copy alone');
+    check(errs1.length === 0, 'settings: no script errors on the first device ' + JSON.stringify(errs1));
+
+    // Device two, same account, no browser copy: adopts the account settings and reloads once.
+    const serverSnapshot = JSON.stringify(settingsState('s').settings);
+    const c2 = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await c2.addInitScript(seedAuth, { auth: settingsAuth, pairs: [] });
+    const p2 = await c2.newPage(); const errs2 = [];
+    p2.on('pageerror', e => errs2.push(String(e)));
+    await p2.goto(base + '/'); await p2.waitForSelector('#btnAll');
+    const adoptedOk = await waitFor(() => p2.evaluate(() => {
+      const prefs = JSON.parse(localStorage.getItem('mothmate.u.u3.prefs') || 'null');
+      return prefs && prefs.density === 'compact' && document.body.classList.contains('compact');
+    }));
+    check(adoptedOk, 'settings: a second device adopts the account settings and applies them on load');
+    await p2.click('#btnMenuToggle'); await p2.click('#btnManageMethods'); await p2.waitForTimeout(400);
+    const m2 = await p2.locator('#methodList').textContent(), b2 = await p2.locator('#presetBar').textContent();
+    check(m2.includes('Account test method') && b2.includes('Account preset') &&
+      JSON.stringify(settingsState('s').settings) === serverSnapshot,
+      'settings: adopted lists appear in the page and adoption does not overwrite the account ' +
+      JSON.stringify({ m2, b2, same: JSON.stringify(settingsState('s').settings) === serverSnapshot }));
+
+    // A different account on the same browser gets only its own settings.
+    const c3 = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await c3.addInitScript(seedAuth, { auth: otherSettingsAuth, pairs: [
+      ['mothmate.u.u4.methods', JSON.stringify(['Other account method'])]
+    ] });
+    const p3 = await c3.newPage(); const errs3 = [];
+    p3.on('pageerror', e => errs3.push(String(e)));
+    await p3.goto(base + '/'); await p3.waitForSelector('#btnAll');
+    check(await waitFor(() => {
+      const s = settingsState('t').settings;
+      return Array.isArray(s.methods) && s.methods[0] === 'Other account method';
+    }), 'settings: another account uploads its own browser settings to its own account');
+    const otherStore = settingsState('t').settings;
+    check(!JSON.stringify(otherStore).includes('Account test method') &&
+      !JSON.stringify(otherStore).includes('Account preset') &&
+      JSON.stringify(settingsState('s').settings) === serverSnapshot &&
+      !(await p3.evaluate(() => document.body.classList.contains('compact'))),
+      'settings: one account never sees another account\'s settings');
+    // Direct request with an empty or wrong-shaped body is refused by the mock the same way the server refuses it.
+    const badPut = await p3.evaluate(async () => {
+      const a = JSON.parse(localStorage.getItem('mothmate.auth'));
+      const res = await fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + a.access_token }, body: JSON.stringify({ settings: [] }) });
+      return res.status;
+    });
+    check(badPut === 400 && errs2.length === 0 && errs3.length === 0, 'settings: a malformed save is refused and the page logs no script errors');
+    await c1.close(); await c2.close(); await c3.close(); }
 
   // ---------- two accounts in the same tab keep their own themes ----------
   { const c = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -1987,8 +2149,9 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await page.click('#btnMenuToggle'); await page.click('#btnSignOut');
     await page.waitForSelector('#authGate', { state: 'visible' });
     check(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--header-bg').trim() === '#052e15' &&
-      Object.keys(localStorage).filter(k => k.endsWith('.themeCache')).length === 2),
-      'two accounts: after signing out the gate shows Fern while each account keeps its own cached copy');
+      Object.keys(localStorage).filter(k => k.endsWith('.themeCache')).length === 0 &&
+      Object.keys(localStorage).every(k => !k.startsWith('mothmate.u.'))),
+      'two accounts: after signing out each account\'s cached theme copy is cleared too');
     await c.close(); }
 
   await browser.close(); server.close();

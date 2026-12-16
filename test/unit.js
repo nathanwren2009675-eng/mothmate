@@ -148,6 +148,85 @@ const oddLine = nbn.nbnLine({ taxon: 'A "quoted", taxon', comment: 'line one\r\n
 ok(oddLine.includes('"A ""quoted"", taxon"') && oddLine.includes('"line one\r\nline two"'),
   'NBN quotes commas, quotes and line breaks');
 
+// settings validator: the real /api/settings checking code, pulled out of server.js
+const settingsSrc = src.slice(src.indexOf('const SETTINGS_GROUPS'), src.indexOf('async function accountSettings'));
+if (!settingsSrc) throw new Error('missing settings validator');
+const settingsMod = new Function(settingsSrc + '; return { cleanSettings, cleanPresetSettings };')();
+{
+  const good = settingsMod.cleanSettings({
+    methods: [' MV ', 'MV', '', 7, 'Actinic'],
+    references: ['Book', 'Book', 'Guide'],
+    presets: [
+      { id: 'p1', name: ' Night ', method: 'MV', site: 'Wood', recorder: 'A', determiner: 'B', sex: 'Female',
+        stage: 'Adult', status: 'Confirmed', date: 'yesterday', extra: 'drop' },
+      { id: 'bad id!', name: 'Bad' },
+      { id: 'p2', name: 'Day', date: 'whenever' }
+    ],
+    prefs: { group: 'Plants', recorder: ' A ', determiner: 'B', method: 'MV', density: 'compact', size: 'xlarge', idle: 60 },
+    sort: { field: 'taxon', dir: 'asc' },
+    siteSort: { field: 'count', dir: 'desc' },
+    analysisGroup: 'Plants', dashGroup: 'Other wildlife', dashMetric: 'species', dashSpeciesMetric: 'records',
+    mapMode: 'first', exportFormat: 'csv', exactNames: false,
+    unknownKey: 'ignored'
+  });
+  const v = good.value || {};
+  ok(!good.error && v.methods.join(',') === 'MV,Actinic' && v.references.join(',') === 'Book,Guide',
+    'settings: lists trim, drop non-strings and remove duplicates');
+  ok(v.presets && v.presets.length === 2 && v.presets[0].name === 'Night' && v.presets[0].date === 'yesterday' &&
+    !('extra' in v.presets[0]) && v.presets[1].date === 'today',
+    'settings: presets are cleaned, unknown fields dropped and a bad date falls back to today');
+  ok(v.prefs && v.prefs.group === 'Plants' && v.prefs.recorder === 'A' && v.prefs.density === 'compact' &&
+    v.prefs.size === 'xlarge' && v.prefs.idle === '60',
+    'settings: defaults are normalised and idle is stored as a string');
+  ok(v.sort && v.sort.field === 'taxon' && v.sort.dir === 'asc' && v.siteSort && v.siteSort.field === 'count' &&
+    v.siteSort.dir === 'desc', 'settings: sort choices are kept when valid');
+  ok(v.analysisGroup === 'Plants' && v.dashGroup === 'Other wildlife' && v.dashMetric === 'species' &&
+    v.dashSpeciesMetric === 'records' && v.mapMode === 'first' && v.exportFormat === 'csv' && v.exactNames === false,
+    'settings: every view choice is accepted when valid');
+  ok(!('unknownKey' in v), 'settings: unknown keys are dropped');
+
+  const badInputs = [
+    ['null', null], ['an array', []], ['a non-array methods list', { methods: 'MV' }],
+    ['a non-array references list', { references: {} }], ['a non-array presets list', { presets: {} }],
+    ['non-object defaults', { prefs: [] }], ['a bad sort field', { sort: { field: 'password', dir: 'asc' } }],
+    ['a bad sort direction', { sort: { field: 'date', dir: 'up' } }],
+    ['a bad site sort', { siteSort: { field: 'date', dir: 'asc' } }],
+    ['a bad analysis group', { analysisGroup: 'Birds' }], ['a non-string dashboard group', { dashGroup: 3 }],
+    ['a bad dashboard metric', { dashMetric: 'nope' }],
+    ['a bad species metric', { dashSpeciesMetric: 'species' }], ['a bad map mode', { mapMode: 'heat' }],
+    ['a bad export format', { exportFormat: 'xlsx' }], ['a non-boolean exact-name choice', { exactNames: 'yes' }]
+  ];
+  for (const [label, input] of badInputs) ok(Boolean(settingsMod.cleanSettings(input).error), 'settings: rejects ' + label);
+
+  const fb = settingsMod.cleanSettings({ prefs: { group: 'Birds', density: 'tight', size: 'giant', idle: 3600 } }).value;
+  ok(fb.prefs.group === 'Moths' && fb.prefs.density === 'comfortable' && fb.prefs.size === 'normal' && fb.prefs.idle === '480',
+    'settings: invalid preference values fall back to defaults');
+  ok(settingsMod.cleanSettings({ prefs: { idle: 0 } }).value.prefs.idle === '0',
+    'settings: idle timeout of never (0) is kept, not turned into the default');
+  ok(settingsMod.cleanSettings({}).value && Object.keys(settingsMod.cleanSettings({}).value).length === 0,
+    'settings: an empty payload is valid and changes nothing');
+
+  const big = settingsMod.cleanSettings({
+    methods: Array.from({ length: 600 }, (_, i) => 'm' + i + 'x'.repeat(400)),
+    presets: Array.from({ length: 300 }, (_, i) => ({ id: 'p' + i, name: 'n'.repeat(150) }))
+  }).value;
+  ok(big.methods.length === 500 && big.methods[0].length === 300 && big.presets.length === 200 &&
+    big.presets[0].name.length === 120, 'settings: long lists, long strings and many presets are capped');
+  ok(settingsMod.cleanSettings({ methods: ['A\u0000B\nC', ' fine '] }).value.methods.join('|') === 'ABC|fine',
+    'settings: control characters are stripped from list entries');
+
+  const polluted = JSON.parse('{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"exactNames":true}');
+  const cleanedPolluted = settingsMod.cleanSettings(polluted);
+  ok(!cleanedPolluted.error && cleanedPolluted.value.exactNames === true && ({}).polluted === undefined &&
+    Object.keys(cleanedPolluted.value).join(',') === 'exactNames',
+    'settings: prototype-polluting keys are ignored');
+  ok(settingsMod.cleanPresetSettings({ id: 'p1', name: 'x' }) !== null &&
+    settingsMod.cleanPresetSettings({ id: 'bad id', name: 'x' }) === null &&
+    settingsMod.cleanPresetSettings({ id: 'p1', name: '   ' }) === null &&
+    settingsMod.cleanPresetSettings(null) === null,
+    'settings: presets need a safe id and a name');
+}
+
 (async () => {
   let releaseFirst, loaderCalls = 0;
   const first = getSharedLoad('user-a', 0, () => {
