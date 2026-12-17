@@ -693,6 +693,10 @@ dialog[open], .modal-card { transform-origin: center; animation: dialog-in .16s 
    the eye reads headings and labels instead of counting rectangles. The delete card keeps a
    box because it is the one action that should stand apart. */
 #pageSettings .set-card h3 { font-size: 15.5px; }
+.import-near { margin: 8px 0 0; padding: 8px 12px; border-left: 3px solid var(--green-bright); background: var(--green-wash); }
+.import-near p { margin: 0 0 6px; font-size: 14px; color: var(--green-dark); }
+.import-near label { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--green-dark); cursor: pointer; }
+.import-near input[type="checkbox"] { width: 17px; height: 17px; flex: none; accent-color: var(--green-main); cursor: pointer; }
 .theme-mode-field { max-width: 260px; margin-bottom: var(--space-3); }
 .theme-presets { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .theme-preset { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 14px 6px 8px; border: 1px solid var(--sheet-line); border-radius: 22px; background: var(--sheet-solid); color: var(--green-dark); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
@@ -1478,6 +1482,10 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <tbody id="previewBody"></tbody>
     </table>
     <p class="preview-more" id="previewMore"></p>
+    <div class="import-near" id="importNear" hidden>
+      <p id="importNearText"></p>
+      <label for="importNearSkip"><input type="checkbox" id="importNearSkip" checked> Skip these rows. Untick to add them to your library as well.</label>
+    </div>
     <div class="field" style="max-width:460px;margin:10px 0 4px">
       <label for="import-reference">Reference (optional)</label>
       <input id="import-reference" data-list="dl-reference" placeholder="Added to every record below that has no reference of its own" autocomplete="off">
@@ -1928,6 +1936,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=79"></script>
+<script src="/app.js?v=80"></script>
 </body>
 </html>

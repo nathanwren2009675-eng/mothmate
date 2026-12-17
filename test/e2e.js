@@ -1100,6 +1100,79 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     batchCalls = 0;
     await page.click('#btnAll'); }
 
+  // ---------- near matches: same sighting, different recorder or determiner ----------
+  // Two files that differ only in who recorded or named the moth. The preview asks what to do,
+  // with Skip ticked, and the answer decides whether the row is added. Nothing is left behind.
+  { const countBefore = db.length;
+    const head = 'Code,Taxon,Vernacular,Site,Gridref,Vice County,Quantity,Stage,Date,Recorder,Determiner,Method,Comment\n';
+    const row = (recorder, determiner) => `73.002,Near match test moth,Near Moth,Near site,TL22,VC1,3,Adult,02/06/2025,${recorder},${determiner},MV,\n`;
+    const reopen = async () => {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#btnAll');
+      await page.click('#btnAll');
+      await page.click('#btnImport');
+    };
+    const send = async (name, body) => {
+      await page.locator('#fileInput').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from(head + body) });
+      await page.waitForFunction(() => !document.getElementById('importPreview').hidden);
+    };
+    const saved = () => page.waitForFunction(() => /record\(s\) saved/.test(document.getElementById('importStatus').textContent), null, { timeout: 15000 });
+    const nothingToAdd = () => page.waitForFunction(() => document.getElementById('importStatus').textContent.startsWith('No new records to add'), null, { timeout: 15000 });
+
+    await reopen();
+    await send('near-a.csv', row('Recorder A', 'Determiner A'));
+    check(!(await page.locator('#importNear').isVisible()), 'import: a file with nothing resembling a saved record shows no near-match box');
+    await page.click('#doImport'); await saved();
+    check(db.length === countBefore + 1, 'import: the first file of a near-match pair saves normally');
+
+    await reopen();
+    await send('near-b.csv', row('Recorder B', 'Determiner A'));
+    check(await page.locator('#importNear').isVisible() &&
+      await page.locator('#importNearText').innerText() === '1 row matches a record already in your library on date, species, site, grid reference, quantity, stage, method and sex, but has a different recorder or determiner.' &&
+      await page.locator('#importNearSkip').isChecked(),
+      'import: a row differing only in recorder shows the near-match box, with Skip ticked');
+    await page.click('#doImport'); await nothingToAdd();
+    check(db.length === countBefore + 1 &&
+      await page.locator('#importStatus').innerText() === 'No new records to add. All 1 already in your library (the near matches were skipped by your choice; untick Skip to add them).',
+      'import: with Skip ticked a near match is not added, and the status says it was skipped by choice');
+
+    await reopen();
+    await send('near-b.csv', row('Recorder B', 'Determiner A'));
+    await page.uncheck('#importNearSkip');
+    await page.click('#doImport'); await saved();
+    check(db.length === countBefore + 2, 'import: unticking Skip adds the near match alongside the saved record');
+
+    await reopen();
+    await send('near-c.csv', row('Recorder B', 'Determiner B'));
+    check(await page.locator('#importNear').isVisible() && await page.locator('#importNearSkip').isChecked(),
+      'import: a row differing only in determiner is also a near match, with Skip ticked again');
+    await page.click('#doImport'); await nothingToAdd();
+    check(db.length === countBefore + 2, 'import: the determiner-only near match is skipped while Skip is ticked');
+
+    await page.uncheck('#importNearSkip');
+    await page.click('#cancelImport');
+    await reopen();
+    await send('near-c.csv', row('Recorder B', 'Determiner B'));
+    check(await page.locator('#importNearSkip').isChecked(),
+      'import: Skip is ticked again for a fresh file even after it was unticked and the import cancelled');
+
+    await send('near-mix.csv', row('Recorder A', 'Determiner A') + row('Recorder B', 'Determiner B'));
+    check(await page.locator('#previewSummary').innerText() === 'near-mix.csv: 2 record(s) found (1 already in your library will be skipped)' &&
+      (await page.locator('#importNearText').innerText()).startsWith('1 row matches') && await page.locator('#importNearSkip').isChecked(),
+      'import: a file holding one exact duplicate and one near match counts them separately');
+    await page.uncheck('#importNearSkip');
+    await page.click('#doImport'); await saved();
+    const nearRecs = db.filter(r => r.taxon === 'Near match test moth')
+      .map(r => r.recorder.replace('Recorder ', '') + '/' + r.determiner.replace('Determiner ', '')).sort().join(',');
+    check(db.length === countBefore + 3 && nearRecs === 'A/A,B/A,B/B',
+      'import: exact duplicates stay skipped while the near match is added, and all three versions are kept');
+    deletedDb.forEach((record, key) => { if (record.taxon === 'Near match test moth') deletedDb.delete(key); });
+    db = db.filter(r => r.taxon !== 'Near match test moth');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#btnAll');
+    batchCalls = 0;
+  }
+
   // ---------- an import that stops part-way can still be undone ----------
   // The page sends 5,000 rows per request. Here the first chunk saves and the second is refused,
   // the way the server's rate limit would: the saved rows must be reported and be one click to undo.

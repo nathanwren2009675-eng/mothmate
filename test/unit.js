@@ -290,6 +290,39 @@ const themeStub = (() => {
     ok(none.records.length === 0 && none.sheet === '', 'workbook: an empty result reads as no records');
   }
 
+  // importer near matches: the real recordFields, recordKey and splitNewAndExisting from public/app.js.
+  {
+    const s = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const a = s.indexOf('function recordFields(r) {');
+    const b = s.indexOf('function splitNewAndExisting(records) {');
+    const src = s.slice(a, s.indexOf('\n}\n', b) + 3);
+    const load = library => new Function('allRecords', 'parseDate', 'qtyOf', src +
+      '; return { recordFields, recordKey, splitNewAndExisting };')(library, v => String(v ?? '').trim(), r => Number(r.quantity) || 0);
+    const saved = { date: '11/06/2026', taxon: 'Cucullia umbratica', location: 'Garden', grid_reference: 'TM534913', quantity: 1,
+      stage: 'Adult', method: 'MV', sex: '', recorder: 'Wren, Antony', determiner: 'Wren, Antony' };
+    const exact = load([saved]).splitNewAndExisting([{ ...saved }]);
+    ok(exact.existing.length === 1 && !exact.near.length && !exact.fresh.length,
+      'importer: an identical row is still an exact duplicate');
+    const byRecorder = load([{ ...saved, recorder: '', determiner: '' }]).splitNewAndExisting([{ ...saved }]);
+    ok(byRecorder.near.length === 1 && !byRecorder.existing.length && !byRecorder.fresh.length && byRecorder.near[0].recorder === 'Wren, Antony',
+      'importer: a row differing only in recorder is a near match, not an exact duplicate');
+    const byDeterminer = load([{ ...saved, determiner: '' }]).splitNewAndExisting([{ ...saved }]);
+    ok(byDeterminer.near.length === 1 && !byDeterminer.existing.length && !byDeterminer.fresh.length,
+      'importer: a row differing only in determiner is a near match, not an exact duplicate');
+    const apart = load([saved]).splitNewAndExisting([{ ...saved, quantity: 2 }, { ...saved, date: '12/06/2026' }, { ...saved, grid_reference: 'TG534913' }]);
+    ok(apart.fresh.length === 3 && !apart.near.length && !apart.existing.length,
+      'importer: a different quantity, date or grid reference is a new record, not a near match');
+    const nearFirst = load([{ ...saved, recorder: 'Recorder A' }]).splitNewAndExisting([{ ...saved, recorder: 'Recorder B' }, { ...saved, recorder: 'Recorder A' }]);
+    ok(nearFirst.near.length === 1 && nearFirst.existing.length === 1 && !nearFirst.fresh.length,
+      'importer: an exact duplicate still matches after a near match has been set aside');
+    const exactFirst = load([{ ...saved, recorder: 'Recorder B' }]).splitNewAndExisting([{ ...saved, recorder: 'Recorder B' }, { ...saved, recorder: 'Recorder A' }]);
+    ok(exactFirst.existing.length === 1 && exactFirst.fresh.length === 1 && !exactFirst.near.length,
+      'importer: once the saved record is matched exactly, the same sighting with another recorder counts as new');
+    const api = load([]);
+    ok(api.recordKey({ ...saved, determiner: '' }) === api.recordKey(saved),
+      'importer: the Add form nudge key still ignores the determiner, as before');
+  }
+
   let releaseFirst, loaderCalls = 0;
   const first = getSharedLoad('user-a', 0, () => {
     loaderCalls++;

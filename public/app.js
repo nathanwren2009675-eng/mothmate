@@ -5458,37 +5458,51 @@ async function parseWorkbook(buf) {
 
 // What makes two records "the same record". NOTE: the Code column is NOT used — in a MapMate export it
 // is the species code, so every record of a species shares it.
-function recordKey(r) {
+// `base` is the sighting itself; `recorder` and `determiner` are kept apart so the importer can
+// tell an exact duplicate from a row that only differs in who found or named it.
+function recordFields(r) {
   const clean = v => String(v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-  return [
-    parseDate(r.date),
-    r.taxon || r.common,
-    r.location,
-    String(r.grid_reference ?? '').replace(/\s+/g, ''),
-    qtyOf(r),
-    r.stage,
-    r.recorder,
-    r.method,
-    /^(not recorded)?$/i.test(String(r.sex ?? '').trim()) ? '' : r.sex
-  ].map(clean).join('|');
+  return {
+    base: [
+      parseDate(r.date),
+      r.taxon || r.common,
+      r.location,
+      String(r.grid_reference ?? '').replace(/\s+/g, ''),
+      qtyOf(r),
+      r.stage,
+      r.method,
+      /^(not recorded)?$/i.test(String(r.sex ?? '').trim()) ? '' : r.sex
+    ].map(clean).join('|'),
+    recorder: clean(r.recorder),
+    determiner: clean(r.determiner)
+  };
 }
+const fullRecordKey = f => f.base + '|' + f.recorder + '|' + f.determiner;
+// The Add form's "looks like a duplicate" nudge uses the sighting and recorder only, as before.
+function recordKey(r) { const f = recordFields(r); return f.base + '|' + f.recorder; }
 
-// Splits file rows into ones to add and ones already in the library. It counts matches, so if you
-// have 2 identical rows in your library and the file has 3, one is added.
+// Splits file rows into ones to add, ones already in the library, and near matches: rows that
+// agree with a saved record on date, species, site, grid reference, quantity, stage, method and
+// sex but differ in recorder or determiner. Near matches are returned separately so the caller
+// can ask what to do with them rather than deciding silently. It counts matches, so if you have
+// 2 identical rows in your library and the file has 3, one is added.
 function splitNewAndExisting(records) {
-  const counts = new Map();
+  const pool = new Map();   // base -> remaining saved records with that sighting
   allRecords.forEach(r => {
-    const k = recordKey(r);
-    counts.set(k, (counts.get(k) || 0) + 1);
+    const f = recordFields(r);
+    if (!pool.has(f.base)) pool.set(f.base, []);
+    pool.get(f.base).push(fullRecordKey(f));
   });
-  const fresh = [], existing = [];
+  const fresh = [], existing = [], near = [];
   records.forEach(r => {
-    const k = recordKey(r);
-    const n = counts.get(k) || 0;
-    if (n > 0) { counts.set(k, n - 1); existing.push(r); }
+    const f = recordFields(r);
+    const keys = pool.get(f.base) || [];
+    const same = keys.indexOf(fullRecordKey(f));
+    if (same >= 0) { keys.splice(same, 1); existing.push(r); }
+    else if (keys.length) near.push(r);
     else fresh.push(r);
   });
-  return { fresh, existing };
+  return { fresh, existing, near };
 }
 
 // File input / dropzone handling
@@ -5527,10 +5541,19 @@ async function handleFile(file) {
     }
     status.textContent = '';
 
-    const { existing } = splitNewAndExisting(previewRecords);
+    const { existing, near } = splitNewAndExisting(previewRecords);
 
     document.getElementById('previewSummary').textContent =
       `${file.name}${sheetNote}: ${previewRecords.length} record(s) found (${existing.length} already in your library will be skipped)`;
+
+    // Near matches are never skipped or added without being asked: every file starts on Skip.
+    const nearBox = document.getElementById('importNear');
+    nearBox.hidden = near.length === 0;
+    document.getElementById('importNearSkip').checked = true;
+    if (near.length) {
+      document.getElementById('importNearText').textContent =
+        `${near.length} row${near.length === 1 ? '' : 's'} match${near.length === 1 ? 'es' : ''} a record already in your library on date, species, site, grid reference, quantity, stage, method and sex, but ${near.length === 1 ? 'has' : 'have'} a different recorder or determiner.`;
+    }
 
     const previewRows = previewRecords.slice(0, 5).map(r => `
       <tr>
@@ -5596,10 +5619,14 @@ document.getElementById('doImport').onclick = async () => {
   try {
     await fetchRecordsQuiet();   // work from what is really in the database right now
 
-    const { fresh, existing } = splitNewAndExisting(previewRecords);
+    const { fresh, existing, near } = splitNewAndExisting(previewRecords);
+    const skipNear = document.getElementById('importNearSkip').checked;
+    const nearSkipped = skipNear ? near.length : 0;
+    if (!skipNear) fresh.push(...near);
 
     if (fresh.length === 0) {
-      status.textContent = `No new records to add. All ${existing.length} already in your library.`;
+      status.textContent = `No new records to add. All ${existing.length + nearSkipped} already in your library` +
+        (nearSkipped ? ' (the near matches were skipped by your choice; untick Skip to add them).' : '.');
       status.className = 'status success';
       return;
     }
@@ -5643,7 +5670,7 @@ document.getElementById('doImport').onclick = async () => {
       status.className = 'status error';
       return;
     }
-    const skipped = existing.length + (result.skipped || 0);
+    const skipped = existing.length + nearSkipped + (result.skipped || 0);
     status.textContent = `${result.saved} record(s) saved` + (skipped ? `, ${skipped} skipped (already in your library).` : '.');
     status.className = 'status success';
 
