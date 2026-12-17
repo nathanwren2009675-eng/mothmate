@@ -322,6 +322,8 @@ async function authFetch(url, opts = {}) {
   const pw = document.getElementById('auth-password');
   const confirmPw = document.getElementById('auth-confirm');
   let mode = recoveryToken ? 'reset' : 'signin';
+  let resendFrom = 'signin';   // the tab the resend link was opened from, so Back returns there
+  const backBtn = document.getElementById('btnBackSignin');
   const show = (id, on) => { document.getElementById(id).hidden = !on; };
   const HINTS = {
     forgot: 'Enter the email you signed up with and we will send you a link to choose a new password.',
@@ -341,7 +343,9 @@ async function authFetch(url, opts = {}) {
     show('confirmWrap', signup || reset);
     show('consentWrap', signup);
     show('forgotWrap', signin);
+    show('resendWrap', signup);
     show('backWrap', resend);
+    backBtn.textContent = 'Back to ' + (resendFrom === 'signup' ? 'create account' : 'sign in');
     const hint = document.getElementById('authHint');
     hint.hidden = !HINTS[m]; hint.textContent = HINTS[m] || '';
     const idInput = document.getElementById('auth-email');
@@ -356,8 +360,8 @@ async function authFetch(url, opts = {}) {
   document.getElementById('tabSignin').onclick = () => setMode('signin');
   document.getElementById('tabSignup').onclick = () => setMode('signup');
   document.getElementById('btnForgot').onclick = () => setMode('forgot');
-  document.getElementById('btnResend').onclick = () => setMode('resend');
-  document.getElementById('btnBackSignin').onclick = () => setMode('signin');
+  document.getElementById('btnResend').onclick = () => { resendFrom = mode === 'signup' ? 'signup' : 'signin'; setMode('resend'); };
+  backBtn.onclick = () => setMode(resendFrom);
   document.querySelectorAll('.pw-toggle').forEach(b => b.onclick = () => {
     const input = document.getElementById(b.dataset.for);
     const reveal = input.type === 'password';

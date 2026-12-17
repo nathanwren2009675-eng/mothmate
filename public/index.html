@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=67"></script>
+<script src="/theme.js?v=68"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -954,7 +954,8 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
       <div class="auth-field" id="confirmWrap" hidden><label for="auth-confirm">Confirm password</label><div class="pw-wrap"><input id="auth-confirm" type="password" autocomplete="new-password"><button type="button" class="pw-toggle" data-for="auth-confirm" aria-label="Show password" aria-pressed="false">Show</button></div></div>
       <label class="auth-check" id="consentWrap" hidden><input type="checkbox" id="auth-consent"><span>I agree to the <a href="/terms" target="_blank" rel="noopener">Terms of Use</a> and the <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></span></label>
       <button type="submit" class="btn-primary" id="authSubmit">Sign in</button>
-      <p class="auth-forgot" id="forgotWrap"><button type="button" class="link-btn" id="btnForgot">Forgot your password?</button> &middot; <button type="button" class="link-btn" id="btnResend">Resend confirmation email</button></p>
+      <p class="auth-forgot" id="forgotWrap"><button type="button" class="link-btn" id="btnForgot">Forgot your password?</button></p>
+      <p class="auth-forgot" id="resendWrap" hidden><button type="button" class="link-btn" id="btnResend">Resend confirmation email</button></p>
       <p class="auth-forgot" id="backWrap" hidden><button type="button" class="link-btn" id="btnBackSignin">Back to sign in</button></p>
       <p id="authStatus" class="status" role="alert"></p>
     </form>
@@ -1918,6 +1919,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=73"></script>
+<script src="/app.js?v=74"></script>
 </body>
 </html>

@@ -409,6 +409,24 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await page.waitForTimeout(150);
     check(await page.isVisible('#tabSignup') && await page.isHidden('#signupClosedNote'),
       'signed out: Create account is offered when self sign-up is on');
+    check(await page.isVisible('#forgotWrap') && await page.isHidden('#resendWrap') && await page.isHidden('#btnResend'),
+      'signed out: Sign in shows Forgot your password? and not Resend confirmation email');
+    await page.click('#tabSignup');
+    check(await page.isVisible('#resendWrap') && await page.isVisible('#btnResend') && await page.isHidden('#forgotWrap'),
+      'signed out: Create account shows Resend confirmation email and not Forgot your password?');
+    await page.click('#btnResend');
+    check(await page.isHidden('#passwordWrap') && await page.isVisible('#backWrap') &&
+      (await page.locator('#authSubmit').innerText()) === 'Resend confirmation email' &&
+      (await page.locator('#btnBackSignin').innerText()) === 'Back to create account' &&
+      await page.isHidden('#resendWrap'),
+      'signed out: Resend confirmation email opens the resend form with Back to create account');
+    await page.click('#btnBackSignin');
+    check(await page.evaluate(() => document.getElementById('tabSignup').classList.contains('active') &&
+      !document.getElementById('confirmWrap').hidden && !document.getElementById('resendWrap').hidden && !document.getElementById('passwordWrap').hidden),
+      'signed out: Back from Resend returns to the Create account tab');
+    await page.click('#tabSignin');
+    check(await page.isVisible('#forgotWrap') && await page.isHidden('#resendWrap'),
+      'signed out: switching back to Sign in restores its own link');
     await ctx.close(); }
 
   // ---------- signed out, with self sign-up switched off (as in production) ----------
@@ -2002,7 +2020,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     }, mockAuth);
     const page = await c.newPage();
     await page.goto(base + '/'); await page.waitForSelector('#btnAll');
-    signOutDelay = 700;
+    signOutDelay = 1500;   // long enough that reading the card never races the reload on a slow run
     await page.click('#btnMenuToggle'); await page.click('#btnSignOut');
     await page.waitForSelector('#loadScreen', { state: 'visible' });
     check(await page.locator('#loadScreenText').innerText() === 'Signing you out…' &&
