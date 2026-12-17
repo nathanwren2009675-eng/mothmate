@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=68"></script>
+<script src="/theme.js?v=69"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -70,10 +70,10 @@ table td, .stat-value, .counts strong, #setCount { font-variant-numeric: tabular
 .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
 .logo {
   width: 42px; height: 42px; flex: none;
-  background: var(--sheet-solid); border-radius: 50%;
+  background: #faf8eb; border-radius: 50%; overflow: hidden;
   display: flex; align-items: center; justify-content: center;
 }
-.logo svg { width: 30px; height: 30px; }
+.logo img { width: 100%; height: 100%; display: block; }
 .site-title { font-size: var(--step-1); font-weight: 700; color: var(--on-primary); line-height: 1.2; }
 h1.site-title { margin: 0; }
 .tagline { font-size: 13px; color: rgba(255,255,255,0.8); }
@@ -983,16 +983,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
     <div class="user-bar"><span id="userEmail"></span></div>
   </div>
   <div class="brand">
-    <div class="logo">
-      <svg viewBox="0 0 48 48" aria-hidden="true">
-        <path d="M24 22 C16 8 4 10 5 20 C6 28 14 30 22 27 Z" fill="#e9f7a0" stroke="#bfe05a" stroke-width="1.2"/>
-        <path d="M24 22 C32 8 44 10 43 20 C42 28 34 30 26 27 Z" fill="#e9f7a0" stroke="#bfe05a" stroke-width="1.2"/>
-        <path d="M22 28 C14 30 9 38 14 41 C19 43 23 36 24 30 Z" fill="#f3fbc4" stroke="#bfe05a" stroke-width="1.2"/>
-        <path d="M26 28 C34 30 39 38 34 41 C29 43 25 36 24 30 Z" fill="#f3fbc4" stroke="#bfe05a" stroke-width="1.2"/>
-        <ellipse cx="24" cy="26" rx="2.4" ry="10" fill="#7a9a3a"/>
-        <path d="M23 17 C21 11 18 8 15 7 M25 17 C27 11 30 8 33 7" stroke="#7a9a3a" stroke-width="1.2" fill="none" stroke-linecap="round"/>
-      </svg>
-    </div>
+    <div class="logo"><img src="/logo.png" alt="" width="42" height="42"></div>
     <div>
       <h1 class="site-title">MothMate</h1>
       <div class="tagline">Private biological recording workspace</div>
@@ -1919,6 +1910,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=74"></script>
+<script src="/app.js?v=75"></script>
 </body>
 </html>

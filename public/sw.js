@@ -1,8 +1,8 @@
 // MothMate service worker: lets the app open without a connection.
 // It keeps copies of the page, script and icons ONLY. Anything under /api/ (your records, sign-in, lookups) is never
 // stored and never answered from storage, so nothing private is kept here and signed-out users see nothing of yours.
-const CACHE = 'mothmate-shell-v74';
-const SHELL = ['/', '/app.js', '/theme.js', '/dark.css', '/vendor/read-excel-file.min.js', '/favicon.svg', '/manifest.webmanifest', '/icon-192.png'];
+const CACHE = 'mothmate-shell-v75';
+const SHELL = ['/', '/app.js', '/theme.js', '/dark.css', '/vendor/read-excel-file.min.js', '/favicon.svg', '/logo.png', '/manifest.webmanifest', '/icon-192.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

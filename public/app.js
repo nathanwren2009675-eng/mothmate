@@ -1296,7 +1296,9 @@ function setMapMode(next) {
 document.getElementById('mapModeRichness').onclick = () => setMapMode('richness');
 document.getElementById('mapModeFirst').onclick = () => setMapMode('first');
 
+let dashReq = 0;   // ignore a slower, older totals response that arrives after a newer one
 async function updateDashboard() {
+  const seq = ++dashReq;
   const dg = document.getElementById('dashGroup').value;
   const params = new URLSearchParams();
   if (dg) params.set('group', dg);
@@ -1307,7 +1309,9 @@ async function updateDashboard() {
   try {
     const res = await authFetch('/api/dashboard?' + params.toString());
     if (!res.ok) return;
-    dashData = await res.json();
+    const data = await res.json();
+    if (seq !== dashReq) return;
+    dashData = data;
     paintDashboard();
   } catch (err) {
     console.error('Dashboard totals failed:', err);

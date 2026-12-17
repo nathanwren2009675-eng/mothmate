@@ -1077,6 +1077,8 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.selectOption('#dashMetric', 'moths');
   // The dashboard is painted from /api/dashboard, so each change is followed by a fetch.
   await page.waitForFunction(() => document.getElementById('monthTitle').textContent === 'Moths by month');
+  // The title can change while the previous group's response is still painted, so wait for the counts too.
+  await page.waitForFunction(q => (document.querySelectorAll('.mc-col')[6]?.getAttribute('title') || '').includes(q + ' moths'), julyQty, { timeout: 3000 }).catch(() => {});
   const mothChartTitle = await page.locator('#monthTitle').innerText();
   const julyMothTitle = await page.locator('.mc-col').nth(6).getAttribute('title');
   check(mothChartTitle === 'Moths by month', `dashboard: moth quantities are labelled as moths (title: ${mothChartTitle})`);
@@ -1421,7 +1423,10 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.reload({ waitUntil: 'domcontentloaded' });
   check(await theme() === 'dark', 'theme: still dark straight after a reload (no flash of light)');
   await page.waitForSelector('#btnAll'); await page.keyboard.press('Alt+7');
-  await page.selectOption('#pf-theme', 'auto'); await page.emulateMedia({ colorScheme: 'dark' });
+  await page.selectOption('#pf-theme', 'auto');
+  // The device is light at this point, so auto must leave dark mode before we flip the device.
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 }).catch(() => {});
+  await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark', null, { timeout: 3000 }).catch(() => {});
   check(await theme() === 'dark' && await dark(), 'theme: "Match my device" follows a dark device');
   await page.emulateMedia({ colorScheme: 'light' });
