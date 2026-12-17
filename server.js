@@ -904,9 +904,18 @@ app.post('/api/auth/refresh', refreshLimiter, async (req, res) => {
     const { data, error } = await authDb.auth.refreshSession({ refresh_token });
     if (error || !data.session) return res.status(401).json({ error: 'Session expired. Please sign in again.' });
     const profile = await getAccountProfile(data.session.user.id);
-    if (idleTooLong(profile)) {
-      // Refreshing issues a new session; end it so the idle browser cannot come back.
-      try { await authDb.auth.admin.signOut(data.session.access_token, 'local'); } catch (e) { console.error('Idle sign-out failed:', e.message); }
+    if (!profile || profile.suspended_at || profile.deletion_requested_at || idleTooLong(profile)) {
+      // Refreshing issues a new session; end it so a suspended, closing or idle browser cannot come back.
+      try { await authDb.auth.admin.signOut(data.session.access_token, 'local'); } catch (e) { console.error('Blocked refresh sign-out failed:', e.message); }
+      if (!profile) return res.status(403).json({ error: 'Account setup is incomplete.' });
+      if (profile.suspended_at) return res.status(403).json({ error: 'This account is suspended.', code: 'ACCOUNT_SUSPENDED' });
+      if (profile.deletion_requested_at) {
+        return res.status(403).json({
+          error: 'This account is scheduled for deletion. Sign in to restore it.',
+          code: 'ACCOUNT_DELETION_PENDING',
+          deletion_requested_at: profile.deletion_requested_at
+        });
+      }
       return res.status(401).json({ error: IDLE_MESSAGE, code: 'SESSION_IDLE' });
     }
     touchLastSeen(profile);
@@ -1409,8 +1418,8 @@ function cleanRecord(raw, userId) {
     r[f] = String(raw[f]).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').slice(0, LONG_FIELDS.has(f) ? 4000 : 300);
   }
   if (r.record_group !== undefined && !GROUPS.includes(r.record_group)) r.record_group = 'Moths';
-  // blank, zero or unreadable stays 0; it is never changed to 1
-  const q = parseInt(raw.quantity, 10);
+  // blank, zero or unreadable stays 0; it is never changed to 1. Commas are thousands separators, as on the page.
+  const q = parseInt(String(raw.quantity ?? '').replace(/,/g, '').trim(), 10);
   r.quantity = Number.isFinite(q) && q > 0 ? Math.min(q, 1000000) : 0;
   return r;
 }
@@ -2428,6 +2437,10 @@ app.post('/api/records/:recordUuid/versions/:versionId/revert', requireAuth, asy
 
     const updates = cleanRecord(values, req.user.id);
     delete updates.user_id;
+    // cleanRecord only knows the text columns and quantity; the site link and an absent quantity
+    // need passing on separately, or a revert would silently drop the site and zero the count.
+    if ('site_id' in values) updates.site_id = values.site_id || null;
+    if (values.quantity === undefined) delete updates.quantity;
     const expectedVersion = Number.isInteger(req.body && req.body.expectedVersion)
       ? req.body.expectedVersion : null;
     let query = dataDb.from('records')

@@ -112,6 +112,8 @@ ok(cleaned.taxon === 'Noctua pronuba', 'control characters are removed');
 ok(cleaned.quantity === 0, 'invalid or negative quantity stays 0');
 ok(cleaned.record_group === 'Moths', 'invalid record group is rejected');
 ok(cleaned.comment.length === 4000, 'long text is bounded');
+ok(mod.cleanRecord({ quantity: '1,234' }, 'verified-user-id').quantity === 1234, 'thousands commas in quantity are stripped');
+ok(mod.cleanRecord({ quantity: ' 2,000 ' }, 'verified-user-id').quantity === 2000, 'spaces and commas in quantity are stripped');
 
 // 7b. password rules: length, common passwords, and your own email or username.
 ok(pw('short') !== null, 'password under 8 characters refused');

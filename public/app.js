@@ -124,7 +124,8 @@ function refreshSession() {
       body: JSON.stringify({ refresh_token: auth.refresh_token })
     })
       .then(async r => {
-        if (r.status === 401) {
+        // 403 as well as 401: a suspended or deletion-pending account must not renew its session.
+        if (r.status === 401 || r.status === 403) {
           const d = await r.json().catch(() => ({}));
           return d.code === 'SESSION_IDLE' ? 'idle' : false;
         }
@@ -685,6 +686,11 @@ function parseDatePartsRaw(input) {
 
   if (d !== undefined && (d < 1 || d > 31)) return null;
   if (m !== undefined && (m < 1 || m > 12)) return null;
+  if (d !== undefined && m !== undefined) {
+    const leap = y === undefined || (y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0));
+    const longest = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+    if (d > longest) return null;   // 31 February and the like are not dates
+  }
   const out = {};
   if (d !== undefined) out.d = d;
   if (m !== undefined) out.m = m;
@@ -1373,6 +1379,7 @@ function paintDashboard() {
   // year picker: every year in the account, whatever year is selected now
   const list = (d.years || []).map(Number).sort((a, b) => b - a);
   if (!list.length) list.push(currentYear);
+  const yearBefore = dashYear;
   if (dashYear === null || (dashYear !== 'all' && !list.includes(dashYear))) dashYear = list.includes(currentYear) ? currentYear : list[0];
   const sel = document.getElementById('dashYear');
   sel.innerHTML = `<option value="all"${dashYear === 'all' ? ' selected' : ''}>All Time</option>` +
@@ -1383,6 +1390,8 @@ function paintDashboard() {
   renderTopSpecies();
   renderTopSites();
   scheduleSiteMap();
+  // These figures were counted for the old year, so ask again for the year now shown.
+  if (dashYear !== yearBefore) updateDashboard();
 }
 
 
@@ -2502,7 +2511,8 @@ function attachRowListeners() {
       pendingDeleteId = e.target.dataset.id;
       document.getElementById('confirmModal').hidden = false;
       document.getElementById('confirmTitle').textContent = 'Delete this record?';
-      document.getElementById('confirmMessage').textContent = 'This cannot be undone.';
+      document.getElementById('confirmMessage').textContent = 'It moves to Recently deleted, where you can restore it.';
+      document.getElementById('confirmCancel').focus();
     };
   });
 }
@@ -4593,6 +4603,11 @@ addForm.onsubmit = async (e) => {
   if (qty && !/^\d+$/.test(qty)) {
     problems.push({ name: 'quantity', message: 'Quantity must be a whole number of 0 or more.' });
   }
+  const dateText = val('date');
+  if (dateText) {
+    const dp = parseDateParts(dateText);
+    if (!dp || !dp.d || !dp.m || !dp.y) problems.push({ name: 'date', message: 'Enter a real date, like 17/12/2025.' });
+  }
   if (problems.length) {
     showAddErrors(problems);
     return;
@@ -5584,6 +5599,9 @@ document.getElementById('fileInput').onchange = (e) => {
 };
 
 const dropZone = document.getElementById('dropZone');
+dropZone.onkeydown = (e) => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); document.getElementById('fileInput').click(); }
+};
 dropZone.ondragover = (e) => {
   e.preventDefault();
   dropZone.classList.add('dragover');

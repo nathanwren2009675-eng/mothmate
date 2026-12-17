@@ -1640,3 +1640,438 @@ INSERT INTO public.schema_migrations (version, name)
 VALUES ('20261216140000', 'account_settings')
 ON CONFLICT (version) DO NOTHING;
 
+
+
+-- ============================================================================
+-- Phase 12: paging, dashboard counts and sites from records
+-- Versioned sources: supabase/migrations/20261214110000 … 20261214190000
+-- (Rollback: supabase/migrations/down/.) Safe to re-run. Server (service_role) only.
+-- search_taxa (20261214110000) is defined above in Phase 8; its migration row is recorded here.
+-- ============================================================================
+
+-- 20261214120000: a date for sorting and counting, out of free text
+CREATE OR REPLACE FUNCTION public.date_key(p_text text)
+RETURNS date
+LANGUAGE sql
+IMMUTABLE
+PARALLEL SAFE
+AS $function$
+  SELECT CASE
+    WHEN p_text ~ '^\d{1,2}/\d{1,2}/\d{4}$'
+     AND substring(p_text from 4 for 2)::int BETWEEN 1 AND 12
+     AND substring(p_text from 1 for 2)::int BETWEEN 1 AND 31
+     AND substring(p_text from 7 for 4)::int BETWEEN 1 AND 9999
+      THEN make_date(substring(p_text from 7 for 4)::int,
+                     substring(p_text from 4 for 2)::int, 1)
+           + (substring(p_text from 1 for 2)::int - 1)
+    WHEN p_text ~ '^\d{4}-\d{2}-\d{2}$'
+     AND substring(p_text from 6 for 2)::int BETWEEN 1 AND 12
+     AND substring(p_text from 9 for 2)::int BETWEEN 1 AND 31
+     AND substring(p_text from 1 for 4)::int BETWEEN 1 AND 9999
+      THEN make_date(substring(p_text from 1 for 4)::int,
+                     substring(p_text from 6 for 2)::int, 1)
+           + (substring(p_text from 9 for 2)::int - 1)
+  END
+$function$;
+
+REVOKE ALL ON FUNCTION public.date_key(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.date_key(text) TO service_role;
+
+-- 20261214130000 and 20261214140000: a stored sort date, and the index the newest-first page uses
+ALTER TABLE public.records
+  ADD COLUMN IF NOT EXISTS date_key date
+  GENERATED ALWAYS AS (public.date_key(date)) STORED;
+
+
+DROP INDEX IF EXISTS public.records_user_date_active_idx;
+
+-- CONCURRENTLY is deliberately not used: this file runs inside one transaction, and the
+-- index is small enough (a partial index over live records) to build quickly.
+CREATE INDEX IF NOT EXISTS records_user_date_nl_idx
+  ON public.records (user_id, date_key DESC NULLS LAST, id DESC NULLS LAST)
+  WHERE deleted_at IS NULL;
+
+-- 20261214130000: one page of live records
+CREATE OR REPLACE FUNCTION public.list_records(
+  p_user_id uuid,
+  p_limit   integer DEFAULT 10,
+  p_offset  integer DEFAULT 0,
+  p_sort    text DEFAULT 'date',
+  p_dir     text DEFAULT 'desc'
+)
+RETURNS SETOF public.records
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $function$
+DECLARE
+  v_dir   text := CASE WHEN lower(coalesce(p_dir, 'desc')) = 'asc' THEN 'ASC' ELSE 'DESC' END;
+  v_order text;
+BEGIN
+  -- A whitelist, so the sort name can never reach the query as SQL.
+  v_order := CASE p_sort
+    WHEN 'taxon'    THEN 'lower(r.taxon)'
+    WHEN 'common'   THEN 'lower(r.common)'
+    WHEN 'location' THEN 'lower(r.location)'
+    WHEN 'code'     THEN 'r.code'
+    WHEN 'quantity' THEN 'r.quantity'
+    WHEN 'id'       THEN 'r.id'
+    WHEN 'date'     THEN 'r.date_key'
+    ELSE 'r.date_key'
+  END;
+
+  RETURN QUERY EXECUTE format(
+    'SELECT r.* FROM public.records r
+      WHERE r.user_id = $1 AND r.deleted_at IS NULL
+      ORDER BY %s %s NULLS LAST, r.id %s
+      LIMIT $2 OFFSET $3',
+    v_order, v_dir, v_dir)
+  USING p_user_id,
+        least(greatest(coalesce(p_limit, 10), 1), 200),
+        greatest(coalesce(p_offset, 0), 0);
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.list_records(uuid, integer, integer, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.list_records(uuid, integer, integer, text, text) TO service_role;
+
+-- 20261214140000: the account totals in one pass
+CREATE OR REPLACE FUNCTION public.record_stats(p_user_id uuid)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $function$
+  -- One pass over the account. Species and site counts follow the page's own rules: the
+  -- species is the taxon, or the common name where there is no taxon; a site is a location
+  -- trimmed and compared without case. Undated records are counted in the total but are not
+  -- given a year, because guessing one would put them in the wrong place on the chart.
+  SELECT jsonb_build_object(
+    'total', count(*),
+    'species', count(DISTINCT coalesce(nullif(taxon, ''), common))
+               FILTER (WHERE coalesce(nullif(taxon, ''), common) IS NOT NULL
+                         AND coalesce(nullif(taxon, ''), common) <> ''),
+    'sites', count(DISTINCT lower(btrim(location)))
+             FILTER (WHERE btrim(coalesce(location, '')) <> ''),
+    'thisMonth', count(*) FILTER (WHERE date_key >= date_trunc('month', now())::date
+                                    AND date_key < (date_trunc('month', now()) + interval '1 month')::date),
+    'years', coalesce(jsonb_agg(DISTINCT extract(year from date_key))
+                        FILTER (WHERE date_key IS NOT NULL), '[]'::jsonb),
+    'siteNames', coalesce(jsonb_agg(DISTINCT btrim(location))
+                            FILTER (WHERE btrim(coalesce(location, '')) <> ''), '[]'::jsonb)
+  )
+  FROM public.records
+  WHERE user_id = p_user_id AND deleted_at IS NULL;
+$function$;
+
+REVOKE ALL ON FUNCTION public.record_stats(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.record_stats(uuid) TO service_role;
+
+-- 20261214160000: when an account was last used (the idle sign-out reads this)
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS last_seen_at timestamptz;
+
+-- 20261214161000: dashboard totals in two passes
+CREATE OR REPLACE FUNCTION public.dashboard_data(
+  p_user_id        uuid,
+  p_group          text DEFAULT NULL,
+  p_year           integer DEFAULT NULL,
+  p_site           text DEFAULT NULL,
+  p_metric         text DEFAULT 'records',
+  p_species_metric text DEFAULT 'records'
+)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET work_mem = '16MB'
+AS $function$
+  WITH scoped AS MATERIALIZED (
+    -- Only the rows the chart and the ranking need: the group filter, then year and site.
+    -- Undated rows are kept (NULL month) because the ranking counts them, like before.
+    SELECT extract(month FROM r.date_key)::int AS m,
+           coalesce(nullif(r.taxon, ''), r.common) AS species_key,
+           coalesce(nullif(r.common, ''), r.taxon) AS name,
+           sum(greatest(coalesce(r.quantity, 0), 0)) AS qty,
+           count(*) AS n
+    FROM public.records r
+    WHERE r.user_id = p_user_id
+      AND r.deleted_at IS NULL
+      AND (p_group IS NULL
+           OR r.record_group = p_group
+           OR (r.record_group IS NULL AND p_group = 'Moths'))
+      AND (p_year IS NULL OR extract(year FROM r.date_key) = p_year)
+      AND (p_site IS NULL OR lower(btrim(r.location)) = p_site)
+    GROUP BY 1, 2, 3
+  ),
+  totals AS MATERIALIZED (
+    SELECT count(*) AS total,
+           count(DISTINCT coalesce(nullif(r.taxon, ''), r.common))
+             FILTER (WHERE coalesce(nullif(r.taxon, ''), r.common) <> '') AS species,
+           count(DISTINCT lower(btrim(r.location)))
+             FILTER (WHERE btrim(coalesce(r.location, '')) <> '') AS sites,
+           count(*) FILTER (WHERE r.date_key >= date_trunc('month', now())::date
+                              AND r.date_key < (date_trunc('month', now()) + interval '1 month')::date) AS this_month,
+           coalesce(jsonb_agg(DISTINCT extract(year FROM r.date_key)::int)
+                      FILTER (WHERE r.date_key IS NOT NULL), '[]'::jsonb) AS years,
+           coalesce(jsonb_agg(DISTINCT btrim(r.location))
+                      FILTER (WHERE btrim(coalesce(r.location, '')) <> ''), '[]'::jsonb) AS site_names
+    FROM public.records r
+    WHERE r.user_id = p_user_id
+      AND r.deleted_at IS NULL
+      AND (p_group IS NULL
+           OR r.record_group = p_group
+           OR (r.record_group IS NULL AND p_group = 'Moths'))
+  ),
+  monthly AS (
+    SELECT m,
+           CASE p_metric
+             WHEN 'moths'   THEN sum(qty)
+             WHEN 'species' THEN count(DISTINCT species_key) FILTER (WHERE species_key <> '')
+             ELSE sum(n)
+           END AS v
+    FROM scoped
+    WHERE m IS NOT NULL
+    GROUP BY m
+  ),
+  top AS (
+    SELECT name,
+           CASE p_species_metric WHEN 'moths' THEN sum(qty) ELSE sum(n) END AS n
+    FROM scoped
+    WHERE species_key IS NOT NULL AND species_key <> ''
+    GROUP BY species_key, name
+    ORDER BY n DESC, name
+    LIMIT 5
+  ),
+  recent AS (
+    SELECT r.id, r.date, r.taxon, r.common, r.quantity, r.date_key
+    FROM public.records r
+    WHERE r.user_id = p_user_id
+      AND r.deleted_at IS NULL
+      AND (p_group IS NULL
+           OR r.record_group = p_group
+           OR (r.record_group IS NULL AND p_group = 'Moths'))
+    ORDER BY r.date_key DESC NULLS LAST, r.id DESC
+    LIMIT 6
+  )
+  SELECT jsonb_build_object(
+    'total',     (SELECT total FROM totals),
+    'species',   (SELECT species FROM totals),
+    'sites',     (SELECT sites FROM totals),
+    'thisMonth', (SELECT this_month FROM totals),
+    'years',     (SELECT years FROM totals),
+    'siteNames', (SELECT site_names FROM totals),
+    'months',    (SELECT coalesce(jsonb_agg(coalesce(mo.v, 0) ORDER BY gs.m), '[]'::jsonb)
+                    FROM generate_series(1, 12) AS gs(m)
+                    LEFT JOIN monthly mo ON mo.m = gs.m),
+    'top',       (SELECT coalesce(jsonb_agg(jsonb_build_object('name', name, 'n', n) ORDER BY n DESC, name), '[]'::jsonb)
+                    FROM top),
+    'recent',    (SELECT coalesce(jsonb_agg(jsonb_build_object(
+                           'id', id, 'date', date, 'taxon', taxon, 'common', common,
+                           'quantity', quantity) ORDER BY date_key DESC NULLS LAST, id DESC), '[]'::jsonb)
+                    FROM recent)
+  );
+$function$;
+
+REVOKE ALL ON FUNCTION public.dashboard_data(uuid, text, integer, text, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.dashboard_data(uuid, text, integer, text, text, text) TO service_role;
+
+-- 20261214170000: map views counted in the database (richness per site, first record per species)
+DROP FUNCTION IF EXISTS public.aggregate_user_sites(uuid, text, integer);
+
+CREATE OR REPLACE FUNCTION public.aggregate_user_sites(
+  p_user_id      uuid,
+  p_record_group text DEFAULT NULL,
+  p_year         integer DEFAULT NULL,
+  p_site         text DEFAULT NULL
+) RETURNS TABLE(site_name text, grid_reference text, latitude double precision,
+                longitude double precision, record_count bigint, species_count bigint)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    SET work_mem TO '16MB'
+    AS $$
+  -- Group the records first, then look up coordinates for the few hundred sites that come out.
+  -- Joining to sites across all records first made this about four times slower (1.1 s -> 0.3 s
+  -- on an account with 125,000 records), because the name-or-link join ran once per record.
+  WITH grouped AS (
+    SELECT COALESCE(NULLIF(btrim(r.location), ''), 'Unnamed site') AS site_name,
+           r.grid_reference,
+           count(*) AS record_count,
+           count(DISTINCT lower(btrim(r.taxon))) FILTER (WHERE NULLIF(btrim(r.taxon), '') IS NOT NULL) AS species_count,
+           -- A record linked to a saved site prefers that site's coordinates.
+           (array_agg(r.site_id) FILTER (WHERE r.site_id IS NOT NULL))[1] AS site_id
+    FROM public.records AS r
+    WHERE r.user_id = p_user_id
+      AND r.deleted_at IS NULL
+      AND (p_record_group IS NULL OR COALESCE(r.record_group, 'Moths') = p_record_group)
+      AND (p_year IS NULL OR substring(r.date FROM '[0-9]{4}')::integer = p_year)
+      AND (p_site IS NULL OR lower(btrim(r.location)) = p_site)
+      AND NULLIF(btrim(r.grid_reference), '') IS NOT NULL
+    GROUP BY 1, 2
+  )
+  SELECT g.site_name,
+         g.grid_reference,
+         s.latitude,
+         s.longitude,
+         g.record_count,
+         g.species_count
+  FROM grouped AS g
+  LEFT JOIN LATERAL (
+    SELECT st.latitude, st.longitude
+    FROM public.sites AS st
+    WHERE st.user_id = p_user_id
+      AND (
+        (
+          st.id = g.site_id
+          AND COALESCE(st.grid_reference, '') = COALESCE(g.grid_reference, '')
+        )
+        OR (
+          g.site_id IS NULL
+          AND st.name_key = lower(btrim(g.site_name))
+          AND COALESCE(st.grid_reference, '') = COALESCE(g.grid_reference, '')
+        )
+      )
+    LIMIT 1
+  ) AS s ON true
+  ORDER BY g.site_name, g.grid_reference;
+$$;
+
+REVOKE ALL ON FUNCTION public.aggregate_user_sites(uuid, text, integer, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.aggregate_user_sites(uuid, text, integer, text) TO service_role;
+
+-- One row per distinct recorded species name: the earliest record, and where it was made.
+CREATE OR REPLACE FUNCTION public.first_record_sites(
+  p_user_id      uuid,
+  p_record_group text DEFAULT NULL,
+  p_year         integer DEFAULT NULL,
+  p_site         text DEFAULT NULL
+) RETURNS TABLE(taxon text, common text, first_date date, site_name text,
+                grid_reference text, latitude double precision, longitude double precision)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    SET work_mem TO '16MB'
+    AS $$
+  WITH mine AS (
+    SELECT r.id, r.taxon, r.common, r.date_key, r.location, r.grid_reference,
+           s.latitude, s.longitude
+    FROM public.records AS r
+    LEFT JOIN public.sites AS s
+      ON s.user_id = r.user_id
+     AND (
+       (
+         s.id = r.site_id
+         AND COALESCE(s.grid_reference, '') = COALESCE(r.grid_reference, '')
+       )
+       OR (
+         r.site_id IS NULL
+         AND s.name_key = lower(btrim(COALESCE(r.location, '')))
+         AND COALESCE(s.grid_reference, '') = COALESCE(r.grid_reference, '')
+       )
+     )
+    WHERE r.user_id = p_user_id
+      AND r.deleted_at IS NULL
+      AND (p_record_group IS NULL OR COALESCE(r.record_group, 'Moths') = p_record_group)
+      AND (p_year IS NULL OR substring(r.date FROM '[0-9]{4}')::integer = p_year)
+      AND (p_site IS NULL OR lower(btrim(r.location)) = p_site)
+      AND NULLIF(btrim(r.taxon), '') IS NOT NULL
+  )
+  SELECT DISTINCT ON (lower(btrim(taxon)))
+         btrim(taxon) AS taxon,
+         common,
+         date_key AS first_date,
+         COALESCE(NULLIF(btrim(location), ''), 'Unnamed site') AS site_name,
+         grid_reference,
+         latitude,
+         longitude
+  FROM mine
+  -- A dated record wins over an undated one, so the pin is never placed by a missing date.
+  ORDER BY lower(btrim(taxon)), date_key ASC NULLS LAST, id ASC;
+$$;
+
+REVOKE ALL ON FUNCTION public.first_record_sites(uuid, text, integer, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.first_record_sites(uuid, text, integer, text) TO service_role;
+
+-- 20261214180000: a longer import budget, and sites saved from record locations
+ALTER FUNCTION public.import_records(uuid, uuid, jsonb) SET statement_timeout TO '45s';
+
+CREATE OR REPLACE FUNCTION public.sync_user_sites_from_records(p_user_id uuid)
+RETURNS TABLE(created integer, already integer)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $$
+DECLARE
+  v_created integer := 0;
+  v_total integer := 0;
+BEGIN
+  IF p_user_id IS NULL THEN
+    RAISE EXCEPTION 'A user id is required';
+  END IF;
+
+  -- One row per place name: the spelling used most often, and the grid reference that name
+  -- carries most often. name_key is a generated column, so it is never written here.
+  WITH candidates AS (
+    SELECT left(btrim(r.location), 120) AS name,
+           mode() WITHIN GROUP (ORDER BY NULLIF(btrim(r.grid_reference), '')) AS grid_reference,
+           min(NULLIF(btrim(r.vice_county), '')) AS vice_county
+    FROM public.records AS r
+    WHERE r.user_id = p_user_id
+      AND r.deleted_at IS NULL
+      AND NULLIF(btrim(r.location), '') IS NOT NULL
+    GROUP BY 1
+  ), ins AS (
+    INSERT INTO public.sites (user_id, name, grid_reference, vice_county)
+    SELECT p_user_id, c.name, c.grid_reference, COALESCE(c.vice_county, '')
+    FROM candidates AS c
+    ON CONFLICT (user_id, name_key) DO NOTHING
+    RETURNING 1
+  )
+  SELECT count(*) INTO v_created FROM ins;
+
+  SELECT count(DISTINCT left(btrim(r.location), 120)) INTO v_total
+  FROM public.records AS r
+  WHERE r.user_id = p_user_id
+    AND r.deleted_at IS NULL
+    AND NULLIF(btrim(r.location), '') IS NOT NULL;
+
+  RETURN QUERY SELECT v_created, GREATEST(v_total - v_created, 0);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.sync_user_sites_from_records(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sync_user_sites_from_records(uuid) TO service_role;
+
+-- 20261214190000: a record of every backup and restore check
+CREATE TABLE IF NOT EXISTS public.backup_runs (
+  id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  kind           text NOT NULL CHECK (kind IN ('dump', 'restore')),
+  ok             boolean NOT NULL,
+  file_name      text,
+  bytes          bigint CHECK (bytes IS NULL OR bytes >= 0),
+  tables_checked integer CHECK (tables_checked IS NULL OR tables_checked >= 0),
+  detail         text CHECK (detail IS NULL OR char_length(detail) <= 500),
+  created_at     timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS backup_runs_kind_created_idx
+  ON public.backup_runs (kind, created_at DESC);
+
+-- Only the server (service role) reads this. It is never exposed to a signed-in browser.
+ALTER TABLE public.backup_runs ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.backup_runs FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.backup_runs TO service_role;
+
+INSERT INTO public.schema_migrations (version, name) VALUES
+  ('20261214110000', 'search_taxa'),
+  ('20261214120000', 'paged_records_and_stats'),
+  ('20261214130000', 'records_date_key'),
+  ('20261214140000', 'paging_index_and_single_pass_stats'),
+  ('20261214150000', 'dashboard_data'),
+  ('20261214160000', 'dashboard_materialized_and_last_seen'),
+  ('20261214161000', 'dashboard_two_pass'),
+  ('20261214170000', 'dashboard_map_species'),
+  ('20261214180000', 'sites_from_records'),
+  ('20261214190000', 'backup_runs')
+ON CONFLICT (version) DO NOTHING;

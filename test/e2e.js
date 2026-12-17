@@ -6,7 +6,7 @@ const PUB = path.join(__dirname, '..', 'public');
 const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'", "img-src 'self' data: blob: https://tiles.openfreemap.org", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org https://tiles.openfreemap.org", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
 const MOCK_QR = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#fff"/></svg>').toString('base64');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-let nextId = 100, loadDelay = 0, signOutDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, mfaEnrolStartCalls = 0, mfaEnrolFinishCalls = 0, mfaVerifyCalls = 0, mfaConfirmCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0, selfSignupsEnabled = true, refreshUnavailable = 0, loadNeedsAuth = 0;
+let nextId = 100, loadDelay = 0, signOutDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, mfaEnrolStartCalls = 0, mfaEnrolFinishCalls = 0, mfaVerifyCalls = 0, mfaConfirmCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0, selfSignupsEnabled = true, refreshUnavailable = 0, loadNeedsAuth = 0, refreshBlocked = '', refreshBlockedCalls = 0;
 const recordUuid = id => '00000000-0000-4000-8000-' + String(id).padStart(12, '0');
 let batchFailAfter = 0, nearbyThreshold = 100;   // test hooks: refuse the Nth batch call, and the server's match distance
 const mockAuth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me', role: 'user' } };
@@ -83,6 +83,12 @@ const server = http.createServer(async (req, res) => {
       if (failLoads > 0) { failLoads--; return json({ error: 'boom' }, 500); } return setTimeout(() => json(db), loadDelay); }
     if (u.pathname === '/api/auth/refresh') {
       if (refreshUnavailable > 0) { refreshUnavailable--; return json({ error: 'Service unavailable.' }, 503); }
+      if (refreshBlocked) {
+        refreshBlockedCalls++;
+        return refreshBlocked === 'suspended'
+          ? json({ error: 'This account is suspended.', code: 'ACCOUNT_SUSPENDED' }, 403)
+          : json({ error: 'This account is scheduled for deletion. Sign in to restore it.', code: 'ACCOUNT_DELETION_PENDING', deletion_requested_at: new Date().toISOString() }, 403);
+      }
       return json(mockAuth);
     }
     if (u.pathname === '/api/admin/backups' && req.method === 'GET') {
@@ -1014,6 +1020,14 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.click('#btnAll');
 
   await page.click('#btnImport');
+  // The drop zone takes keyboard focus, and Enter or Space opens the file picker.
+  for (const key of ['Enter', ' ']) {
+    await page.focus('#dropZone');
+    const picker = page.waitForEvent('filechooser', { timeout: 2000 }).then(() => true).catch(() => false);
+    await page.keyboard.press(key === ' ' ? 'Space' : key);
+    check(await picker, `import: ${key === ' ' ? 'Space' : 'Enter'} on the drop zone opens the file picker`);
+    await page.focus('#dropZone');
+  }
   await page.locator('#fileInput').setInputFiles({
     name: 'excel-import-test.xlsx',
     mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -1275,6 +1289,32 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.waitForFunction(() => !document.getElementById('dashGroup').value &&
     !document.getElementById('dashSite').value && document.getElementById('monthTitle').textContent === 'Records by month');
 
+  // Switching to a group that has no records in the chosen year moves the year picker to one
+  // that group does have. The figures must then be fetched for the year now shown.
+  db.push({ ...db[0], id: 9002, record_uuid: recordUuid(9002), taxon: 'Plant year test', common: 'Plant year test',
+    date: '2024-06-10', record_group: 'Plants', quantity: 1, location: 'Garden' });
+  await page.selectOption('#dashGroup', 'Moths');
+  await page.waitForFunction(() => [...document.querySelectorAll('#dashYear option')].some(o => o.value === '2025'));
+  await page.selectOption('#dashYear', '2025');
+  await page.waitForFunction(() => document.getElementById('topTitle').textContent.includes('(2025)'));
+  await page.selectOption('#dashGroup', 'Plants');
+  await page.waitForFunction(() => document.getElementById('dashYear').value === '2024' &&
+    document.getElementById('topTitle').textContent.includes('(2024)') &&
+    (document.querySelector('#topList li') || {}).textContent.includes('Plant year test'), null, { timeout: 3000 }).catch(() => {});
+  const plantYear = await page.evaluate(() => ({
+    year: document.getElementById('dashYear').value,
+    title: document.getElementById('topTitle').textContent,
+    top: (document.querySelector('#topList li') || {}).textContent || ''
+  }));
+  check(plantYear.year === '2024' && plantYear.title.includes('(2024)') && plantYear.top.includes('Plant year test'),
+    `dashboard: switching to a group without the chosen year refetches for the year shown (year ${plantYear.year}, title ${plantYear.title}, top ${plantYear.top})`);
+  db.pop();
+  await page.selectOption('#dashGroup', '');
+  await page.waitForFunction(() => !document.getElementById('dashGroup').value &&
+    document.getElementById('monthTitle').textContent === 'Records by month' &&
+    document.getElementById('topTitle').textContent.includes('(2025)') &&
+    !(document.querySelector('#topList li') || {}).textContent.includes('No records for'), null, { timeout: 3000 });
+
   // A refresh that fails because the server is down must not throw the stored session away.
   refreshUnavailable = 1; loadNeedsAuth = 1;
   const blip = await page.evaluate(async () => {
@@ -1296,6 +1336,33 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.unroute('**/api/auth/refresh');
   check(dropped.status === 401 && !dropped.signedOut && dropped.token === 'a',
     'session: a dropped connection during token refresh keeps the stored session');
+
+  // A refresh must be refused for a suspended account and for one awaiting deletion.
+  // Each case uses its own browser context because the page signs out and reloads.
+  for (const kind of ['suspended', 'deletion']) {
+    const blockedCtx = await browser.newContext();
+    await blockedCtx.addInitScript(a => {
+      if (!sessionStorage.getItem('mothmate.testAuthSeeded')) {
+        localStorage.setItem('mothmate.auth', JSON.stringify(a));
+        sessionStorage.setItem('mothmate.testAuthSeeded', '1');
+      }
+    }, auth);
+    const blockedPage = await blockedCtx.newPage();
+    await blockedPage.goto(base + '/');
+    await blockedPage.waitForSelector('#btnAll');
+    const blockedBefore = refreshBlockedCalls;
+    refreshBlocked = kind; loadNeedsAuth = 1;
+    await blockedPage.evaluate(() => { authFetch('/api/load').catch(() => {}); }).catch(() => {});
+    await blockedPage.waitForFunction(() => document.body.classList.contains('logged-out'), null, { timeout: 5000 }).catch(() => {});
+    refreshBlocked = ''; loadNeedsAuth = 0;
+    const blockedState = await blockedPage.evaluate(() => ({
+      loggedOut: document.body.classList.contains('logged-out'),
+      token: JSON.parse(localStorage.getItem('mothmate.auth') || 'null')?.access_token || ''
+    }));
+    check(refreshBlockedCalls === blockedBefore + 1 && blockedState.loggedOut && blockedState.token === '',
+      `session: a ${kind === 'suspended' ? 'suspended' : 'deletion-pending'} account cannot renew its session and is signed out`);
+    await blockedCtx.close();
+  }
 
   await page.click('#btnAdd');
   await page.waitForTimeout(50);
@@ -1376,6 +1443,13 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   // double click on the single-record delete only sends one request
   let delCalls = 0; page.on('request', r => { if (r.url().endsWith('/api/delete')) delCalls++; });
   await page.locator('.row-del').first().click(); await page.waitForSelector('#confirmOk');
+  const delConfirm = await page.evaluate(() => ({
+    message: document.getElementById('confirmMessage').textContent,
+    focus: document.activeElement ? document.activeElement.id : ''
+  }));
+  check(delConfirm.message.includes('Recently deleted') && !/cannot be undone/i.test(delConfirm.message) &&
+    delConfirm.focus === 'confirmCancel',
+  `single delete: the confirm dialog says the record can be restored and puts focus on Cancel (${delConfirm.focus})`);
   await page.locator('#confirmOk').dblclick({ force: true }).catch(() => {});
   await page.waitForTimeout(500);
   check(delCalls <= 1, 'single delete: a double click sends only one request (' + delCalls + ')');
@@ -1754,6 +1828,23 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
 
   // account-owned sites, explicitly requested geolocation, nearby-site choice, and atomic record creation
   await page.click('#btnAdd');
+  await page.click('#btnClearForm');
+  // An impossible date is refused before anything is sent. 2024 is a leap year; 2025 is not.
+  const callsBeforeBadDate = recordCreateCalls;
+  await page.fill('#f-taxon', 'Impossible date test');
+  await page.fill('#f-recorder', 'A');
+  await page.fill('#f-determiner', 'A');
+  for (const bad of ['31/02/2025', '29/02/2025']) {
+    await page.fill('#f-date', bad);
+    await page.click('#addForm button[type="submit"]');
+    await page.waitForSelector('#addErrorSummary:not([hidden])');
+    check((await page.locator('#addErrorSummary').innerText()).includes('Enter a real date') &&
+      recordCreateCalls === callsBeforeBadDate && !db.some(record => record.taxon === 'Impossible date test'),
+    `add record: ${bad} is refused as not a real date and nothing is saved`);
+  }
+  await page.fill('#f-date', '29/02/2024');
+  check(await page.evaluate(() => document.getElementById('addErrorSummary').hidden),
+    'add record: the leap day 29/02/2024 clears the date error');
   await page.click('#btnClearForm');
   await page.evaluate(() => Object.defineProperty(navigator, 'geolocation', {
     configurable: true,
