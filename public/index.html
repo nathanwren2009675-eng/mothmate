@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=71"></script>
+<script src="/theme.js?v=72"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -702,8 +702,9 @@ dialog[open], .modal-card { transform-origin: center; animation: dialog-in .16s 
 .theme-preset .swatch i { display: block; width: 10px; height: 10px; border-radius: 50%; }
 .theme-custom { margin: var(--space-4) 0 0; padding: 0; border: 0; }
 .theme-custom legend { font-size: 13px; font-weight: 700; color: var(--green-dark); margin-bottom: var(--space-2); }
-.theme-colours { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.theme-colours { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: flex-end; }
 .theme-colours label { display: grid; gap: 4px; font-size: 13px; font-weight: 600; color: var(--green-mid); }
+.theme-build { min-height: 44px; }
 .theme-colours input[type="color"] { width: 64px; height: 44px; padding: 2px; border: 2px solid var(--header-bg); border-radius: 10px; background: var(--sheet-solid); cursor: pointer; }
 .theme-save { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: flex-end; margin-top: var(--space-3); }
 .theme-save .field { flex: 1 1 220px; max-width: 320px; margin: 0; }
@@ -1523,7 +1524,9 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
           <label for="theme-secondary"><span>Secondary</span><input type="color" id="theme-secondary"></label>
           <label for="theme-tertiary"><span>Tertiary</span><input type="color" id="theme-tertiary"></label>
           <label for="theme-accent"><span>Accent</span><input type="color" id="theme-accent"></label>
+          <button type="button" class="btn-secondary theme-build" id="themeBuild">Build theme from this colour</button>
         </div>
+        <p class="subtle">Pick a main colour, then Build theme from this colour fills in the other three using the golden angle of colour. Or set each colour yourself.</p>
         <div class="theme-save">
           <div class="field"><label for="themeName">Theme name</label><input id="themeName" maxlength="40" placeholder="e.g. Dusk" autocomplete="off"></div>
           <button type="button" class="btn-primary" id="themeSave">Save theme</button>
@@ -1925,6 +1928,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=77"></script>
+<script src="/app.js?v=78"></script>
 </body>
 </html>

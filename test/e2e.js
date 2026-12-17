@@ -1627,6 +1627,38 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await headerBg() === 'rgb(5, 46, 21)' && await page.locator('[data-preset="fern"]').getAttribute('aria-pressed') === 'true',
     'theme: Reset returns to the Fern colours');
 
+  // Build theme from this colour: one main colour in, the other three at the golden angle, then saved.
+  const buildLayout = await page.evaluate(() => {
+    const r = id => document.getElementById(id).getBoundingClientRect();
+    const a = r('theme-accent'), b = r('themeBuild');
+    return { right: b.left >= a.right, aligned: Math.abs(b.bottom - a.bottom) <= 1, visible: b.width > 0 };
+  });
+  check(buildLayout.right && buildLayout.aligned && buildLayout.visible, 'theme: Build theme sits to the right of the Accent box');
+  await setPrimary('#7a1f1f');
+  await page.click('#themeBuild');
+  const builtRatio = await page.evaluate(() => {
+    const val = id => document.getElementById(id).value;
+    const m = window.mmTheme._math;
+    const gap = (a, b) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
+    const P = m.hexToOklch(val('theme-primary')), S = m.hexToOklch(val('theme-secondary')), A = m.hexToOklch(val('theme-accent'));
+    return { colours: { primary: val('theme-primary'), secondary: val('theme-secondary'), tertiary: val('theme-tertiary'), accent: val('theme-accent') },
+      gapS: gap(S.h, P.h + 137.5), gapA: gap(A.h, P.h + 2 * 137.5), audit: window.mmTheme.audit().ok };
+  });
+  check(builtRatio.colours.primary === '#7a1f1f' && ['secondary', 'tertiary', 'accent'].every(k => /^#[0-9a-f]{6}$/.test(builtRatio.colours[k])) &&
+    builtRatio.gapS < 5 && builtRatio.gapA < 5 && builtRatio.audit && await headerBg() === 'rgb(122, 31, 31)' &&
+    (await page.locator('#themeStatus').innerText()).includes('not saved yet') && themeState('a').themes.length === 0,
+  'theme: Build theme from this colour fills the other three at the golden angle and previews them as an unsaved draft');
+  await page.fill('#themeName', 'Ratio');
+  await page.click('#themeSave');
+  await page.waitForFunction(() => document.getElementById('themeStatus').innerText.includes('"Ratio" saved and applied.'));
+  const ratioTheme = themeState('a').themes.find(t => t.name === 'Ratio');
+  check(ratioTheme && ['primary', 'secondary', 'tertiary', 'accent'].every(k => ratioTheme[k] === builtRatio.colours[k]) &&
+    themeState('a').active.preset === 'custom' && themeState('a').active.themeId === ratioTheme.id &&
+    await page.locator('#themeList .theme-saved-item[aria-current="true"]').count() === 1,
+  'theme: the built colours save and apply like any other custom theme');
+  await page.click('#themeList .theme-saved-item [data-theme-action="delete"]');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.top-header')).backgroundColor === 'rgb(5, 46, 21)');
+
   // account-owned sites, explicitly requested geolocation, nearby-site choice, and atomic record creation
   await page.click('#btnAdd');
   await page.click('#btnClearForm');

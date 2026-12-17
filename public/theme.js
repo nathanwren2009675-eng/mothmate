@@ -104,6 +104,25 @@
     return 'rgba(' + Math.round(rgb[0] * 255) + ',' + Math.round(rgb[1] * 255) + ',' + Math.round(rgb[2] * 255) + ',' + alpha + ')';
   }
 
+  // ---------- building from one main colour ---------------------------------------------
+  // The golden angle, 360 / phi^2 (about 137.5 degrees), steps a hue round the colour wheel to a
+  // place far from where it started without being a plain opposite. The main colour is kept as
+  // picked (the header bar); the page background and the accent take the next two steps, pulled
+  // into a pale band and a bright band so they read as a soft surface and a clear highlight.
+  // A grey, black or white has no hue to step, so the result stays neutral.
+  var GOLDEN_ANGLE = 137.50776405;
+  function buildFromPrimary(primaryHex) {
+    var hex = /^#[0-9a-f]{6}$/i;
+    if (!hex.test(String(primaryHex))) return null;
+    var P = hexToOklch(primaryHex);
+    return {
+      primary: String(primaryHex).toLowerCase(),
+      secondary: oklchToHex(0.93, Math.min(P.c * 0.35, 0.05), P.h + GOLDEN_ANGLE),
+      tertiary: oklchToHex(0.985, Math.min(P.c * 0.15, 0.015), P.h),
+      accent: oklchToHex(0.84, Math.min(P.c * 0.9, 0.14), P.h + 2 * GOLDEN_ANGLE)
+    };
+  }
+
   // ---------- presets ------------------------------------------------------------------
   // Each preset is three seed colours in OKLCH. "Fern" is MothMate's own green, kept exactly so
   // the default look is unchanged.
@@ -351,9 +370,11 @@
       apply();
     },
     audit: function () { return audit(palette(), isDark()); },
+    // Fills the other three roles from one main colour (null if it is not a six-digit hex).
+    buildFromPrimary: buildFromPrimary,
     // Exposed so the Settings page can preview a colour while it is being picked.
     preview: function (next) { var t = tokens(next, isDark()); Object.keys(t).forEach(function (k) { root.style.setProperty(k, t[k]); }); },
     // Colour maths, used by the checks in test/ so they test the same code the page uses.
-    _math: { contrast: contrast, hexToOklch: hexToOklch, oklchToHex: oklchToHex, readable: readable, tokens: tokens, audit: audit }
+    _math: { contrast: contrast, hexToOklch: hexToOklch, oklchToHex: oklchToHex, readable: readable, tokens: tokens, audit: audit, buildFromPrimary: buildFromPrimary }
   };
 })();

@@ -6431,6 +6431,21 @@ if ('serviceWorker' in navigator) {
     });
   });
 
+  // Builds the other three roles from the main colour with the golden angle, as an unsaved
+  // draft that can be saved like any other custom palette.
+  const buildBtn = document.getElementById('themeBuild');
+  if (buildBtn) buildBtn.addEventListener('click', () => {
+    const main = inputs.find(([key]) => key === 'primary');
+    const built = main && mm.buildFromPrimary(main[1].value);
+    if (!built) return;
+    inputs.forEach(([key, el]) => { el.value = built[key]; });
+    draft = true;
+    mm.setState({ mode: active.mode, palette: pickerPalette() });
+    drawPresets();
+    drawList();
+    report('Colours built from your main colour. They are not saved yet: name them and choose Save theme.');
+  });
+
   const saveTheme = async () => {
     if (busy) return;
     const name = (nameInput.value || '').replace(/\s+/g, ' ').trim();

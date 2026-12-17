@@ -235,6 +235,41 @@ const settingsMod = new Function(settingsSrc + '; return { cleanSettings, cleanP
     'settings: presets need a safe id and a name');
 }
 
+// theme builder: the real public/theme.js run with a tiny stub for the page it normally sits in.
+const themeStub = (() => {
+  const noop = () => {};
+  const el = () => ({ style: { setProperty: noop }, setAttribute: noop });
+  const win = { addEventListener: noop, matchMedia: () => ({ matches: false, addEventListener: noop }) };
+  new Function('window', 'document', 'localStorage', fs.readFileSync(require('path').join(__dirname, '..', 'public', 'theme.js'), 'utf8'))(
+    win, { documentElement: el(), querySelector: () => el() }, { getItem: () => null, setItem: noop });
+  return win.mmTheme._math;
+})();
+{
+  const hex = /^#[0-9a-f]{6}$/;
+  const built = themeStub.buildFromPrimary('#7a1f1f');
+  ok(built && ['primary', 'secondary', 'tertiary', 'accent'].every(k => hex.test(built[k])) && built.primary === '#7a1f1f',
+    'theme builder: returns four hex colours and keeps the main colour as picked');
+  const hueGap = (a, b) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
+  const spread = ['#123456', '#7a1f1f', '#f2c200', '#3b7d23', '#6a3d9a', '#ff0000', '#0000ff', '#00a0a0',
+    '#2f1f42', '#e7dcf4', '#dff55a', '#5c3a1e'];
+  const offAngle = spread.filter(h => {
+    const b = themeStub.buildFromPrimary(h);
+    const P = themeStub.hexToOklch(b.primary), S = themeStub.hexToOklch(b.secondary), A = themeStub.hexToOklch(b.accent);
+    return hueGap(S.h, P.h + 137.5) > 5 || hueGap(A.h, P.h + 2 * 137.5) > 5;
+  });
+  ok(offAngle.length === 0, 'theme builder: background and accent sit one and two golden angles (137.5 degrees) from the main hue ' + JSON.stringify(offAngle));
+  const weak = spread.filter(h => {
+    const pal = { preset: 'custom', ...themeStub.buildFromPrimary(h) };
+    return !themeStub.audit(pal, false).ok || !themeStub.audit(pal, true).ok;
+  });
+  ok(weak.length === 0, 'theme builder: every built palette from a spread of main colours passes the readability audit in light and dark ' + JSON.stringify(weak));
+  const greys = ['#000000', '#ffffff', '#808080', '#e8e8e8'].map(h => themeStub.buildFromPrimary(h));
+  ok(greys.every(b => ['secondary', 'tertiary', 'accent'].every(k => themeStub.hexToOklch(b[k]).c < 0.01)),
+    'theme builder: a grey, black or white main colour stays neutral instead of inventing a hue');
+  ok(themeStub.buildFromPrimary('red') === null && themeStub.buildFromPrimary(null) === null && themeStub.buildFromPrimary('#12345') === null,
+    'theme builder: anything that is not a six-digit hex colour is refused');
+}
+
 (async () => {
   let releaseFirst, loaderCalls = 0;
   const first = getSharedLoad('user-a', 0, () => {
