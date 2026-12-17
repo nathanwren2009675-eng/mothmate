@@ -6,7 +6,7 @@ const PUB = path.join(__dirname, '..', 'public');
 const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "worker-src 'self'", "manifest-src 'self'", "img-src 'self' data: blob: https://tiles.openfreemap.org", "font-src 'self'", "connect-src 'self' https://api.inaturalist.org https://tiles.openfreemap.org", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
 const MOCK_QR = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#fff"/></svg>').toString('base64');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-let nextId = 100, loadDelay = 0, signOutDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, mfaEnrolStartCalls = 0, mfaEnrolFinishCalls = 0, mfaVerifyCalls = 0, mfaConfirmCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0, selfSignupsEnabled = true;
+let nextId = 100, loadDelay = 0, signOutDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, mfaEnrolStartCalls = 0, mfaEnrolFinishCalls = 0, mfaVerifyCalls = 0, mfaConfirmCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0, selfSignupsEnabled = true, refreshUnavailable = 0, loadNeedsAuth = 0;
 const recordUuid = id => '00000000-0000-4000-8000-' + String(id).padStart(12, '0');
 let batchFailAfter = 0, nearbyThreshold = 100;   // test hooks: refuse the Nth batch call, and the server's match distance
 const mockAuth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me', role: 'user' } };
@@ -79,7 +79,12 @@ const server = http.createServer(async (req, res) => {
         recent: mine.slice().reverse().slice(0, 6)
       });
     }
-    if (u.pathname === '/api/load') { if (failLoads > 0) { failLoads--; return json({ error: 'boom' }, 500); } return setTimeout(() => json(db), loadDelay); }
+    if (u.pathname === '/api/load') { if (loadNeedsAuth > 0) { loadNeedsAuth--; return json({ error: 'Please sign in.' }, 401); }
+      if (failLoads > 0) { failLoads--; return json({ error: 'boom' }, 500); } return setTimeout(() => json(db), loadDelay); }
+    if (u.pathname === '/api/auth/refresh') {
+      if (refreshUnavailable > 0) { refreshUnavailable--; return json({ error: 'Service unavailable.' }, 503); }
+      return json(mockAuth);
+    }
     if (u.pathname === '/api/admin/backups' && req.method === 'GET') {
       return json({
         state: 'ok', message: 'Backups are up to date, and the newest one has been through a restore check.',
@@ -1156,6 +1161,48 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(await page.locator('#monthTitle').innerText() === 'Total quantity by month' &&
     (await page.locator('.mc-col').nth(6).getAttribute('title')).includes('total quantity: '), 'dashboard: all-group quantities use a neutral label');
   await page.selectOption('#dashMetric', 'records');
+  await page.waitForFunction(() => document.getElementById('monthTitle').textContent === 'Records by month');
+
+  // A site name with a quote and angle brackets must stay inside the tooltip's title attribute.
+  const trickySite = 'Mill "Old" <x>';
+  // The record is only in the mock server's data and is taken out again below, without a reload,
+  // so the page's own record list is never out of step with it.
+  db.push({ ...db[0], id: 9001, record_uuid: recordUuid(9001), location: trickySite, taxon: 'Tricky site species',
+    common: 'Tricky', date: '2025-07-04', record_group: 'Other wildlife' });
+  await page.selectOption('#dashGroup', 'Other wildlife');
+  await page.waitForFunction(name => [...document.querySelectorAll('#dashSite option')].some(o => o.textContent === name), trickySite);
+  await page.selectOption('#dashSite', { label: trickySite });
+  await page.waitForFunction(name => (document.querySelectorAll('.mc-col')[6]?.getAttribute('title') || '').includes('at ' + name + ':'), trickySite);
+  const trickyTitles = await page.evaluate(() => [...document.querySelectorAll('.mc-col')].map(c => c.getAttribute('title')));
+  const trickyClean = await page.locator('.mc-col').evaluateAll(els => els.every(el => el.children.length === 3 && !el.hasAttribute('onmouseover')));
+  check(trickyTitles.length === 12 && trickyTitles.every(t => t && t.includes('at ' + trickySite + ': ')) && trickyClean,
+    'dashboard: a site name with quotes and angle brackets stays inside the tooltip title');
+  db.pop();
+  await page.selectOption('#dashGroup', '');
+  await page.waitForFunction(() => !document.getElementById('dashGroup').value &&
+    !document.getElementById('dashSite').value && document.getElementById('monthTitle').textContent === 'Records by month');
+
+  // A refresh that fails because the server is down must not throw the stored session away.
+  refreshUnavailable = 1; loadNeedsAuth = 1;
+  const blip = await page.evaluate(async () => {
+    const r = await authFetch('/api/load');
+    return { status: r.status, signedOut: document.body.classList.contains('logged-out'),
+      token: JSON.parse(localStorage.getItem('mothmate.auth') || 'null')?.access_token || '' };
+  });
+  check(blip.status === 401 && !blip.signedOut && blip.token === 'a',
+    'session: a server fault during token refresh keeps the stored session');
+  check(await page.evaluate(async () => (await authFetch('/api/load')).status) === 200,
+    'session: the next request succeeds once refresh works again');
+  await page.route('**/api/auth/refresh', route => route.abort());
+  loadNeedsAuth = 1;
+  const dropped = await page.evaluate(async () => {
+    const r = await authFetch('/api/load');
+    return { status: r.status, signedOut: document.body.classList.contains('logged-out'),
+      token: JSON.parse(localStorage.getItem('mothmate.auth') || 'null')?.access_token || '' };
+  });
+  await page.unroute('**/api/auth/refresh');
+  check(dropped.status === 401 && !dropped.signedOut && dropped.token === 'a',
+    'session: a dropped connection during token refresh keeps the stored session');
 
   await page.click('#btnAdd');
   await page.waitForTimeout(50);
@@ -1655,6 +1702,24 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check(recordCreateCalls === 3 &&
     db.some(record => record.taxon === 'Unassigned site test' && record.site_id === null),
   'site save: record can be saved without creating or linking a site');
+
+  // Escape in the site dialog cancels. It must close the dialog and save nothing.
+  await page.click('#btnClearForm');
+  await page.fill('#f-taxon', 'Escape cancel test');
+  await page.fill('#f-date', '17/07/2026');
+  await page.fill('#f-site', 'Escape location');
+  await page.fill('#f-grid', createdSite.grid_reference);   // a grid reference makes the site dialog appear
+  await page.fill('#f-recorder', 'A');
+  await page.fill('#f-determiner', 'A');
+  await page.click('#addForm button[type="submit"]');
+  await page.waitForFunction(() => document.getElementById('siteDecision').open);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('siteDecision').open &&
+    document.getElementById('addStatus').textContent === 'Record not saved.');
+  check(recordCreateCalls === 3 && !db.some(record => record.taxon === 'Escape cancel test') &&
+    await page.inputValue('#f-taxon') === 'Escape cancel test',
+  'site dialog: Escape closes the dialog without saving and leaves the form filled in');
+  await page.click('#btnClearForm');
 
   // offline
   await ctx.setOffline(true);

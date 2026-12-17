@@ -151,7 +151,10 @@ ok(oddLine.includes('"A ""quoted"", taxon"') && oddLine.includes('"line one\r\nl
   'NBN quotes commas, quotes and line breaks');
 
 // settings validator: the real /api/settings checking code, pulled out of server.js
-const settingsSrc = src.slice(src.indexOf('const SETTINGS_GROUPS'), src.indexOf('async function accountSettings'));
+// GROUPS is declared once, further down server.js than the settings validators that use it, so
+// the line is lifted from the real source and put in front of the slice.
+const settingsSrc = src.match(/^const GROUPS = .*$/m)[0] + '\n' +
+  src.slice(src.indexOf('const SETTINGS_SORT_FIELDS'), src.indexOf('async function accountSettings'));
 if (!settingsSrc) throw new Error('missing settings validator');
 const settingsMod = new Function(settingsSrc + '; return { cleanSettings, cleanPresetSettings };')();
 {
@@ -178,8 +181,8 @@ const settingsMod = new Function(settingsSrc + '; return { cleanSettings, cleanP
     !('extra' in v.presets[0]) && v.presets[1].date === 'today',
     'settings: presets are cleaned, unknown fields dropped and a bad date falls back to today');
   ok(v.prefs && v.prefs.group === 'Plants' && v.prefs.recorder === 'A' && v.prefs.density === 'compact' &&
-    v.prefs.size === 'xlarge' && v.prefs.idle === '60',
-    'settings: defaults are normalised and idle is stored as a string');
+    v.prefs.size === 'xlarge' && !('idle' in v.prefs),
+    'settings: defaults are normalised and the old per-device idle choice is dropped');
   ok(v.sort && v.sort.field === 'taxon' && v.sort.dir === 'asc' && v.siteSort && v.siteSort.field === 'count' &&
     v.siteSort.dir === 'desc', 'settings: sort choices are kept when valid');
   ok(v.analysisGroup === 'Plants' && v.dashGroup === 'Other wildlife' && v.dashMetric === 'species' &&
@@ -201,10 +204,13 @@ const settingsMod = new Function(settingsSrc + '; return { cleanSettings, cleanP
   for (const [label, input] of badInputs) ok(Boolean(settingsMod.cleanSettings(input).error), 'settings: rejects ' + label);
 
   const fb = settingsMod.cleanSettings({ prefs: { group: 'Birds', density: 'tight', size: 'giant', idle: 3600 } }).value;
-  ok(fb.prefs.group === 'Moths' && fb.prefs.density === 'comfortable' && fb.prefs.size === 'normal' && fb.prefs.idle === '480',
+  ok(fb.prefs.group === 'Moths' && fb.prefs.density === 'comfortable' && fb.prefs.size === 'normal' && !('idle' in fb.prefs),
     'settings: invalid preference values fall back to defaults');
-  ok(settingsMod.cleanSettings({ prefs: { idle: 0 } }).value.prefs.idle === '0',
-    'settings: idle timeout of never (0) is kept, not turned into the default');
+  ok(!('idle' in settingsMod.cleanSettings({ prefs: { idle: '0' } }).value.prefs),
+    'settings: an idle choice is never stored, so a stale "never" cannot survive a save');
+  ok(settingsSrc.includes("id, username, role, deletion_requested_at, suspended_at, last_seen_at") === false &&
+    src.includes("const PROFILE_COLS = 'id, username, role, deletion_requested_at, suspended_at, last_seen_at';"),
+    'server: the profile column list is defined once');
   ok(settingsMod.cleanSettings({}).value && Object.keys(settingsMod.cleanSettings({}).value).length === 0,
     'settings: an empty payload is valid and changes nothing');
 

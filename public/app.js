@@ -112,6 +112,9 @@ if (auth) {
 }
 
 let refreshPromise = null;
+// Result: true when a new session was stored, 'idle' when the server ended the session for
+// inactivity, false when the refresh token was refused, or 'unavailable' when the server could
+// not be reached or had a fault (the caller must keep the session, not throw it away).
 function refreshSession() {
   if (!auth) return Promise.resolve(false);
   if (!refreshPromise) {
@@ -125,13 +128,13 @@ function refreshSession() {
           const d = await r.json().catch(() => ({}));
           return d.code === 'SESSION_IDLE' ? 'idle' : false;
         }
-        if (!r.ok) return false;
+        if (!r.ok) return 'unavailable';
         const d = await r.json();
         if (!d.user || d.user.id !== auth.user.id) return false;
         auth = d; storeAuth(d);
         return true;
       })
-      .catch(() => false)
+      .catch(() => 'unavailable')
       .finally(() => { refreshPromise = null; });
   }
   return refreshPromise;
@@ -235,8 +238,9 @@ async function authFetch(url, opts = {}) {
     if (first.code === 'SESSION_IDLE') { signedOutForIdle(); return res; }
     const renewed = await refreshSession();
     if (renewed === 'idle') { signedOutForIdle(); return res; }
-    if (renewed) res = await send();
-    if (res.status === 401) forceSignOut();
+    if (renewed === true) res = await send();
+    // A dropped connection or a server fault during renewal is not a reason to sign out.
+    if (res.status === 401 && renewed !== 'unavailable') forceSignOut();
   }
   if (res.status === 403) {
     const data = await res.clone().json().catch(() => ({}));
@@ -1443,7 +1447,7 @@ function renderMonthChart() {
       : `record${n === 1 ? '' : 's'}`;
     const value = dashMetric === 'moths' && !quantityUnit ? `total quantity: ${n.toLocaleString()}` : `${n.toLocaleString()} ${unit}`;
     const title = `${monthLabelLong(i)} ${dashYear === 'all' ? '(all years)' : dashYear}${siteLabel()}: ${value}`;
-    return `<div class="mc-col${isNow ? ' now' : ''}" title="${title}"><span class="mc-val">${n ? short(n) : ''}</span>` +
+    return `<div class="mc-col${isNow ? ' now' : ''}" title="${escapeHtml(title)}"><span class="mc-val">${n ? short(n) : ''}</span>` +
       `<div class="mc-bar${n ? '' : ' empty'}" style="height:${n ? h * 0.78 : 0}%"></div><span class="mc-lab">${monthLabelLong(i).charAt(0)}</span></div>`;
   }).join('');
 }
@@ -2085,7 +2089,8 @@ function escapeHtml(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function getStageClass(stage) {
@@ -4854,9 +4859,13 @@ document.getElementById('siteDecisionSkip').onclick = async () => {
     button.disabled = false;
   }
 };
+// Escape cancels: the dialog closes and nothing is saved, so the filled-in form stays as it was.
 document.getElementById('siteDecision').addEventListener('cancel', event => {
   event.preventDefault();
-  document.getElementById('siteDecisionSkip').click();
+  closeSiteDecision();
+  const status = document.getElementById('addStatus');
+  status.textContent = 'Record not saved.';
+  status.className = 'status';
 });
 addForm.addEventListener('reset', closeSiteDecision);
 document.getElementById('dupSave').onclick = async () => {
@@ -5785,7 +5794,8 @@ if (auth) {
 
 // ========== SETTINGS ==========
 const PREFS_KEY = NS + 'prefs';
-const prefs = Object.assign({ group: 'Moths', recorder: '', determiner: '', method: '', density: 'comfortable', size: 'normal', idle: '480' }, loadJSON(PREFS_KEY, {}));
+const prefs = Object.assign({ group: 'Moths', recorder: '', determiner: '', method: '', density: 'comfortable', size: 'normal' }, loadJSON(PREFS_KEY, {}));
+delete prefs.idle;   // an old per-device sign-out choice: the 30-minute limit is fixed on the server
 const savePrefs = () => saveJSON(PREFS_KEY, prefs);
 const $s = id => document.getElementById(id);
 function flash(el, text, isErr) { el.textContent = text || ''; el.className = 'status' + (text ? (isErr ? ' error' : ' success') : ''); }
@@ -5837,24 +5847,15 @@ function applyDisplay() {
   document.body.style.zoom = prefs.size === 'xlarge' ? '1.25' : prefs.size === 'large' ? '1.1' : '';
 }
 
-// ----- sign out automatically after a period of no activity -----
-let idleTimer = null, idleArmedAt = 0;
-function armIdle(force) {
-  const mins = parseInt(prefs.idle, 10);
-  clearTimeout(idleTimer);
-  if (!mins || !auth) return;
-  idleArmedAt = Date.now();
-  idleTimer = setTimeout(() => signOut('/api/auth/signout'), mins * 60000);
-}
-['click', 'keydown', 'touchstart', 'scroll'].forEach(ev => window.addEventListener(ev, () => { if (Date.now() - idleArmedAt > 5000) armIdle(true); }, { passive: true }));
-
 // ----- wire up the Settings page -----
+// (Signing out after 30 minutes without activity is fixed on the server, so the page's own
+// gate timer above is the only idle timer; there is no per-device choice to honour.)
 (function setupSettings() {
   if (!auth) return;
   $s('setUser').textContent = auth.user.username ? auth.user.username + (auth.user.email ? ' (' + auth.user.email + ')' : '') : (auth.user.email || '');
   $s('pf-group').value = prefs.group; $s('pf-recorder').value = prefs.recorder; $s('pf-determiner').value = prefs.determiner; $s('pf-method').value = prefs.method;
-  $s('pf-density').value = prefs.density; $s('pf-size').value = prefs.size; $s('pf-idle').value = prefs.idle;
-  applyDisplay(); armIdle(true);
+  $s('pf-density').value = prefs.density; $s('pf-size').value = prefs.size;
+  applyDisplay();
   setGroup(prefs.group);
   applyDefaults();
 
@@ -5864,8 +5865,8 @@ function armIdle(force) {
     savePrefs(); applyDefaults(); setGroup(formControl('record_group').value);
     flash($s('pfStatus'), 'Saved. New records will start with these.');
   };
-  [['pf-density', 'density'], ['pf-size', 'size'], ['pf-idle', 'idle']].forEach(([id, key]) => {
-    $s(id).onchange = () => { prefs[key] = $s(id).value; savePrefs(); applyDisplay(); armIdle(true); flash($s('lookStatus'), 'Saved.'); };
+  [['pf-density', 'density'], ['pf-size', 'size']].forEach(([id, key]) => {
+    $s(id).onchange = () => { prefs[key] = $s(id).value; savePrefs(); applyDisplay(); flash($s('lookStatus'), 'Saved.'); };
   });
 
   $s('setSignOut').onclick = () => $s('btnSignOut').click();
@@ -5919,7 +5920,7 @@ function armIdle(force) {
       if (Array.isArray(d.references)) saveJSON(REFERENCES_KEY, d.references.filter(x => typeof x === 'string').slice(0, 500));
       if (Array.isArray(d.presets)) saveJSON(PRESETS_KEY, d.presets);
       if (isObj(d.prefs)) {
-        ['group', 'recorder', 'determiner', 'method', 'density', 'size', 'idle'].forEach(k => { if (typeof d.prefs[k] === 'string') prefs[k] = d.prefs[k].slice(0, 300); });
+        ['group', 'recorder', 'determiner', 'method', 'density', 'size'].forEach(k => { if (typeof d.prefs[k] === 'string') prefs[k] = d.prefs[k].slice(0, 300); });
         savePrefs();
       }
       flash($s('listsStatus'), 'Restored. Reloading...');
@@ -6264,7 +6265,7 @@ if ('serviceWorker' in navigator) {
   if (!sel || !window.mmTheme || !presets) return;
 
   const mm = window.mmTheme;
-  const esc = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const esc = escapeHtml;   // one escaper for the whole page
 
   // What the server says this account is using. `draft` means the pickers hold unsaved
   // tweaks that have only been previewed in this browser.

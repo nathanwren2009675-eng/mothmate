@@ -129,7 +129,7 @@ export async function createDashboardMap(container, { onOpenSite } = {}) {
   });
 
   const SOURCE = 'dashboard-points';
-  let generation = 0;
+  let currentMode = 'richness';   // the view last drawn, read by the click handlers below
 
   function clearLayers() {
     for (const id of ['dash-clusters', 'dash-cluster-count', 'dash-points']) {
@@ -154,9 +154,44 @@ export async function createDashboardMap(container, { onOpenSite } = {}) {
       `<br><button type="button" class="map-open-site" data-site="${escapeHtml(p.rawSite || p.siteName)}">Open these records</button>`;
   }
 
+  // Feature handlers are registered once for the life of the map. Registering them inside
+  // render() added six more listeners on every filter change, and clearLayers never removed
+  // them. MapLibre skips layers that do not exist yet, so this works before the first draw.
+  map.on('click', 'dash-clusters', event => {
+    const feature = event.features && event.features[0];
+    if (!feature) return;
+    const next = { center: feature.geometry.coordinates, zoom: Math.min(map.getZoom() + 2, 13) };
+    if (reduceMotion()) map.jumpTo(next); else map.easeTo(next);
+  });
+  map.on('click', 'dash-points', event => {
+    const feature = event.features && event.features[0];
+    if (!feature) return;
+    const popup = new Popup({ closeButton: true, closeOnClick: true, maxWidth: '280px' })
+      .setLngLat(feature.geometry.coordinates)
+      .setHTML(popupFor(feature, currentMode));
+    popup.addTo(map);
+    // The popup is the only place a site or species name appears on the map, so it is announced.
+    const el = popup.getElement();
+    if (el) {
+      el.setAttribute('role', 'dialog');
+      el.setAttribute('aria-label', currentMode === 'first' ? 'First record details' : 'Site details');
+      el.addEventListener('click', click => {
+        const button = click.target.closest('.map-open-site');
+        if (button && onOpenSite) {
+          click.preventDefault();
+          onOpenSite(button.dataset.site);
+        }
+      });
+    }
+  });
+  for (const layer of ['dash-clusters', 'dash-points']) {
+    map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
+    map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = ''; });
+  }
+
   // Draws one view. Called again whenever the filters change.
   function render(featureCollection, { mode = 'richness', bands = [] } = {}) {
-    generation += 1;
+    currentMode = mode;
     clearLayers();
     const collection = featureCollection || { type: 'FeatureCollection', features: [] };
     if (!collection.features.length) return;
@@ -183,40 +218,6 @@ export async function createDashboardMap(container, { onOpenSite } = {}) {
       map.addLayer({ id: 'dash-points', type: 'circle', source: SOURCE, paint: richnessPaint(bands) });
     }
 
-    const myGeneration = generation;
-    map.on('click', 'dash-clusters', event => {
-      if (myGeneration !== generation) return;
-      const feature = event.features && event.features[0];
-      if (!feature) return;
-      const next = { center: feature.geometry.coordinates, zoom: Math.min(map.getZoom() + 2, 13) };
-      if (reduceMotion()) map.jumpTo(next); else map.easeTo(next);
-    });
-    map.on('click', 'dash-points', event => {
-      if (myGeneration !== generation) return;
-      const feature = event.features && event.features[0];
-      if (!feature) return;
-      const popup = new Popup({ closeButton: true, closeOnClick: true, maxWidth: '280px' })
-        .setLngLat(feature.geometry.coordinates)
-        .setHTML(popupFor(feature, mode));
-      popup.addTo(map);
-      // The popup is the only place a site or species name appears on the map, so it is announced.
-      const el = popup.getElement();
-      if (el) {
-        el.setAttribute('role', 'dialog');
-        el.setAttribute('aria-label', mode === 'first' ? 'First record details' : 'Site details');
-        el.addEventListener('click', click => {
-          const button = click.target.closest('.map-open-site');
-          if (button && onOpenSite) {
-            click.preventDefault();
-            onOpenSite(button.dataset.site);
-          }
-        });
-      }
-    });
-    for (const layer of ['dash-clusters', 'dash-points']) {
-      map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
-      map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = ''; });
-    }
     fitToFeatures(map, collection.features);
   }
 

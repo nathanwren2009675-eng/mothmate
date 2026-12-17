@@ -121,13 +121,13 @@ app.use(express.urlencoded({ extended: false, limit: '100kb' }));
 
 // ---- home page, robots.txt, sitemap.xml ------------------------------------------
 // Set SITE_URL in .env (e.g. https://mothmate.example) to add the canonical link and share-preview image to the home page and to list it in the sitemap.
-const nodeFs = require('fs');
+const fs = require('fs');
 const siteBase = () => (process.env.SITE_URL || '').replace(/\/+$/, '');
 let indexHtml = null;
 app.get(['/', '/index.html'], (req, res, next) => {
   try {
     if (indexHtml === null || !IS_PROD) {
-      let html = nodeFs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+      let html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
       const base = siteBase();
       if (base) {
         html = html.replace('</head>',
@@ -147,7 +147,7 @@ function legalPage(name) {
   return (req, res, next) => {
     try {
       if (!legalCache[name] || !IS_PROD) {
-        let html = nodeFs.readFileSync(path.join(__dirname, 'public', name + '.html'), 'utf8');
+        let html = fs.readFileSync(path.join(__dirname, 'public', name + '.html'), 'utf8');
         const base = siteBase();
         if (base) {
           html = html.replace('</head>',
@@ -166,7 +166,7 @@ app.get(['/terms', '/terms.html'], legalPage('terms'));
 if (IS_PROD) {
   for (const name of ['privacy', 'terms']) {
     try {
-      if (/\[[A-Z]/.test(nodeFs.readFileSync(path.join(__dirname, 'public', name + '.html'), 'utf8'))) {
+      if (/\[[A-Z]/.test(fs.readFileSync(path.join(__dirname, 'public', name + '.html'), 'utf8'))) {
         console.warn(`WARNING: public/${name}.html still contains bracketed placeholders. It must be reviewed and completed before launch.`);
       }
     } catch (err) { /* static pages are checked elsewhere */ }
@@ -292,9 +292,10 @@ function validCredentials(email, password, username) {
 const USERNAME_RE = /^[A-Za-z0-9_.-]{3,20}$/;
 const SITE_URL = process.env.SITE_URL || '';   // where the email-confirmation link should send people
 
+const PROFILE_COLS = 'id, username, role, deletion_requested_at, suspended_at, last_seen_at';
 async function getAccountProfile(userId) {
   const { data, error } = await dataDb.from('profiles')
-    .select('id, username, role, deletion_requested_at, suspended_at, last_seen_at')
+    .select(PROFILE_COLS)
     .eq('id', userId)
     .maybeSingle();
   if (error) throw error;
@@ -934,7 +935,7 @@ async function authenticate(req, res, next, allowPendingDeletion) {
     const [userRes, profileRes, revokedRes] = await Promise.all([
       dataDb.auth.getUser(token),
       claimedSub
-        ? dataDb.from('profiles').select('id, username, role, deletion_requested_at, suspended_at, last_seen_at')
+        ? dataDb.from('profiles').select(PROFILE_COLS)
             .eq('id', claimedSub).maybeSingle()
         : Promise.resolve({ data: null, error: null }),
       sessionId
@@ -1200,14 +1201,16 @@ function withSite(record, sitesById) {
     site_longitude: site ? site.longitude : null
   };
 }
-function requireAdminTarget(req, res) {
+// Checks the :userId in an admin route and rejects the admin's own account. Returns the ID, or
+// null after sending a 400. ownMessage and badIdMessage let a route keep its own wording.
+function requireAdminTarget(req, res, ownMessage = 'You cannot do that to your own account here.', badIdMessage = 'Invalid account ID.') {
   const targetUserId = req.params.userId;
   if (!UUID_RE.test(targetUserId)) {
-    res.status(400).json({ error: 'Invalid account ID.' });
+    res.status(400).json({ error: badIdMessage });
     return null;
   }
   if (targetUserId === req.user.id) {
-    res.status(400).json({ error: 'You cannot do that to your own account here.' });
+    res.status(400).json({ error: ownMessage });
     return null;
   }
   return targetUserId;
@@ -1314,9 +1317,8 @@ app.get('/api/admin/users/:userId/sessions', adminLimiter, requireAuth, requireA
 
 app.post('/api/admin/users/:userId/sessions/revoke', adminLimiter, requireAuth, requireAdmin, requireRecentMfa, async (req, res) => {
   try {
-    const targetUserId = req.params.userId;
-    if (!UUID_RE.test(targetUserId)) return res.status(400).json({ error: 'Invalid account ID.' });
-    if (targetUserId === req.user.id) return res.status(400).json({ error: 'Use Sign out for your own session.' });
+    const targetUserId = requireAdminTarget(req, res, 'Use Sign out for your own session.');
+    if (!targetUserId) return;
     const { session_id } = req.body || {};
     if (session_id !== undefined && (typeof session_id !== 'string' || !UUID_RE.test(session_id))) {
       return res.status(400).json({ error: 'Invalid session.' });
@@ -1357,7 +1359,7 @@ app.get('/api/account/export', requireAuth, async (req, res) => {
 // ---- records: every query is limited to the signed-in user -----------------------
 const TEXT_FIELDS = ['code', 'taxon', 'common', 'location', 'grid_reference', 'vice_county',
   'stage', 'status', 'sex', 'date', 'recorder', 'determiner', 'method', 'reference', 'comment', 'source', 'record_group'];
-const GROUPS = ['Moths', 'Plants', 'Other wildlife'];
+const GROUPS = ['Moths', 'Plants', 'Other wildlife'];   // the one list of recording groups, shared below
 const LONG_FIELDS = new Set(['comment', 'source']);
 const MAX_BATCH = 500000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1688,7 +1690,6 @@ app.put('/api/theme', requireAuth, async (req, res) => {
 // ---- per-account app settings (methods, references, presets, form defaults, view choices) ----
 // Stored as one JSON object per account. Every value is checked here and clipped to a fixed
 // shape, so a bad or oversized request can never store anything unexpected.
-const SETTINGS_GROUPS = ['Moths', 'Plants', 'Other wildlife'];
 const SETTINGS_SORT_FIELDS = ['date', 'taxon', 'common', 'quantity', 'location', 'recorder', 'method', 'stage', 'status',
   'reference', 'sex', 'vice_county', 'grid_reference', 'determiner', 'code'];
 const SETTINGS_SITE_SORTS = ['name', 'grid', 'vc', 'count'];
@@ -1725,11 +1726,10 @@ function cleanSettings(raw) {
     const p = raw.prefs;
     if (!p || typeof p !== 'object' || Array.isArray(p)) return { error: 'Invalid default settings.' };
     out.prefs = {
-      group: SETTINGS_GROUPS.includes(p.group) ? p.group : 'Moths',
+      group: GROUPS.includes(p.group) ? p.group : 'Moths',
       recorder: settingsText(p.recorder), determiner: settingsText(p.determiner), method: settingsText(p.method),
       density: p.density === 'compact' ? 'compact' : 'comfortable',
-      size: ['normal', 'large', 'xlarge'].includes(p.size) ? p.size : 'normal',
-      idle: ['0', '15', '60', '240', '480'].includes(String(p.idle)) ? String(p.idle) : '480'
+      size: ['normal', 'large', 'xlarge'].includes(p.size) ? p.size : 'normal'
     };
   }
   for (const key of ['sort', 'siteSort']) {
@@ -1739,7 +1739,7 @@ function cleanSettings(raw) {
     if (!v || typeof v !== 'object' || !fields.includes(v.field) || !['asc', 'desc'].includes(v.dir)) return { error: 'Invalid sort setting.' };
     out[key] = { field: v.field, dir: v.dir };
   }
-  for (const [key, allowed] of [['analysisGroup', ['', ...SETTINGS_GROUPS]], ['dashGroup', ['', ...SETTINGS_GROUPS]],
+  for (const [key, allowed] of [['analysisGroup', ['', ...GROUPS]], ['dashGroup', ['', ...GROUPS]],
     ['dashMetric', ['records', 'moths', 'species']], ['dashSpeciesMetric', ['records', 'moths']], ['mapMode', ['richness', 'first']],
     ['exportFormat', ['tsv', 'csv', 'nbn']]]) {
     if (!has(key)) continue;
@@ -1771,7 +1771,11 @@ app.put('/api/settings', requireAuth, async (req, res) => {
     const clean = cleanSettings(req.body && req.body.settings);
     if (clean.error) return res.status(400).json({ error: clean.error });
     const current = await accountSettings(req.user.id);
-    const settings = { ...current.settings, ...clean.value };
+    // Clean the merged object again so keys stored by older releases (such as prefs.idle) are
+    // dropped instead of lingering forever.
+    const merged = cleanSettings({ ...current.settings, ...clean.value });
+    if (merged.error) return res.status(400).json({ error: merged.error });
+    const settings = merged.value;
     const updatedAt = new Date().toISOString();
     const { error } = await dataDb.from('account_settings')
       .upsert({ user_id: req.user.id, settings, updated_at: updatedAt }, { onConflict: 'user_id' });
@@ -2077,12 +2081,10 @@ app.post('/api/admin/users', adminLimiter, requireAuth, requireAdmin, requireRec
 
 app.patch('/api/admin/users/:userId/suspension', adminLimiter, requireAuth, requireAdmin, requireRecentMfa, async (req, res) => {
   try {
-    const targetUserId = req.params.userId;
     const { suspended, reason } = req.body || {};
-    if (!UUID_RE.test(targetUserId) || typeof suspended !== 'boolean') {
-      return res.status(400).json({ error: 'Invalid account action.' });
-    }
-    if (targetUserId === req.user.id) return res.status(400).json({ error: 'You cannot suspend your own account.' });
+    if (typeof suspended !== 'boolean') return res.status(400).json({ error: 'Invalid account action.' });
+    const targetUserId = requireAdminTarget(req, res, 'You cannot suspend your own account.', 'Invalid account action.');
+    if (!targetUserId) return;
     const cleanReason = typeof reason === 'string'
       ? reason.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 200)
       : '';
@@ -2107,9 +2109,8 @@ app.patch('/api/admin/users/:userId/suspension', adminLimiter, requireAuth, requ
 
 app.post('/api/admin/users/:userId/delete', adminLimiter, requireAuth, requireAdmin, requireRecentMfa, async (req, res) => {
   try {
-    const targetUserId = req.params.userId;
-    if (!UUID_RE.test(targetUserId)) return res.status(400).json({ error: 'Invalid account ID.' });
-    if (targetUserId === req.user.id) return res.status(400).json({ error: 'You cannot schedule your own account for deletion here.' });
+    const targetUserId = requireAdminTarget(req, res, 'You cannot schedule your own account for deletion here.');
+    if (!targetUserId) return;
     const { data, error } = await dataDb.rpc('admin_delete_account', {
       p_actor_id: req.user.id,
       p_target_user_id: targetUserId
@@ -2691,8 +2692,6 @@ app.post('/api/records/delete-many', requireAuth, async (req, res) => {
 //      - return `dataProviderName` so the page can show the mandatory attribution.
 //    The NBN Atlas API is public, needs no key and is only ever called from this server
 //    (never from the browser), with a timeout, a short cache and a limit on query length.
-
-const fs = require('fs');
 
 const NBN_RECORDS_URL = 'https://records-ws.nbnatlas.org/occurrences/search';
 const ABH_CSV_PATH = process.env.ABH_CSV_PATH || path.join(__dirname, 'data', 'abh_moth_list.csv');
@@ -3460,7 +3459,10 @@ async function runRetentionSweep() {
   }
 }
 function startRetentionSweep() {
-  if (!/^(1|true)$/i.test(process.env.ENABLE_DATA_RETENTION || '')) return;
+  if (!/^(1|true)$/i.test(process.env.ENABLE_DATA_RETENTION || '')) {
+    if (IS_PROD) console.warn('NOTE: ENABLE_DATA_RETENTION is not set, so old session and audit rows are never purged. Set ENABLE_DATA_RETENTION=1 in .env.');
+    return;
+  }
   void runRetentionSweep();
   const timer = setInterval(() => { void runRetentionSweep(); }, RETENTION_INTERVAL_MS);
   timer.unref();
