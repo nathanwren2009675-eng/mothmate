@@ -1491,9 +1491,11 @@ function renderTopSpecies() {
   if (dashData) {
     const rows = dashData.top || [];
     const ul = document.getElementById('topList');
-    const unit = speciesMetric === 'records' ? 'record' : quantityUnit || 'total quantity';
+    // No unit for the all-groups view: "total quantity" is not a noun you can add an s to.
+    const unit = speciesMetric === 'records' ? 'record' : quantityUnit;
+    const amount = n => unit ? `${Number(n).toLocaleString()} ${unit}${n === 1 ? '' : 's'}` : `${Number(n).toLocaleString()} in total`;
     ul.innerHTML = rows.length ? rows.map(t =>
-      `<li><div class="row"><span class="nm">${escapeHtml(t.name)}</span><span class="n">${Number(t.n).toLocaleString()} ${unit}${t.n === 1 ? '' : 's'}</span></div>` +
+      `<li><div class="row"><span class="nm">${escapeHtml(t.name)}</span><span class="n">${amount(t.n)}</span></div>` +
       `<div class="bar"><i style="width:${Math.round(t.n / rows[0].n * 100)}%"></i></div></li>`).join('')
       : `<li class="dash-empty">${dashYear === 'all' ? 'No records yet.' : `No records for ${dashYear} yet.`}</li>`;
     return;
@@ -1513,7 +1515,7 @@ function renderTopSpecies() {
   const ul = document.getElementById('topList');
   if (!top.length) { ul.innerHTML = `<li class="dash-empty">${dashYear === 'all' ? 'No records yet.' : `No records for ${dashYear} yet.`}</li>`; return; }
   ul.innerHTML = top.map(t =>
-    `<li><div class="row"><span class="nm">${escapeHtml(t.name)}</span><span class="n">${t.n} ${speciesMetric === 'records' ? `record${t.n === 1 ? '' : 's'}` : quantityUnit ? `${quantityUnit}${t.n === 1 ? '' : 's'}` : 'total quantity'}</span></div>` +
+    `<li><div class="row"><span class="nm">${escapeHtml(t.name)}</span><span class="n">${t.n} ${speciesMetric === 'records' ? `record${t.n === 1 ? '' : 's'}` : quantityUnit ? `${quantityUnit}${t.n === 1 ? '' : 's'}` : 'in total'}</span></div>` +
     `<div class="bar"><i style="width:${Math.round(t.n / top[0].n * 100)}%"></i></div></li>`).join('');
 }
 document.getElementById('dashYear').onchange = (e) => {

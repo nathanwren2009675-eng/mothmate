@@ -1258,6 +1258,12 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   check((await page.locator('#topTitle').innerText()).startsWith('Moths by species') &&
     mothSpecies.includes(topByQty[0]) && mothSpecies.includes(`${topByQty[1]} moth`),
   'dashboard: per-species view can rank by moth quantity');
+  // With no single group the rows have no unit noun, so they must not say "quantitys".
+  await page.selectOption('#dashGroup', '');
+  await page.waitForFunction(() => document.getElementById('topTitle').textContent.startsWith('Total quantity by species'));
+  const allGroupsTop = await page.locator('#topList').innerText();
+  check(!/quantitys/i.test(allGroupsTop) && /in total/.test(allGroupsTop),
+    'dashboard: the all-groups quantity ranking reads "in total", not "quantitys" (' + allGroupsTop.replace(/\s+/g, ' ').slice(0, 60) + ')');
   await page.selectOption('#dashMetric', 'moths');
   await page.selectOption('#dashGroup', 'Plants');
   await page.waitForFunction(() => document.getElementById('monthTitle').textContent === 'Plants by month');
