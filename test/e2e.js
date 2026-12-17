@@ -8,6 +8,7 @@ const MOCK_QR = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://w
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 let nextId = 100, loadDelay = 0, signOutDelay = 0, batchCalls = 0, restoreManyCalls = 0, accountDeletionCalls = 0, accountRecoveryCalls = 0, mfaEnrolStartCalls = 0, mfaEnrolFinishCalls = 0, mfaVerifyCalls = 0, mfaConfirmCalls = 0, failLoads = 0, passwordChangeCalls = 0, bulkUpdateCalls = 0, speciesSearchCalls = 0, siteSyncCalls = 0, recordCreateCalls = 0, selfSignupsEnabled = true;
 const recordUuid = id => '00000000-0000-4000-8000-' + String(id).padStart(12, '0');
+let batchFailAfter = 0, nearbyThreshold = 100;   // test hooks: refuse the Nth batch call, and the server's match distance
 const mockAuth = { access_token: 'a', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'u1', email: 'me@example.com', username: 'me', role: 'user' } };
 const mockAdminAuth = { ...mockAuth, user: { ...mockAuth.user, role: 'admin' } };
 const mockAuthB = { access_token: 'b', refresh_token: 'r2', expires_at: mockAuth.expires_at, user: { id: 'u2', email: 'second@example.com', username: 'second', role: 'user' } };
@@ -213,7 +214,7 @@ const server = http.createServer(async (req, res) => {
       });
       return json({ sites: siteDb, conflicts: [], invalid: [] });
     }
-    if (u.pathname === '/api/sites/nearest') return json({ threshold_m: 100, nearest: nearbySite ? { ...nearbySite, threshold_m: 100 } : null });
+    if (u.pathname === '/api/sites/nearest') return json({ threshold_m: nearbyThreshold, nearest: nearbySite ? { ...nearbySite, threshold_m: nearbyThreshold } : null });
     if (u.pathname === '/api/dashboard/sites') {
       const group = u.searchParams.get('group'), year = u.searchParams.get('year');
       const rows = new Map();
@@ -320,7 +321,12 @@ const server = http.createServer(async (req, res) => {
       db.push(active); deletedDb.delete(id);
       return json({ success: true });
     }
-    if (u.pathname === '/api/records/batch') { const b = await body(req); batchCalls++; b.records.forEach(r => { const id = nextId++; db.push({ ...r, id, record_uuid: r.record_uuid || recordUuid(id) }); }); return json({ success: true, saved: b.records.length, skipped: 0 }); }
+    if (u.pathname === '/api/records/batch') {
+      const b = await body(req); batchCalls++;
+      if (batchFailAfter && batchCalls >= batchFailAfter) return json({ success: false, error: 'Too many imports. Please wait a few minutes and try again.' }, 429);
+      b.records.forEach(r => { const id = nextId++; db.push({ ...r, id, record_uuid: r.record_uuid || recordUuid(id) }); });
+      return json({ success: true, saved: b.records.length, skipped: 0 });
+    }
     // Admin sign-in: password, then an authenticator-app step (TOTP). A fresh admin has no
     // factor yet, so the server answers with an enrolment challenge and the page shows a QR code.
     if (u.pathname === '/api/auth/settings') {
@@ -488,7 +494,11 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await adminPage.waitForSelector('#btnAll');
     check(mfaEnrolFinishCalls === 2 && await adminPage.evaluate(() => JSON.parse(localStorage.getItem('mothmate.auth'))?.user?.role === 'admin'),
       'admin sign-in: the verified code stores the admin session and opens the app');
-    await adminPage.evaluate(() => { window.prompt = () => '123456'; window.confirm = () => true; });
+    await adminPage.evaluate(() => {
+      window.__promptMessages = [];
+      window.prompt = message => { window.__promptMessages.push(message); return 'Repeated escapes'; };
+      window.confirm = () => true;
+    });
     await adminPage.click('#btnMenuToggle'); await adminPage.click('#btnAdmin');
     check(await adminPage.isVisible('#pageAdmin'), 'admin workspace: available after verified admin sign-in');
     await adminPage.waitForFunction(() => document.getElementById('adminBackupState').dataset.state);
@@ -514,9 +524,17 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     check(adminExportCalls === 1, 'admin workspace: downloads selected account records through the protected export route');
     if (await adminPage.isVisible('#fileNameModal')) await adminPage.click('#fileNameCancel');
     await adminPage.click('[data-admin-action="suspend"]');
+    await adminPage.waitForSelector('#adminCodeModal', { state: 'visible' });
+    await adminPage.fill('#adminCodeInput', '12');
+    await adminPage.click('#adminCodeOk');
+    const adminCodeError = await adminPage.locator('#adminCodeError').innerText();
+    await adminPage.fill('#adminCodeInput', '123456');
+    await adminPage.click('#adminCodeOk');
     await adminPage.waitForSelector('[data-admin-action="reactivate"]');
-    check(adminSuspensionCalls === 1 && adminTarget.suspended_at !== null && mfaConfirmCalls >= 1,
-      'admin workspace: suspends a standard account after a code re-confirmation');
+    check(adminSuspensionCalls === 1 && adminTarget.suspended_at !== null && mfaConfirmCalls >= 1 &&
+      await adminPage.isHidden('#adminCodeModal') && adminCodeError.includes('6-digit code') &&
+      !(await adminPage.evaluate(() => window.__promptMessages.some(m => /authenticator/i.test(m)))),
+      'admin workspace: suspends a standard account after a code entered in the confirm dialog');
     await adminPage.click('[data-admin-action="reactivate"]');
     await adminPage.waitForSelector('[data-admin-action="suspend"]');
     check(adminSuspensionCalls === 2 && adminTarget.suspended_at === null,
@@ -1057,6 +1075,31 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     batchCalls = 0;
     await page.click('#btnAll'); }
 
+  // ---------- an import that stops part-way can still be undone ----------
+  // The page sends 5,000 rows per request. Here the first chunk saves and the second is refused,
+  // the way the server's rate limit would: the saved rows must be reported and be one click to undo.
+  { const countBefore = db.length;
+    batchFailAfter = batchCalls + 2;
+    await page.click('#btnImport');
+    const rows = Array.from({ length: 5001 }, () => '73.001,Part import moth,Part site,TL11,01/06/2025').join('\n');
+    await page.locator('#fileInput').setInputFiles({ name: 'part-import.csv', mimeType: 'text/csv',
+      buffer: Buffer.from('Code,Taxon,Site,Gridref,Date\n' + rows + '\n') });
+    await page.waitForFunction(() => !document.getElementById('importPreview').hidden);
+    await page.click('#doImport');
+    await page.waitForFunction(() => document.getElementById('importStatus').textContent.includes('then the upload stopped'), null, { timeout: 30000 });
+    const partStatus = await page.locator('#importStatus').innerText();
+    batchFailAfter = 0;
+    check(db.length === countBefore + 5000 && partStatus.includes('Saved 5,000 record(s)') && partStatus.includes('Undo import'),
+      'import: a chunk that fails part-way keeps the saved rows and says how to remove them');
+    await page.locator('.toast button', { hasText: 'Undo import' }).first().click();
+    await page.waitForFunction(() => document.body.innerText.includes('Import undone'), null, { timeout: 30000 });
+    check(db.length === countBefore && !db.some(r => r.taxon === 'Part import moth'),
+      'import: Undo import removes the rows saved before the upload stopped');
+    deletedDb.forEach((record, key) => { if (record.taxon === 'Part import moth') deletedDb.delete(key); });
+    db = db.filter(r => r.taxon !== 'Part import moth');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#btnAll'); }
+
   // The dashboard quantity metric uses labels appropriate to the selected record group.
   // Expectations are worked out from the mock records, because the dashboard now reads live
   // totals rather than the list loaded at sign-in.
@@ -1593,6 +1636,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   'site save: nearby account site is linked to the new record');
 
   nearbySite = null;
+  nearbyThreshold = 250;
   await page.click('#btnClearForm');
   await page.fill('#f-taxon', 'Unassigned site test');
   await page.fill('#f-date', '16/07/2026');
@@ -1602,9 +1646,12 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.fill('#f-determiner', 'A');
   await page.click('#addForm button[type="submit"]');
   await page.waitForFunction(() => document.getElementById('siteDecision').open);
+  check((await page.locator('#siteDecisionStatus').innerText()).includes('No saved site was found within 250 m'),
+    'site save: the no-nearby-site message uses the match distance the server sent');
   await page.click('#siteDecisionSkip');
   await page.waitForFunction(() => !document.getElementById('siteDecision').open &&
     document.getElementById('addStatus').textContent === 'Record saved.');
+  nearbyThreshold = 100;
   check(recordCreateCalls === 3 &&
     db.some(record => record.taxon === 'Unassigned site test' && record.site_id === null),
   'site save: record can be saved without creating or linking a site');

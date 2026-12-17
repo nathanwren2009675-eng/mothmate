@@ -259,16 +259,35 @@ const PASSWORD_CHANGE_PATHS = new Set([
 
 // ---- authentication -----------------------------------------------------------
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
-function passwordProblem(password) {
+// Passwords that turn up again and again in breach lists. A short built-in list on purpose: no
+// extra dependency and no network call, but it catches the ones people actually pick.
+const COMMON_PASSWORDS = new Set(('password password1 password12 password123 passw0rd p@ssw0rd passw0rd1 ' +
+  'letmein welcome welcome1 welcome123 monkey dragon football baseball iloveyou sunshine princess ' +
+  'admin administrator login qwerty qwerty123 qwertyuiop abc123 abc12345 abcd1234 12345678 123456789 ' +
+  '1234567890 11111111 00000000 1q2w3e4r 1qaz2wsx q1w2e3r4 zaq12wsx asdfghjk asdfghjkl zxcvbnm ' +
+  'superman batman trustno1 master shadow michael jennifer jordan hunter buster soccer harley ranger ' +
+  'mothmate mothmate1 moth123 mothman luna123').split(' '));
+function passwordProblem(password, context = {}) {
   if (typeof password !== 'string' || !password) return 'Password is required.';
   if (password.length < 8) return 'Password must be at least 8 characters.';
   if (password.length > 200) return 'Password is too long.';
+  const lower = password.toLowerCase();
+  if (COMMON_PASSWORDS.has(lower) || /^(.)\1+$/.test(password)) {
+    return 'That password is too easy to guess. Please choose another.';
+  }
+  // A password made from your own email address or username is the first thing anyone tries.
+  const email = typeof context.email === 'string' ? context.email.trim().toLowerCase() : '';
+  const local = email.includes('@') ? email.split('@')[0] : '';
+  const username = typeof context.username === 'string' ? context.username.trim().toLowerCase() : '';
+  if ((local.length >= 3 && lower.includes(local)) || (username.length >= 3 && lower.includes(username))) {
+    return 'Do not use your email address or username as part of your password.';
+  }
   return null;
 }
-function validCredentials(email, password) {
+function validCredentials(email, password, username) {
   if (typeof email !== 'string' || typeof password !== 'string') return 'Email and password are required.';
   if (!EMAIL_RE.test(email.trim()) || email.length > 320) return 'Please enter a valid email address.';
-  return passwordProblem(password);
+  return passwordProblem(password, { email, username });
 }
 const USERNAME_RE = /^[A-Za-z0-9_.-]{3,20}$/;
 const SITE_URL = process.env.SITE_URL || '';   // where the email-confirmation link should send people
@@ -515,7 +534,7 @@ app.get('/api/auth/settings', async (req, res) => {
 app.post('/api/auth/signup', authLimiter, async (req, res) => {
   try {
     const { email, password, username } = req.body || {};
-    const problem = validCredentials(email, password);
+    const problem = validCredentials(email, password, username);
     if (problem) return res.status(400).json({ error: problem });
     if (typeof username !== 'string' || !USERNAME_RE.test(username.trim())) {
       return res.status(400).json({ error: 'Username must be 3-20 characters: letters, numbers, dots, dashes or underscores.' });
@@ -1007,14 +1026,14 @@ app.post('/api/auth/reset', authLimiter, async (req, res) => {
   try {
     const { access_token, password } = req.body || {};
     if (typeof access_token !== 'string' || !access_token || access_token.length > 4096) return res.status(400).json(EXPIRED);
-    if (typeof password !== 'string' || password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
-    if (password.length > 200) return res.status(400).json({ error: 'Password is too long.' });
     const { data, error } = await dataDb.auth.getUser(access_token);
     if (error || !data || !data.user) return res.status(400).json(EXPIRED);
     if (!isResetToken(access_token)) {
-      console.warn('Reset refused: that token did not come from a reset email. Sign-in methods on it:', signInMethods(access_token).join(',') || '(none)');
+      console.warn('Reset refused: that token did not come from a reset email.');
       return res.status(400).json(EXPIRED);
     }
+    const problem = passwordProblem(password, { email: data.user.email });
+    if (problem) return res.status(400).json({ error: problem });
     const { error: upErr } = await dataDb.auth.admin.updateUserById(data.user.id, { password });
     if (upErr) { console.error('Password reset error:', upErr.message); return res.status(400).json({ error: 'Could not set the new password. Please try again.' }); }
     const { error: signoutErr } = await dataDb.auth.admin.signOut(access_token, 'global');
@@ -1084,8 +1103,8 @@ app.post('/api/auth/change-password', authLimiter, requireAuth, async (req, res)
   try {
     const { current, password } = req.body || {};
     if (typeof current !== 'string' || !current || !req.user.email) return res.status(400).json({ error: 'Please enter your current password.' });
-    if (typeof password !== 'string' || password.length < 8) return res.status(400).json({ error: 'The new password must be at least 8 characters.' });
-    if (password.length > 200) return res.status(400).json({ error: 'The new password is too long.' });
+    const problem = passwordProblem(password, { email: req.user.email, username: req.profile && req.profile.username });
+    if (problem) return res.status(400).json({ error: problem });
     if (password === current) return res.status(400).json({ error: 'The new password must be different from the current one.' });
     const { data: check, error: pwErr } = await authDb.auth.signInWithPassword({ email: req.user.email, password: current });
     if (pwErr || !check || !check.session) return res.status(400).json({ error: 'Your current password is not correct.' });
@@ -1359,7 +1378,7 @@ function cleanSiteInput(raw, userId) {
       latitude < 49.8 || latitude > 61 || longitude < -8.8 || longitude > 1.8))) {
     return { error: 'Enter valid coordinates for Great Britain.' };
   }
-  if ((!gridReference && hasLatitude) || (gridReference && hasLatitude && !SITE_GRID_REF_RE.test(gridReference))) {
+  if (!gridReference && hasLatitude) {
     return { error: 'Coordinates must belong to a valid grid reference.' };
   }
   return {
@@ -1392,14 +1411,6 @@ function cleanRecord(raw, userId) {
   const q = parseInt(raw.quantity, 10);
   r.quantity = Number.isFinite(q) && q > 0 ? Math.min(q, 1000000) : 0;
   return r;
-}
-function serverRecordKey(r) {
-  const clean = v => String(v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-  return [
-    r.date, r.taxon || r.common, r.location, r.grid_reference,
-    r.quantity, r.stage, r.recorder, r.method,
-    /^(not recorded)?$/i.test(String(r.sex ?? '').trim()) ? '' : r.sex
-  ].map(clean).join('|');
 }
 const validIds = ids => Array.isArray(ids) && ids.length > 0 && ids.length <= 1000 && ids.every(i => typeof i === 'string' && i.length <= 64);
 
@@ -2029,7 +2040,7 @@ app.post('/api/admin/users', adminLimiter, requireAuth, requireAdmin, requireRec
     const email = typeof body.email === 'string' ? body.email.trim() : '';
     const username = typeof body.username === 'string' ? body.username.trim() : '';
     const password = body.password;
-    const problem = validCredentials(email, password);
+    const problem = validCredentials(email, password, username);
     if (problem) return res.status(400).json({ error: problem });
     if (!USERNAME_RE.test(username)) {
       return res.status(400).json({ error: 'Choose a username: 3 to 20 letters, digits, dots, dashes or underscores.' });
@@ -2553,7 +2564,9 @@ app.patch('/api/records/:id', requireAuth, async (req, res) => {
 
 // Batch import — adds records, never deletes anything
 const importing = new Set();   // user ids with an import running (one at a time, so a few big uploads can't fill the server's memory)
-const importsPerAccount = makeCounter(6, 15 * 60 * 1000);   // at most 6 import requests per account per 15 minutes
+// The page sends 5,000 rows per request, so a 125,000-record file is 25 requests. 40 per 15
+// minutes leaves room for that and for a retry without letting a script hammer the route.
+const importsPerAccount = makeCounter(40, 15 * 60 * 1000);
 const IMPORT_TIMEOUT_MS = Number(process.env.IMPORT_TIMEOUT_MS) || 5 * 60 * 1000;
 function oneImportAtATime(req, res, next) {
   const uid = req.user.id;
@@ -2586,8 +2599,9 @@ app.post('/api/records/batch', requireAuth, oneImportAtATime, bigJson, async (re
       // Stable, safe-to-repeat identity: keep a client-supplied UUID when valid,
       // otherwise mint one now (instead of a DB default) so a retry of the same
       // import in this request's lifetime collides on record_uuid and is skipped
-      // as already-present rather than duplicated. Duplicates within the upload
-      // itself are still collapsed by serverRecordKey below.
+      // as already-present rather than duplicated. Two rows in the upload with the same
+      // record_uuid are collapsed below; look-alike rows without one are kept, because two
+      // records that share a species, date and place can be separate sightings.
       const requested = r && typeof r === 'object' ? (r.record_uuid || r.requestId) : null;
       row.record_uuid = (typeof requested === 'string' && UUID_RE.test(requested))
         ? requested : crypto.randomUUID();
@@ -2803,7 +2817,19 @@ function parseRecorderFormat(dataRows, lower) {
   return list;
 }
 
-let abhList = [];   // [{ taxon, vernacular, code }]
+let abhList = [];   // [{ taxon, vernacular, code, ... }]
+// Lower-case copies of the names searched on every keystroke, worked out once when the list
+// loads rather than on each request. Non-enumerable so they never end up in API replies.
+function indexAbh(list) {
+  for (const r of list) {
+    for (const field of ['taxon', 'vernacular', 'code']) {
+      Object.defineProperty(r, '_' + field + 'Lower', {
+        value: String(r[field] || '').toLowerCase(), enumerable: false, writable: true, configurable: true
+      });
+    }
+  }
+  return list;
+}
 function loadAbhList() {
   try {
     if (!fs.existsSync(ABH_CSV_PATH)) {
@@ -2820,7 +2846,7 @@ function loadAbhList() {
     const lower = headers.map(h => h.toLowerCase());
 
     if (lower.includes('item_name') && lower.includes('language') && lower.includes('taxon_list_item_key')) {
-      abhList = parseRecorderFormat(rows.slice(hi + 1), lower);
+      abhList = indexAbh(parseRecorderFormat(rows.slice(hi + 1), lower));
       if (abhList.length) return;
     }
 
@@ -2854,11 +2880,11 @@ function loadAbhList() {
       h => h.includes('code'), h => h.includes('bradley') || /\bbf\b/.test(h), h => h.includes('number'));
 
     const cell = (r, i) => (i === -1 ? '' : String(r[i] || '').trim());
-    abhList = rows.slice(hi + 1).map(r => ({
+    abhList = indexAbh(rows.slice(hi + 1).map(r => ({
       taxon: iTaxon !== -1 ? cell(r, iTaxon) : `${cell(r, iGenus)} ${cell(r, iEpithet)}`.trim(),
       vernacular: cell(r, iVern),
       code: cell(r, iCode)
-    })).filter(r => r.taxon);
+    })).filter(r => r.taxon));
 
     console.log(`ABH checklist loaded: ${abhList.length} taxa, ${abhList.filter(r => r.vernacular).length} with a vernacular name, ${abhList.filter(r => r.code).length} with a code`);
     if (iVern === -1) console.warn('ABH: no vernacular-name column found - set ABH_COL_VERNACULAR in .env to its exact header.');
@@ -2870,11 +2896,57 @@ function loadAbhList() {
 }
 loadAbhList();
 
+// The shared taxon reference in the database is the source /api/species-search prefers, so load
+// the in-memory list from it as well and keep the CSV as the fallback for a database that has
+// not been seeded yet or is unreachable. Otherwise the All Records name filter (/api/taxa-match)
+// and the add-record suggestions could disagree about a name when the CSV is missing or older.
+async function loadTaxaFromDb() {
+  try {
+    const PAGE = 1000;
+    const fetchAll = async (table, select) => {
+      const rows = [];
+      for (let from = 0; ; from += PAGE) {
+        const { data, error } = await dataDb.from(table).select(select)
+          .order('id', { ascending: true }).range(from, from + PAGE - 1);
+        if (error) throw error;
+        rows.push(...(data || []));
+        if (!data || data.length < PAGE) break;
+      }
+      return rows;
+    };
+    const taxa = await fetchAll('taxa', 'id,taxon_key,scientific_name,vernacular,code');
+    if (!taxa.length) return;
+    const names = await fetchAll('taxon_names', 'taxon_id,name,kind');
+    const list = taxa.map(t => ({
+      taxon: t.scientific_name,
+      vernacular: t.vernacular || '',
+      code: t.code || '',
+      taxonId: t.taxon_key || '',
+      taxonListItemKey: '',
+      synonyms: []
+    }));
+    const byId = new Map(taxa.map((t, i) => [String(t.id), list[i]]));
+    for (const n of names) {
+      const row = byId.get(String(n.taxon_id));
+      if (!row || !n.name) continue;
+      if (n.kind === 'synonym') { if (!row.synonyms.includes(n.name)) row.synonyms.push(n.name); }
+      else if (n.kind === 'vernacular' && !row.vernacular) row.vernacular = n.name;
+    }
+    abhList = indexAbh(list);
+    console.log(`Taxon reference loaded from the database: ${abhList.length} taxa`);
+  } catch (err) {
+    console.warn('Taxon reference could not be loaded from the database; keeping the checklist file:', err.message);
+  }
+}
+loadTaxaFromDb();
+
 function searchAbh(q, limit) {
   const lq = q.toLowerCase();
   const scored = [];
   for (const r of abhList) {
-    const t = r.taxon.toLowerCase(), v = r.vernacular.toLowerCase(), c = r.code.toLowerCase();
+    const t = r._taxonLower ?? r.taxon.toLowerCase();
+    const v = r._vernacularLower ?? String(r.vernacular || '').toLowerCase();
+    const c = r._codeLower ?? String(r.code || '').toLowerCase();
     let score = -1;
     let matchedSynonym = '';
     if (t === lq || v === lq || c === lq) score = 0;
@@ -3094,7 +3166,8 @@ app.get('/api/taxa-match', requireAuth, matchLimiter, (req, res) => {
   } else { test = s => s === q; genus = !q.includes(' '); }
   const out = [];
   for (const r of abhList) {
-    const t = r.taxon.toLowerCase(), v = r.vernacular.toLowerCase();
+    const t = r._taxonLower ?? r.taxon.toLowerCase();
+    const v = r._vernacularLower ?? String(r.vernacular || '').toLowerCase();
     if (test(t) || (v && test(v)) || (genus && t.split(' ')[0] === q)) {
       out.push([r.taxon, r.vernacular]);
       if (out.length >= 5000) break;

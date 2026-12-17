@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#052e15">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script src="/theme.js?v=69"></script>
+<script src="/theme.js?v=70"></script>
 <script src="/vendor/read-excel-file.min.js"></script>
 <link rel="stylesheet" href="/dark.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -1892,6 +1892,21 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
   </div>
 </div>
 
+<div class="modal-overlay" id="adminCodeModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="adminCodeTitle">
+    <h3 id="adminCodeTitle">Confirm this admin action</h3>
+    <p>Enter the 6-digit code from your authenticator app. The confirmation lasts a few minutes, so a run of actions only asks once.</p>
+    <form id="adminCodeForm" novalidate>
+      <div class="field"><label for="adminCodeInput">Authenticator code</label><input id="adminCodeInput" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></div>
+      <p class="status error" id="adminCodeError" role="alert"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-secondary" id="adminCodeCancel" data-modal-dismiss>Cancel</button>
+        <button type="submit" class="btn-primary" id="adminCodeOk">Confirm</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <div class="modal-overlay" id="accountRecoveryModal" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="accountRecoveryTitle">
     <h3 id="accountRecoveryTitle">Account deletion is pending</h3>
@@ -1910,6 +1925,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=75"></script>
+<script src="/app.js?v=76"></script>
 </body>
 </html>

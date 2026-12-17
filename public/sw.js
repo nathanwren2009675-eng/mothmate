@@ -1,7 +1,7 @@
 // MothMate service worker: lets the app open without a connection.
 // It keeps copies of the page, script and icons ONLY. Anything under /api/ (your records, sign-in, lookups) is never
 // stored and never answered from storage, so nothing private is kept here and signed-out users see nothing of yours.
-const CACHE = 'mothmate-shell-v75';
+const CACHE = 'mothmate-shell-v76';
 const SHELL = ['/', '/app.js', '/theme.js', '/dark.css', '/vendor/read-excel-file.min.js', '/favicon.svg', '/logo.png', '/manifest.webmanifest', '/icon-192.png'];
 
 self.addEventListener('install', (event) => {
@@ -37,12 +37,15 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Script, icons and so on: answer from storage at once, refresh it in the background.
+  // The cache key is the path alone, so /app.js?v=76 replaces the copy stored for the
+  // previous version instead of leaving one more dead entry behind on every release.
+  const key = url.pathname;
   event.respondWith(
-    caches.match(req).then((hit) => {
+    caches.match(key).then((hit) => {
       const fresh = fetch(req).then((res) => {
-        if (res.ok && SHELL.includes(url.pathname)) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
+        if (res.ok && SHELL.includes(key)) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(key, copy)); }
         return res;
-      }).catch(() => hit || caches.match(req, { ignoreSearch: true }));
+      }).catch(() => hit || caches.match(key));
       return hit || fresh;
     })
   );

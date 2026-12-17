@@ -137,6 +137,11 @@ function refreshSession() {
   return refreshPromise;
 }
 // Puts the loading card into sign-out mode so the app is covered while the session ends.
+function hideSigningOut() {
+  const label = document.getElementById('loadScreenText');
+  if (label) label.textContent = 'Loading your records…';
+  document.body.classList.remove('signing-out');
+}
 function showSigningOut() {
   const label = document.getElementById('loadScreenText');
   if (label) label.textContent = 'Signing you out…';
@@ -149,9 +154,12 @@ async function signOut(endpoint) {
   if (document.body.classList.contains('signing-out')) return;
   showSigningOut();
   // A setting edited just before signing out may still be waiting on the short save delay.
-  // Send it now, but never let a stalled save hold up the sign-out card for more than a second.
-  if (localStorage.getItem(NS + 'settingsPending')) {
-    await Promise.race([pushSettings(), new Promise(resolve => setTimeout(resolve, 1000))]);
+  // Send it now, and if it can't be saved, ask before throwing the edit away.
+  if (!(await flushSettingsBeforeSignOut())) {
+    if (!window.confirm('Your latest settings change has not been saved. Sign out anyway and lose that change?')) {
+      hideSigningOut();
+      return;
+    }
   }
   if (endpoint) {
     const stop = new AbortController();
@@ -787,11 +795,13 @@ function queueSettingsPush() {
   try { localStorage.setItem(NS + 'settingsPending', '1'); } catch {}
   scheduleSettingsPush(500);
 }
+// Returns 'saved' once the pending edit is on the server, 'failed' when this attempt did not
+// reach it, or 'busy' when a newer edit is still waiting behind this one.
 async function pushSettings() {
   clearTimeout(settingsPushTimer); settingsPushTimer = null;
-  if (!auth || settingsAdopting) return;
+  if (!auth || settingsAdopting) return 'saved';
   // Never let two saves overlap: the older request could reach the server last and undo a newer edit.
-  if (settingsPushing) { scheduleSettingsPush(100); return; }
+  if (settingsPushing) { scheduleSettingsPush(100); return 'busy'; }
   settingsPushing = true;
   const version = settingsVersion;
   try {
@@ -801,13 +811,27 @@ async function pushSettings() {
     });
     if (!res.ok) throw new Error('save failed');
     if (version === settingsVersion) { try { localStorage.removeItem(NS + 'settingsPending'); } catch {} }
+    return localStorage.getItem(NS + 'settingsPending') ? 'busy' : 'saved';
   } catch (err) {
     // Keep the pending mark and try again shortly; local changes are still safe in the browser.
     if (version === settingsVersion) scheduleSettingsPush(15000);
+    return 'failed';
   } finally {
     settingsPushing = false;
     if (version !== settingsVersion && localStorage.getItem(NS + 'settingsPending')) scheduleSettingsPush(100);
   }
+}
+// Sign-out is the one moment a pending settings save must not be dropped in silence. Give it up
+// to eight seconds, then report whether the edit made it to the account.
+async function flushSettingsBeforeSignOut() {
+  const end = Date.now() + 8000;
+  while (localStorage.getItem(NS + 'settingsPending') && Date.now() < end) {
+    const result = await pushSettings();
+    if (result === 'saved') return true;
+    if (result === 'failed') return false;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return !localStorage.getItem(NS + 'settingsPending');
 }
 window.addEventListener('online', () => { if (auth && localStorage.getItem(NS + 'settingsPending')) pushSettings(); });
 
@@ -2731,16 +2755,46 @@ document.querySelectorAll('#pageLists [data-lists-jump]').forEach(b => {
 
 const adminState = { user: null, offset: 0, count: 0, limit: 50 };
 
+// Asks for the 6-digit authenticator code in a proper dialog rather than window.prompt.
+// Resolves to the code, or null if the admin cancels or presses Escape.
+function askAdminCode() {
+  return new Promise(resolve => {
+    const overlay = document.getElementById('adminCodeModal');
+    const form = document.getElementById('adminCodeForm');
+    const input = document.getElementById('adminCodeInput');
+    const error = document.getElementById('adminCodeError');
+    const cancel = document.getElementById('adminCodeCancel');
+    input.value = ''; error.textContent = '';
+    overlay.hidden = false;
+    input.focus();
+    const finish = code => {
+      overlay.hidden = true;
+      form.onsubmit = null; cancel.onclick = null;
+      resolve(code);
+    };
+    cancel.onclick = () => finish(null);
+    form.onsubmit = event => {
+      event.preventDefault();
+      const code = input.value.trim();
+      if (!/^\d{6}$/.test(code)) {
+        error.textContent = 'Enter the 6-digit code from your authenticator app.';
+        input.focus();
+        return;
+      }
+      finish(code);
+    };
+  });
+}
 // Sensitive admin actions need a code from the authenticator app. The window lasts a few
 // minutes, so a run of actions only asks once.
 async function adminReconfirm() {
-  const code = window.prompt('Enter the 6-digit code from your authenticator app to confirm this action.');
+  const code = await askAdminCode();
   if (code === null) throw new Error('Action cancelled.');
-  if (!/^\d{6}$/.test(code.trim())) throw new Error('Enter the 6-digit code from your authenticator app.');
-  const res = await fetch('/api/auth/mfa/confirm', {
+  // authFetch, not fetch: if the access token has just expired this renews it instead of failing.
+  const res = await authFetch('/api/auth/mfa/confirm', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + auth.access_token },
-    body: JSON.stringify({ code: code.trim() })
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code })
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Could not confirm that code.');
@@ -4621,7 +4675,7 @@ document.getElementById('siteDecision').addEventListener('close', () => {
   pendingSiteNearest = null;
   pendingSitePoint = null;
 });
-function openSiteDecision(record, point, nearest, lookupError) {
+function openSiteDecision(record, point, nearest, lookupError, thresholdM) {
   pendingSiteRecord = record;
   pendingSiteNearest = nearest;
   pendingSitePoint = point;
@@ -4630,15 +4684,17 @@ function openSiteDecision(record, point, nearest, lookupError) {
   const useButton = document.getElementById('siteDecisionUse');
   const capture = locationCapture && locationCapture.grid === record.grid_reference ? locationCapture : null;
   const accuracy = capture ? ` Device accuracy was about ${Math.round(capture.accuracy)} m.` : '';
+  // The server's match distance is configurable (NEARBY_SITE_RADIUS_M), so the wording uses the
+  // number it sent rather than a fixed one.
+  const within = thresholdM || 100;
   if (lookupError) {
     status.textContent = `Nearby sites could not be checked: ${lookupError}. You can save the record without a site.${accuracy}`;
     addButton.hidden = true;
   } else if (nearest) {
-    const within = nearest.threshold_m || 100;
     status.textContent = `A saved site is about ${Math.round(nearest.distance_m)} m away, within the ${within} m match distance.${accuracy} Add a new site, use the nearby site, or save without a site.`;
     addButton.hidden = false;
   } else {
-    status.textContent = `No saved site was found within 100 m.${accuracy} Add this as a new site or save without a site.`;
+    status.textContent = `No saved site was found within ${within} m.${accuracy} Add this as a new site or save without a site.`;
     addButton.hidden = false;
   }
   useButton.hidden = !nearest;
@@ -4666,14 +4722,15 @@ async function prepareNewRecord(record) {
   const status = document.getElementById('addStatus');
   status.textContent = 'Checking for nearby saved sites...';
   status.className = 'status';
-  let nearest = null, lookupError = null;
+  let nearest = null, lookupError = null, thresholdM = null;
   try {
     const result = await siteRequest('/api/sites/nearest', 'POST', { latitude: point.lat, longitude: point.lng });
-    nearest = result.nearest ? { ...result.nearest, threshold_m: result.threshold_m } : null;
+    nearest = result.nearest || null;
+    thresholdM = Number(result.threshold_m) || null;
   } catch (error) {
     lookupError = error.message;
   }
-  openSiteDecision(record, point, nearest, lookupError);
+  openSiteDecision(record, point, nearest, lookupError, thresholdM);
 }
 function confirmLocationAccuracy(record) {
   const grid = String(record.grid_reference || '').replace(/\s+/g, '').toUpperCase();
@@ -5461,6 +5518,7 @@ document.getElementById('doImport').onclick = async () => {
   status.textContent = 'Saving...';
   status.className = 'status';
   btn.disabled = true;
+  const importUuids = new Set();   // filled before the first request, so a part-saved import can still be undone
 
   try {
     await fetchRecordsQuiet();   // work from what is really in the database right now
@@ -5482,7 +5540,6 @@ document.getElementById('doImport').onclick = async () => {
 
     // Each new row gets its UUID here, not on the server, so this exact import can be found and
     // undone afterwards. The server keeps a valid UUID it is given, so the marks survive the trip.
-    const importUuids = new Set();
     fresh.forEach(r => {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(r.record_uuid || ''))) r.record_uuid = newUuid();
       importUuids.add(String(r.record_uuid).toLowerCase());
@@ -5493,11 +5550,25 @@ document.getElementById('doImport').onclick = async () => {
     // split a chunk further if one is ever too big.
     const CHUNK = 5000;
     const result = { saved: 0, skipped: 0 };
-    for (let i = 0; i < fresh.length; i += CHUNK) {
-      status.textContent = `Saving... ${Math.min(i, fresh.length).toLocaleString()} of ${fresh.length.toLocaleString()}`;
-      const part = await saveRecords(fresh.slice(i, i + CHUNK));
-      result.saved += part.saved || 0;
-      result.skipped += part.skipped || 0;
+    try {
+      for (let i = 0; i < fresh.length; i += CHUNK) {
+        status.textContent = `Saving... ${Math.min(i, fresh.length).toLocaleString()} of ${fresh.length.toLocaleString()}`;
+        const part = await saveRecords(fresh.slice(i, i + CHUNK));
+        result.saved += part.saved || 0;
+        result.skipped += part.skipped || 0;
+      }
+    } catch (saveErr) {
+      // A later chunk failed (a dropped connection or the rate limit, say). Earlier chunks are
+      // already in the library, so show them and offer Undo instead of leaving a half import
+      // sitting there with no way back.
+      if (!result.saved) throw saveErr;
+      await refreshAfterWrite().catch(() => {});
+      const added = allRecords.filter(r => importUuids.has(String(r.record_uuid || '').toLowerCase()));
+      if (added.length) offerImportUndo(added);
+      status.textContent = `Saved ${result.saved.toLocaleString()} record(s), then the upload stopped: ${saveErr.message}` +
+        (added.length ? ' Use Undo import to take the saved records back out.' : '');
+      status.className = 'status error';
+      return;
     }
     const skipped = existing.length + (result.skipped || 0);
     status.textContent = `${result.saved} record(s) saved` + (skipped ? `, ${skipped} skipped (already in your library).` : '.');

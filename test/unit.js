@@ -11,7 +11,9 @@ const recorderSrc = grab(/function parseRecorderFormat/, '\n}\n');
 const searchAbhSrc = grab(/function searchAbh/, '\n}\n');
 const sharedLoadSrc = grab(/function getSharedLoad/, '\n}\n');
 const mod = new Function(wildSrc + amrSrc + cntSrc + cleanSrc + recordIdSrc + csvSrc + recorderSrc + searchAbhSrc +
-  '; return { wildMatch, signInMethods, isResetToken, makeCounter, cleanRecord, serverRecordKey, normalizeRecordId, parseCsv, parseRecorderFormat };')();
+  '; return { wildMatch, signInMethods, isResetToken, makeCounter, cleanRecord, normalizeRecordId, parseCsv, parseRecorderFormat };')();
+const pwSrc = src.slice(src.indexOf('const COMMON_PASSWORDS'), src.indexOf('const USERNAME_RE'));
+const pw = new Function(pwSrc + '; return passwordProblem;')();
 const getSharedLoad = new Function('loadInFlight', sharedLoadSrc + '; return getSharedLoad;')(new Map());
 const mapGuardStart = src.indexOf('const MAP_GOOGLE_DOMAINS');
 const mapGuardEnd = src.indexOf("\n\napp.get('/api/resolve-map'", mapGuardStart);
@@ -110,17 +112,17 @@ ok(cleaned.taxon === 'Noctua pronuba', 'control characters are removed');
 ok(cleaned.quantity === 0, 'invalid or negative quantity stays 0');
 ok(cleaned.record_group === 'Moths', 'invalid record group is rejected');
 ok(cleaned.comment.length === 4000, 'long text is bounded');
-const duplicateKeyA = mod.serverRecordKey(mod.cleanRecord({
-  taxon: 'NOCTUA  PRONUBA',
-  quantity: 0,
-  sex: 'Not recorded'
-}, 'verified-user-id'));
-const duplicateKeyB = mod.serverRecordKey(mod.cleanRecord({
-  taxon: 'noctua pronuba',
-  quantity: 0,
-  sex: ''
-}, 'verified-user-id'));
-ok(duplicateKeyA === duplicateKeyB, 'duplicate record keys normalize whitespace and sex');
+
+// 7b. password rules: length, common passwords, and your own email or username.
+ok(pw('short') !== null, 'password under 8 characters refused');
+ok(pw('x'.repeat(201)) !== null, 'password over 200 characters refused');
+ok(pw('password') !== null && pw('Password123') !== null && pw('PASSWORD') !== null, 'common passwords refused whatever the case');
+ok(pw('aaaaaaaa') !== null, 'one repeated character refused');
+ok(pw('secret123') === null, 'an ordinary password is accepted');
+ok(pw('my-address-9', { email: 'my.address@example.com' }) === null, 'dots in an email address are fine');
+ok(pw('happy-my.address-9', { email: 'my.address@example.com' }) !== null, 'password containing the email local part refused');
+ok(pw('xx-moth-tester-9', { username: 'moth-tester' }) !== null, 'password containing the username refused');
+ok(pw('happy-my_address-9') === null, 'email check only applies when an email is given');
 
 // 9. NBN Exchange export: fixed column order, ISO dates, quoting, no invented values
 const appSrc = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'app.js'), 'utf8');
