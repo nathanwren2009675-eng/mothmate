@@ -5328,28 +5328,77 @@ function excelSerialToDate(n) {
   return `${pad2(d.getUTCDate())}/${pad2(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}`;
 }
 
-// Turns rows of cells into records. Uses the header row to find columns by name when there is one.
+const headerLabel = h => String(h ?? '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/[.:]+$/, '');
+// True when a and b differ by no more than one inserted, missing or changed letter.
+function oneLetterOff(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++edits > 1) return false;
+    if (a.length > b.length) i++;
+    else if (b.length > a.length) j++;
+    else { i++; j++; }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1;
+}
+// The record field a header cell names: an exact name first, then a one-letter typo in a longer
+// single-word name (a hand-typed "venacular" still finds "vernacular").
+function headerField(cell) {
+  const h = headerLabel(cell);
+  if (!h) return null;
+  for (const c of IMPORT_COLUMNS) if (c.names.includes(h)) return c.key;
+  if (h.length < 5 || /\s/.test(h)) return null;
+  for (const c of IMPORT_COLUMNS) if (c.names.some(n => n.length >= 5 && !/\s/.test(n) && oneLetterOff(h, n))) return c.key;
+  return null;
+}
+// Maps a row of headings to record fields. Returns the column index for each field and how many
+// fields were found.
+function headerMapping(row) {
+  const byName = {};
+  let matched = 0;
+  IMPORT_COLUMNS.forEach(c => {
+    let i = row.findIndex(h => headerLabel(h) && c.names.includes(headerLabel(h)));
+    if (i < 0) i = row.findIndex(h => headerField(h) === c.key);
+    if (i >= 0) { byName[c.key] = i; matched++; }
+  });
+  return { byName, matched };
+}
+const HEADER_NAMES = new Set(IMPORT_COLUMNS.flatMap(c => c.names));
+// Quick test for the common case: at least two cells are spelled exactly like column names.
+// Keeps the full check below off the thousands of ordinary data rows in a large file.
+const mightBeHeader = row => row.filter(cell => HEADER_NAMES.has(headerLabel(cell))).length >= 2;
+// A row of headings sitting among the data (typed by hand, or left at the bottom of a sheet)
+// has several column names and no dates or plain numbers. A real record can hold a word that
+// doubles as a column name, but then its date or quantity gives it away.
+function isHeaderRow(row) {
+  if (!mightBeHeader(row) || headerMapping(row).matched < 3) return false;
+  return !row.some(cell => typeof cell === 'number' || cell instanceof Date ||
+    /^\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4}$/.test(String(cell ?? '').trim()));
+}
+
+// Turns rows of cells into records. Uses the header row to find columns by name when there is
+// one, skips any further heading rows, and otherwise reads the columns in MapMate's own order.
 function recordsFromRows(rows) {
   rows = rows.filter(r => Array.isArray(r) && r.some(x => String(x ?? '').trim() !== ''));
   if (rows.length === 0) return [];
 
-  const header = rows[0].map(h => String(h ?? '').trim().toLowerCase());
-  const byName = {};
-  let matched = 0;
-  IMPORT_COLUMNS.forEach(c => {
-    const i = header.findIndex(h => c.names.includes(h));
-    if (i >= 0) { byName[c.key] = i; matched++; }
+  const headerAt = rows.findIndex(r => {
+    if (!mightBeHeader(r)) return false;
+    const h = headerMapping(r);
+    return h.matched >= 3 && (h.byName.taxon !== undefined || h.byName.common !== undefined);
   });
 
   let idx, dataRows;
-  if (matched >= 3 && (byName.taxon !== undefined || byName.common !== undefined)) {
-    idx = byName;
-    dataRows = rows.slice(1);
+  if (headerAt >= 0) {
+    idx = headerMapping(rows[headerAt]).byName;
+    dataRows = rows.slice(headerAt + 1);
   } else {
     idx = {};
     IMPORT_COLUMNS.forEach((c, i) => { idx[c.key] = i; });
     dataRows = rows;
   }
+  dataRows = dataRows.filter(row => !isHeaderRow(row));
 
   const records = [];
   for (const row of dataRows) {
@@ -5390,11 +5439,21 @@ function parseFileContent(text) {
   return recordsFromRows(jsonRows || rowsFromDelimitedText(text));
 }
 
-// Spreadsheet import uses read-excel-file and .xlsx files
+// Spreadsheet import uses read-excel-file and .xlsx files. read-excel-file 8 and later hands back
+// every sheet as { sheet: name, data: rows }; plain rows are still accepted in case that changes.
+// Reads every sheet and keeps the one with the most records.
 async function parseWorkbook(buf) {
   const readXlsxFile = await loadXlsx();
-  const rows = await readXlsxFile(buf);
-  return { records: recordsFromRows(rows), sheet: '' };
+  const result = await readXlsxFile(buf);
+  const sheets = Array.isArray(result) && result.length && result.every(s => s && Array.isArray(s.data))
+    ? result.map(s => ({ name: String(s.sheet ?? ''), rows: s.data }))
+    : [{ name: '', rows: Array.isArray(result) ? result : [] }];
+  let best = { name: '', rows: [], records: [] };
+  for (const s of sheets) {
+    const records = recordsFromRows(s.rows || []);
+    if (records.length > best.records.length) best = { name: s.name, records };
+  }
+  return { records: best.records, sheet: best.name, sheetNames: sheets.map(s => s.name).filter(Boolean) };
 }
 
 // What makes two records "the same record". NOTE: the Code column is NOT used — in a MapMate export it
@@ -5447,17 +5506,22 @@ async function handleFile(file) {
   try {
     const buf = await file.arrayBuffer();
     let records, sheetNote = '';
+    let emptyNote = 'No records found in file. Check that it has a Taxon or Vernacular name column.';
     if (SPREADSHEET_EXT.test(file.name) || isSpreadsheetBytes(buf)) {
       const out = await parseWorkbook(buf);
       records = out.records;
       if (out.sheet) sheetNote = ` (sheet "${out.sheet}")`;
+      if (out.sheetNames.length > 1) {
+        emptyNote = `No records found in any of the sheets (${out.sheetNames.map(n => `"${n}"`).join(', ')}). ` +
+          'Check that one has a Taxon or Vernacular name column.';
+      }
     } else {
       records = parseFileContent(decodeBytes(buf));
     }
     previewRecords = records;
 
     if (previewRecords.length === 0) {
-      status.textContent = 'No records found in file. Check that it has a Taxon or Vernacular name column.';
+      status.textContent = emptyNote;
       status.className = 'status error';
       return;
     }

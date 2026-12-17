@@ -271,6 +271,25 @@ const themeStub = (() => {
 }
 
 (async () => {
+  // workbook reader: the real parseWorkbook from public/app.js with the reader and row parser stubbed.
+  const parseWorkbook = new Function('loadXlsx', 'recordsFromRows', (() => {
+    const s = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const i = s.indexOf('async function parseWorkbook');
+    return s.slice(i, s.indexOf('\n}\n', i) + 3) + '; return parseWorkbook;';
+  })())(() => async () => parseWorkbook.next,
+    rows => rows.filter(r => String(r[0]) !== 'empty').map(r => String(r[0])));
+  {
+    const run = async result => { parseWorkbook.next = result; return parseWorkbook(); };
+    const v9 = await run([{ sheet: 'Notes', data: [['empty'], ['heading only']] }, { sheet: 'Moths', data: [['M1'], ['M2']] }]);
+    ok(v9.sheet === 'Moths' && v9.records.join(',') === 'M1,M2' && v9.sheetNames.join(',') === 'Notes,Moths',
+      'workbook: read-excel-file 9 sheet objects are unpacked and the sheet with the most records is used');
+    const plain = await run([['P1'], ['P2']]);
+    ok(plain.records.join(',') === 'P1,P2' && plain.sheet === '' && plain.sheetNames.length === 0,
+      'workbook: plain rows are still accepted');
+    const none = await run([]);
+    ok(none.records.length === 0 && none.sheet === '', 'workbook: an empty result reads as no records');
+  }
+
   let releaseFirst, loaderCalls = 0;
   const first = getSharedLoad('user-a', 0, () => {
     loaderCalls++;

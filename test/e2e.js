@@ -631,7 +631,8 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
   await page.route('**/vendor/read-excel-file.min.js', route => route.fulfill({
     status: 200,
     contentType: 'application/javascript',
-    body: 'window.readXlsxFile = function () { return Promise.resolve([["Taxon", "Vernacular", "Site", "Quantity", "Date"], ["Noctua pronuba", "Large Yellow Underwing", "Garden", 2, "12/07/2025"]]); };'
+    body: 'window.readXlsxFile = function () { return Promise.resolve([{ sheet: "Notes", data: [["My notes"]] }, ' +
+      '{ sheet: "Moths", data: [["Taxon", "Vernacular", "Site", "Quantity", "Date"], ["Noctua pronuba", "Large Yellow Underwing", "Garden", 2, "12/07/2025"]] }]); };'
   }));
   // "Failed to fetch" means a request was cut off by a navigation or a closing context, not a
   // script or CSP failure. Anything else still counts.
@@ -1019,9 +1020,28 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04])
   });
   await page.waitForFunction(() => !document.getElementById('importPreview').hidden);
-  check(await page.locator('#previewSummary').innerText() === 'excel-import-test.xlsx: 1 record(s) found (0 already in your library will be skipped)' &&
+  check(await page.locator('#previewSummary').innerText() === 'excel-import-test.xlsx (sheet "Moths"): 1 record(s) found (0 already in your library will be skipped)' &&
     await page.locator('#previewBody').innerText().then(text => text.includes('Noctua pronuba')),
-  'import: Excel reader is permitted by CSP and builds a spreadsheet preview');
+  'import: Excel sheets are unpacked, the sheet with records is chosen and named in the preview');
+  await page.click('#cancelImport');
+
+  // A file with a heading row left at the bottom (misspelt, as in a hand-typed file) imports only its records.
+  const sharkLike = 'Code\tTaxon\tVernacular\tSite\tGridref\tVice County\tQuantity\tStage\tDate\tRecorder\tDeterminer\tMethod\tComment\tSex\n' +
+    '73.052\tCucullia umbratica\tShark\t"Lowestoft, Blackheath Road"\tTM534913\t25\t1\tAdult\t11/06/2026\t"Wren, Antony"\t"Wren, Antony"\tActinic Skinner 60W\t\t\n' +
+    '\t\t\t\t\t\t\t\t\t\t\t\t\t\n' +
+    'code\ttaxon\tvenacular\tsite\tgridref\trecorder\tdeterminer\tdate\tquantity\tmethod\tsex\tstage\tstatus\tcomment\n';
+  await page.locator('#fileInput').setInputFiles({ name: 'shark-moths.txt', mimeType: 'text/plain', buffer: Buffer.from(sharkLike) });
+  await page.waitForFunction(() => !document.getElementById('importPreview').hidden);
+  const sharkPreview = await page.locator('#previewBody').innerText();
+  check((await page.locator('#previewSummary').innerText()).startsWith('shark-moths.txt: 1 record(s) found') &&
+    sharkPreview.includes('Cucullia umbratica') && sharkPreview.includes('11/06/2026') && !/quantity|venacular/i.test(sharkPreview),
+  'import: a stray heading row at the bottom of a file is skipped instead of imported as a record');
+  const headingTypo = await page.evaluate(() => {
+    const rows = [['Code', 'Taxon', 'Venacular', 'Site', 'Date', 'Quantity'], ['73.052', 'Cucullia umbratica', 'Shark', 'Garden', '01/06/2025', '1']];
+    const r = recordsFromRows(rows);
+    return r.length === 1 && r[0].common === 'Shark' && r[0].date === '01/06/2025' && r[0].quantity === 1;
+  });
+  check(headingTypo, 'import: a one-letter typo in a column heading still maps that column');
   await page.click('#cancelImport');
 
   // ---------- import undo and CSV/TSV export ----------
