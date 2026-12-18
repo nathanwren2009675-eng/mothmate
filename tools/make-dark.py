@@ -242,6 +242,7 @@ def build(path):
            'html[data-theme="dark"] { color-scheme: dark; }']
     for media, sel, body in blocks:
         if sel.strip().startswith(':root') or sel.strip().startswith('html'): continue
+        if sel.strip() == '.logo': continue   # the cream disc holds fixed cream artwork, so it stays cream in dark mode too
         decls = []
         for d in split_top(body, ';'):
             if ':' not in d: continue
