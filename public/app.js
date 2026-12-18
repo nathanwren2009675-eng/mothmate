@@ -112,9 +112,8 @@ if (auth) {
 }
 
 let refreshPromise = null;
-// Result: true when a new session was stored, 'idle' when the server ended the session for
-// inactivity, false when the refresh token was refused, or 'unavailable' when the server could
-// not be reached or had a fault (the caller must keep the session, not throw it away).
+// Result: true (new session stored), 'idle' (ended for inactivity), false (refused) or
+// 'unavailable' (server unreachable or faulty: the caller must keep the session).
 function refreshSession() {
   if (!auth) return Promise.resolve(false);
   if (!refreshPromise) {
@@ -688,8 +687,7 @@ function parseDatePartsRaw(input) {
   if (m !== undefined && (m < 1 || m > 12)) return null;
   if (d !== undefined && m !== undefined) {
     const leap = y === undefined || (y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0));
-    const longest = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
-    if (d > longest) return null;   // 31 February and the like are not dates
+    if (d > [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]) return null;   // 31 February and the like are not dates
   }
   const out = {};
   if (d !== undefined) out.d = d;
@@ -2842,7 +2840,7 @@ async function loadMfaState() {
     if (data.enrolled) {
       state.textContent = 'An authenticator app is on for this account.';
       enable.hidden = true;
-      disable.hidden = auth.user.role !== 'admin' ? false : true;
+      disable.hidden = auth.user.role !== 'admin';
       if (auth.user.role === 'admin') disable.title = 'Admin accounts must keep an authenticator app.';
     } else {
       state.textContent = auth.user.role === 'admin'
@@ -4605,11 +4603,8 @@ addForm.onsubmit = async (e) => {
   if (qty && !/^\d+$/.test(qty)) {
     problems.push({ name: 'quantity', message: 'Quantity must be a whole number of 0 or more.' });
   }
-  const dateText = val('date');
-  if (dateText) {
-    const dp = parseDateParts(dateText);
-    if (!dp || !dp.d || !dp.m || !dp.y) problems.push({ name: 'date', message: 'Enter a real date, like 17/12/2025.' });
-  }
+  const dateText = val('date'), dp = parseDateParts(dateText);
+  if (dateText && !(dp && dp.d && dp.m && dp.y)) problems.push({ name: 'date', message: 'Enter a real date, like 17/12/2025.' });
   if (problems.length) {
     showAddErrors(problems);
     return;
@@ -5375,7 +5370,7 @@ function headerMapping(row) {
   const byName = {};
   let matched = 0;
   IMPORT_COLUMNS.forEach(c => {
-    let i = row.findIndex(h => headerLabel(h) && c.names.includes(headerLabel(h)));
+    let i = row.findIndex(h => c.names.includes(headerLabel(h)));
     if (i < 0) i = row.findIndex(h => headerField(h) === c.key);
     if (i >= 0) { byName[c.key] = i; matched++; }
   });
@@ -5465,7 +5460,7 @@ async function parseWorkbook(buf) {
   const sheets = Array.isArray(result) && result.length && result.every(s => s && Array.isArray(s.data))
     ? result.map(s => ({ name: String(s.sheet ?? ''), rows: s.data }))
     : [{ name: '', rows: Array.isArray(result) ? result : [] }];
-  let best = { name: '', rows: [], records: [] };
+  let best = { name: '', records: [] };
   for (const s of sheets) {
     const records = recordsFromRows(s.rows || []);
     if (records.length > best.records.length) best = { name: s.name, records };
@@ -5564,13 +5559,10 @@ async function handleFile(file) {
       `${file.name}${sheetNote}: ${previewRecords.length} record(s) found (${existing.length} already in your library will be skipped)`;
 
     // Near matches are never skipped or added without being asked: every file starts on Skip.
-    const nearBox = document.getElementById('importNear');
-    nearBox.hidden = near.length === 0;
+    document.getElementById('importNear').hidden = !near.length;
     document.getElementById('importNearSkip').checked = true;
-    if (near.length) {
-      document.getElementById('importNearText').textContent =
-        `${near.length} row${near.length === 1 ? '' : 's'} match${near.length === 1 ? 'es' : ''} a record already in your library on date, species, site, grid reference, quantity, stage, method and sex, but ${near.length === 1 ? 'has' : 'have'} a different recorder or determiner.`;
-    }
+    if (near.length) document.getElementById('importNearText').textContent =
+      `${near.length} row${near.length === 1 ? '' : 's'} match${near.length === 1 ? 'es' : ''} a record already in your library on date, species, site, grid reference, quantity, stage, method and sex, but ${near.length === 1 ? 'has' : 'have'} a different recorder or determiner.`;
 
     const previewRows = previewRecords.slice(0, 5).map(r => `
       <tr>

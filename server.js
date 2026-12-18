@@ -2437,8 +2437,7 @@ app.post('/api/records/:recordUuid/versions/:versionId/revert', requireAuth, asy
 
     const updates = cleanRecord(values, req.user.id);
     delete updates.user_id;
-    // cleanRecord only knows the text columns and quantity; the site link and an absent quantity
-    // need passing on separately, or a revert would silently drop the site and zero the count.
+    // cleanRecord knows only the text columns and quantity, so pass the site link and an absent quantity on separately.
     if ('site_id' in values) updates.site_id = values.site_id || null;
     if (values.quantity === undefined) delete updates.quantity;
     const expectedVersion = Number.isInteger(req.body && req.body.expectedVersion)

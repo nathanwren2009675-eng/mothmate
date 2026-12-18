@@ -105,11 +105,9 @@
   }
 
   // ---------- building from one main colour ---------------------------------------------
-  // The golden angle, 360 / phi^2 (about 137.5 degrees), steps a hue round the colour wheel to a
-  // place far from where it started without being a plain opposite. The main colour is kept as
-  // picked (the header bar); the page background and the accent take the next two steps, pulled
-  // into a pale band and a bright band so they read as a soft surface and a clear highlight.
-  // A grey, black or white has no hue to step, so the result stays neutral.
+  // The golden angle (360 / phi^2, about 137.5 degrees) steps the hue round the wheel: the page
+  // background and accent take the next two steps, pulled into a pale and a bright band. A grey,
+  // black or white has no hue to step, so the result stays neutral.
   var GOLDEN_ANGLE = 137.50776405;
   function buildFromPrimary(primaryHex) {
     var hex = /^#[0-9a-f]{6}$/i;
