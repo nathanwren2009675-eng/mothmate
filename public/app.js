@@ -1617,9 +1617,10 @@ function renderSpeciesPage() {
     map.set(key, row);
   });
   const q = speciesQuery.trim().toLowerCase();
+  const key = row => speciesSort.field === 'name' ? row.name.trim().toLowerCase() : (row[speciesSort.field] ?? null);
   const rows = [...map.values()]
     .filter(row => !q || `${row.name} ${row.taxon} ${row.common}`.toLowerCase().includes(q))
-    .sort((x, y) => y.records - x.records || x.name.localeCompare(y.name, 'en-GB'));
+    .sort((x, y) => cmpValues(key(x), key(y), SPECIES_SORTS[speciesSort.field].type, speciesSort.dir === 'asc' ? 1 : -1) || x.name.localeCompare(y.name, 'en-GB'));
   const siteLabel = speciesSite ? (document.getElementById('speciesSite').selectedOptions[0]?.textContent || speciesSite) : 'all sites';
   const monthName = speciesMonth ? monthLabelLong(Number(speciesMonth) - 1) : '';
   const dateLabel = monthName && speciesYear ? `${monthName} ${speciesYear}`
@@ -2018,6 +2019,43 @@ sortDirEl.onclick = () => {
   renderAllRecords();
 };
 syncSortUI();
+
+// ---- Species list sorting (same control as All Records) ----
+const SPECIES_SORTS = {
+  records:  { label: 'Records',        type: 'number' },
+  qty:      { label: 'Moths counted',  type: 'number' },
+  name:     { label: 'Species name',   type: 'text'   },
+  first:    { label: 'First recorded', type: 'date'   },
+  last:     { label: 'Last recorded',  type: 'date'   }
+};
+let speciesSort = loadJSON(NS + 'speciesSort', null);
+if (!speciesSort || !SPECIES_SORTS[speciesSort.field] || !['asc', 'desc'].includes(speciesSort.dir)) {
+  speciesSort = { field: 'records', dir: 'desc' };
+}
+const speciesSortFieldEl = document.getElementById('speciesSortField');
+const speciesSortDirEl = document.getElementById('speciesSortDir');
+speciesSortFieldEl.innerHTML = Object.entries(SPECIES_SORTS)
+  .map(([key, v]) => `<option value="${key}">${v.label}</option>`).join('');
+function syncSpeciesSortUI() {
+  speciesSortFieldEl.value = speciesSort.field;
+  speciesSortDirEl.textContent = dirLabel(SPECIES_SORTS[speciesSort.field].type, speciesSort.dir);
+}
+function applySpeciesSort() {
+  saveJSON(NS + 'speciesSort', speciesSort);
+  syncSpeciesSortUI();
+  speciesShown = 50;
+  renderSpeciesPage();
+}
+speciesSortFieldEl.onchange = () => {
+  const field = speciesSortFieldEl.value;
+  speciesSort = { field, dir: defaultDir(SPECIES_SORTS[field].type) };
+  applySpeciesSort();
+};
+speciesSortDirEl.onclick = () => {
+  speciesSort.dir = speciesSort.dir === 'asc' ? 'desc' : 'asc';
+  applySpeciesSort();
+};
+syncSpeciesSortUI();
 
 // Quantity as shown in the table and counted everywhere else: a blank or 0 quantity stays 0.
 function qtyOf(r) { const n = parseInt(r.quantity, 10); return Number.isFinite(n) && n > 0 ? n : 0; }

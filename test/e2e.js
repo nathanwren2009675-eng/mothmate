@@ -2293,6 +2293,51 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     });
     check(styles.species === styles.add && styles.height === 38,
       'species page: the dropdowns match the Add Record dropdown style ' + JSON.stringify(styles));
+    // Sort control: same Sort by select and direction button as All Records.
+    const spSort = async () => page.evaluate(() => ({
+      field: document.getElementById('speciesSortField').value,
+      dir: document.getElementById('speciesSortDir').innerText,
+      saved: localStorage.getItem('mothmate.u.u1.speciesSort') }));
+    // Row text is "Name (Scientific name)\ncount\nmeta", so keep just the display name.
+    const spOrder = async () => (await spRows()).map(r => r.split('\n')[0].replace(/\s*\([^)]*\)$/, '').trim());
+    const sortOpts = await page.locator('#speciesSortField option').allInnerTexts();
+    let s = await spSort();
+    check(sortOpts.join('|') === 'Records|Moths counted|Species name|First recorded|Last recorded' &&
+      s.field === 'records' && s.dir === 'Highest first' && await page.locator('.species-tools .sort-bar').count() === 1,
+      'species sort: the Sort by list covers the species rows and starts on Records, Highest first ' + JSON.stringify([sortOpts, s]));
+    await page.selectOption('#speciesSortField', 'name');
+    s = await spSort(); let order = await spOrder();
+    check(s.dir === 'A → Z' && order.join('|') === 'Moth 1|Moth 2|Moth 3|Orchard Moth',
+      'species sort: Species name starts A to Z ' + JSON.stringify([s, order]));
+    await page.click('#speciesSortDir');
+    s = await spSort(); order = await spOrder();
+    check(s.dir === 'Z → A' && order.join('|') === 'Orchard Moth|Moth 3|Moth 2|Moth 1' && JSON.parse(s.saved).dir === 'desc',
+      'species sort: the direction button flips to Z to A and the choice is saved ' + JSON.stringify([s, order]));
+    await page.selectOption('#speciesSortField', 'qty');
+    s = await spSort(); order = await spOrder();
+    check(s.dir === 'Highest first' && order.join('|') === 'Orchard Moth|Moth 3|Moth 1|Moth 2',
+      'species sort: Moths counted starts with the highest total and ties go A to Z ' + JSON.stringify([s, order]));
+    await page.click('#speciesSortDir');
+    order = await spOrder();
+    check(order.join('|') === 'Moth 1|Moth 2|Moth 3|Orchard Moth', 'species sort: Moths counted, Lowest first ' + JSON.stringify(order));
+    await page.selectOption('#speciesSortField', 'first');
+    s = await spSort(); order = await spOrder();
+    check(s.dir === 'Newest first' && order.join('|') === 'Moth 3|Moth 2|Moth 1|Orchard Moth',
+      'species sort: First recorded, Newest first orders by each species earliest record ' + JSON.stringify([s, order]));
+    await page.click('#speciesSortDir');
+    order = await spOrder();
+    check(order.join('|') === 'Orchard Moth|Moth 1|Moth 2|Moth 3', 'species sort: First recorded, Oldest first ' + JSON.stringify(order));
+    await page.selectOption('#speciesSortField', 'last');
+    s = await spSort(); order = await spOrder();
+    check(s.dir === 'Newest first' && order.join('|') === 'Moth 3|Moth 2|Moth 1|Orchard Moth',
+      'species sort: Last recorded, Newest first orders by each species latest record ' + JSON.stringify([s, order]));
+    await page.click('#speciesSortDir');
+    order = await spOrder();
+    check(order.join('|') === 'Orchard Moth|Moth 1|Moth 2|Moth 3', 'species sort: Last recorded, Oldest first ' + JSON.stringify(order));
+    await page.selectOption('#speciesSortField', 'records');
+    s = await spSort(); order = await spOrder();
+    check(s.dir === 'Highest first' && order.join('|') === 'Moth 1|Moth 2|Moth 3|Orchard Moth',
+      'species sort: back to Records resets the direction to Highest first ' + JSON.stringify([s, order]));
     await page.selectOption('#speciesSite', { label: 'Orchard' });
     rows = await spRows();
     check(rows.length === 2 && rows[0].includes('Moth 1') && rows[1].includes('Orchard Moth') &&
@@ -2327,15 +2372,27 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     check(await page.evaluate(() => document.getElementById('pageAll').classList.contains('active') && document.getElementById('s-taxon').value === 'Taxon 1') &&
       await page.locator('#allList .row-checkbox').count() === 2,
       'species page: clicking a species opens All Records filtered to that species');
-    // Opening the page again starts over at all sites, years, months and an empty search.
+    // Opening the page again starts over at all sites, years, months and an empty search,
+    // but the chosen sort stays.
+    await page.click('#btnMenuToggle'); await page.click('#btnSpecies');
+    await page.waitForSelector('#speciesList button[data-species]');
+    await page.selectOption('#speciesSortField', 'qty');
+    await page.click('#speciesSortDir');
+    await page.click('#btnDashboard');
     await page.click('#btnMenuToggle'); await page.click('#btnSpecies');
     await page.waitForSelector('#speciesList button[data-species]');
     const reopened = await page.evaluate(() => ({
       site: document.getElementById('speciesSite').value, year: document.getElementById('speciesYear').value,
-      month: document.getElementById('speciesMonth').value, search: document.getElementById('speciesSearch').value }));
+      month: document.getElementById('speciesMonth').value, search: document.getElementById('speciesSearch').value,
+      sortField: document.getElementById('speciesSortField').value, sortDir: document.getElementById('speciesSortDir').innerText,
+      saved: localStorage.getItem('mothmate.u.u1.speciesSort') }));
     rows = await spRows();
     check(reopened.site === '' && reopened.year === '' && reopened.month === '' && reopened.search === '' && rows.length === 4,
       'species page: opening the page again resets every filter to show all species');
+    check(reopened.sortField === 'qty' && reopened.sortDir === 'Lowest first' &&
+      JSON.parse(reopened.saved).field === 'qty' && JSON.parse(reopened.saved).dir === 'asc' &&
+      rows[0].includes('Moth 1') && rows[3].includes('Orchard Moth'),
+      'species sort: the chosen sort is kept after leaving and reopening the page ' + JSON.stringify([reopened, rows]));
     await page.click('#btnDashboard');
     await page.click('#statSpecies');
     await page.waitForSelector('#speciesList button[data-species]');
