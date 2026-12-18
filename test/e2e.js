@@ -410,7 +410,7 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     await page.goto(base + '/'); await page.waitForSelector('#authGate');
     check(await page.isVisible('#authGate'), 'signed out: sign-in page shows');
     check(await page.locator('script[src^="/app.js?v="]').count() === 1,
-      'app shell: versioned script URL bypasses a stale service-worker cache');
+      'app shell: the script tag carries a version query');
     await page.keyboard.press('Tab');
     const focusStyle = await page.evaluate(() => { const s = getComputedStyle(document.activeElement); return [s.outlineStyle, s.outlineWidth, s.outlineOffset, s.outlineColor]; });
     check(focusStyle[0] === 'solid' && focusStyle[1] === '3px' && focusStyle[2] === '2px' && focusStyle[3] === 'rgb(12, 85, 45)', 'focus: keyboard ring uses the shared light-theme style');
@@ -445,6 +445,30 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     check(await page.isVisible('#forgotWrap') && await page.isHidden('#resendWrap'),
       'signed out: switching back to Sign in restores its own link');
     await ctx.close(); }
+
+  // ---------- a release must run its own script on the very first load, even with a service worker installed ----------
+  // A tiny stand-in for the real site: the page loads /app.js?v=<gen>, and gen flips between two loads to
+  // imitate a new release appearing while the old service worker (the real sw.js) still controls the page.
+  { let gen = 'A';
+    const shellSrv = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://x');
+      res.writeHead(u.pathname === '/' ? 200 : u.pathname === '/app.js' ? 200 : u.pathname === '/sw.js' ? 200 : 404,
+        { 'Content-Type': u.pathname === '/' ? 'text/html' : 'text/javascript', 'Cache-Control': 'no-cache' });
+      if (u.pathname === '/sw.js') return res.end(fs.readFileSync(path.join(PUB, 'sw.js')));
+      if (u.pathname === '/') return res.end(`<!doctype html><meta charset="utf-8"><title>shell</title><script src="/app.js?v=${gen}"></script>`);
+      res.end(`window.__appVer = '${gen}'; navigator.serviceWorker && navigator.serviceWorker.register('/sw.js').catch(() => {});`);
+    });
+    await new Promise(r => shellSrv.listen(0, r));
+    const sbase = 'http://localhost:' + shellSrv.address().port;
+    const c = await browser.newContext(); const page = await c.newPage();
+    await page.goto(sbase + '/'); await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 8000 }).catch(() => {});
+    await page.reload(); await page.waitForFunction(() => window.__appVer === 'A');
+    gen = 'B';
+    await page.reload();
+    check(await page.evaluate(() => window.__appVer) === 'B',
+      'app shell: the first load after a release runs the new app.js, not the service worker\'s stored copy');
+    await c.close(); shellSrv.close(); }
 
   // ---------- signed out, with self sign-up switched off (as in production) ----------
   { selfSignupsEnabled = false;
