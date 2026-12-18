@@ -506,6 +506,48 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
       'navigation: phone hamburger opens Manage sites');
     await ctx.close(); }
 
+  // ---------- the five main tabs: 3 + 2 on every phone, one row on wider screens ----------
+  { const c = await browser.newContext({ viewport: { width: 1280, height: 800 } }); const page = await c.newPage();
+    await page.addInitScript(userAuth => localStorage.setItem('mothmate.auth', JSON.stringify(userAuth)), mockAuth);
+    await page.goto(base + '/'); await page.waitForSelector('#btnMenuToggle');
+    const tabs = async () => page.evaluate(() => {
+      const nav = document.querySelector('.top-header nav'), nr = nav.getBoundingClientRect();
+      const bs = [...nav.querySelectorAll('button')].map(b => { const r = b.getBoundingClientRect(); return {
+        t: b.innerText.trim(), left: +(r.left - nr.left).toFixed(1), right: +(r.right - nr.left).toFixed(1), top: Math.round(r.top), w: +r.width.toFixed(1), h: Math.round(r.height),
+        fits: b.scrollWidth <= b.clientWidth + 1, fs: parseFloat(getComputedStyle(b).fontSize) }; });
+      const rows = {}; bs.forEach(b => (rows[b.top] = rows[b.top] || []).push(b));
+      return { navW: nr.width, rows: Object.values(rows), bs, over: document.documentElement.scrollWidth - window.innerWidth };
+    });
+    for (const w of [320, 360, 375, 390, 430, 540]) {
+      await page.setViewportSize({ width: w, height: 800 }); await page.waitForTimeout(80);
+      const r = await tabs();
+      const [r1, r2] = r.rows; const width = r.rows[0][0].w;
+      const ok = r.rows.length === 2 && r1.length === 3 && r2.length === 2 && r.bs.every(b => Math.abs(b.w - width) < 0.6 && b.fits && b.h >= 44) &&
+        Math.abs(r1[0].left) < 0.6 && Math.abs(r1[2].right - r.navW) < 0.6 && Math.abs(r2[0].left - (r.navW - r2[1].right)) < 0.6 &&
+        r1[1].left === r1[0].right && r1[2].left === r1[1].right && r2[1].left === r2[0].right && r.over <= 0;
+      check(ok, `phone tabs at ${w}px: three equal tabs on the first row, two equal tabs centred underneath, every label fits ` +
+        JSON.stringify({ rows: r.rows.length, per: r.rows.map(x => x.length), w: width, heights: [...new Set(r.bs.map(b => b.h))], fs: [...new Set(r.bs.map(b => b.fs))], fits: r.bs.map(b => b.fits), navW: r.navW, r1: r1.map(b => [b.left, b.right]), r2: r2.map(b => [b.left, b.right]), over: r.over }));
+    }
+    await page.setViewportSize({ width: 375, height: 800 }); await page.waitForTimeout(80);
+    await page.click('#btnAnalysis');
+    const act = await page.evaluate(() => { const b = document.getElementById('btnAnalysis'), i = document.getElementById('btnImport'), cs = getComputedStyle(b);
+      const order = [...document.querySelectorAll('.top-header nav button')];
+      return { active: b.classList.contains('active'), line: cs.borderBottomWidth + ' ' + cs.borderBottomStyle,
+        sameRow: Math.abs(b.getBoundingClientRect().top - i.getBoundingClientRect().top) < 1,
+        adjacent: Math.abs(b.getBoundingClientRect().right - i.getBoundingClientRect().left) < 1,
+        secondRow: b.getBoundingClientRect().top > order[0].getBoundingClientRect().top,
+        names: order.map(x => x.innerText.trim()).join('|') }; });
+    check(act.active && act.line === '2px solid' && act.sameRow && act.adjacent && act.secondRow &&
+      act.names === 'Dashboard|Add Record|All Records|Analysis|Import Data',
+      'phone tabs: the active tab keeps its underline and the order is Dashboard, Add Record, All Records / Analysis, Import Data ' + JSON.stringify(act));
+    for (const w of [600, 601, 700, 1280]) {
+      await page.setViewportSize({ width: w, height: 800 }); await page.waitForTimeout(80);
+      const r = await tabs();
+      check(r.rows.length === 1 && r.rows[0].length === 5 && r.over <= 0 && r.bs.every(b => b.fits),
+        `wider screens at ${w}px: all five tabs stay on one row ` + JSON.stringify({ rows: r.rows.length, per: r.rows.map(x => x.length), fs: [...new Set(r.bs.map(b => b.fs))], over: r.over, navW: r.navW }));
+    }
+    await c.close(); }
+
   // ---------- admin authenticator (TOTP) enrolment ----------
   { const adminCtx = await browser.newContext(); const adminPage = await adminCtx.newPage();
     await adminPage.goto(base + '/');

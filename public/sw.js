@@ -1,7 +1,7 @@
 // MothMate service worker: lets the app open without a connection.
 // It keeps copies of the page, script and icons ONLY. Anything under /api/ (your records, sign-in, lookups) is never
 // stored and never answered from storage, so nothing private is kept here and signed-out users see nothing of yours.
-const CACHE = 'mothmate-shell-v86';
+const CACHE = 'mothmate-shell-v87';
 const SHELL = ['/', '/app.js', '/theme.js', '/dark.css', '/vendor/read-excel-file.min.js', '/favicon.svg', '/logo.png', '/manifest.webmanifest', '/icon-192.png'];
 // Code and styles must never be older than the page that asked for them, so these come from the network first.
 const CODE = new Set(['/app.js', '/theme.js', '/dark.css', '/vendor/read-excel-file.min.js']);

@@ -458,7 +458,6 @@ html[data-theme="dark"] .row-history:hover { background: var(--dark-bg-2); }
   .page { padding: 14px 12px; }
   .top-header { padding: 12px 12px 0; }
   .field, .span-1, .span-2, .span-3, .span-4 { grid-column: span 6; }
-  nav { gap: 18px; overflow-x: auto; }
   .bulk-edit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .counts { flex-wrap: wrap; gap: 6px 14px; }
   .record-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -519,7 +518,15 @@ body.signing-out #loadScreen { display: flex; }
   .user-bar { display: none; }
   .top-header { padding-left: 12px; padding-right: 12px; }
   .brand { padding-right: 100px; }
-  nav { gap: 8px 16px; }
+}
+/* Phones: one shape on every screen width. Three equal tabs on the first row (six columns, two each),
+   then two equal tabs centred on the second row. */
+@media (max-width: 599.98px) {   /* below 600px; 600 and up keeps all five on one row */
+  nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; }
+  nav button { grid-column: span 2; display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 6px 2px; text-align: center;
+    font-size: clamp(14px, 4.1vw, 15px); }   /* 14px on the narrowest phones so "All Records" fits its box */
+  nav button:nth-child(4) { grid-column: 2 / span 2; }
+  nav button:nth-child(5) { grid-column: 4 / span 2; }
 }
 .chip:disabled, .cal-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .auth-check { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 4px 0 6px; line-height: 1.4; }
@@ -1938,6 +1945,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=84"></script>
+<script src="/app.js?v=85"></script>
 </body>
 </html>
