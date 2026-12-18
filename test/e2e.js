@@ -566,19 +566,40 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     });
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const wide = await layout();
-    check(same(wide.page, [24, 32, 48, 32]) && wide.hdr === 32 && wide.h2Left === 32 && wide.logoLeft === 28 && wide.headToStat === 24 && wide.statToGrid === 32 &&
-      wide.statGap === 32 && wide.gridGap === 32 && wide.mainGap === 32 && wide.railGap === 32 && wide.cardGap === 32 && same(wide.cardPad, [24, 24, 24]) && wide.statPad === 12 &&
+    check(same(wide.page, [16, 24, 32, 24]) && wide.hdr === 24 && wide.h2Left === 24 && wide.logoLeft === 20 && wide.headToStat === 16 && wide.statToGrid === 16 &&
+      wide.statGap === 16 && wide.gridGap === 16 && wide.mainGap === 16 && wide.railGap === 16 && wide.cardGap === 16 && same(wide.cardPad, [12, 12, 12]) && wide.statPad === 12 &&
       wide.bodyLh === 24 && wide.h2Lh === 28 && wide.ledeLh === 20 && wide.over <= 0,
-      'layout at 1280px: 32px gutter shared by header and page, logo hung 4px so its ink lines up with the heading, 32px between stat cards, columns and cards, 24px padding inside a card, ' +
-      'stat row to cards 32px, heading 28px and body 24px line heights ' + JSON.stringify(wide));
+      'layout at 1280px: 24px gutter shared by header and page, logo hung 4px so its ink lines up with the heading, 16px between stat cards, columns and cards, 12px padding inside a card, ' +
+      'stat row to cards 16px, heading 28px and body 24px line heights ' + JSON.stringify(wide));
     for (const w of [701, 700, 540, 375, 320]) {
       await page.setViewportSize({ width: w, height: 800 }); await page.waitForTimeout(80);
       const r = await layout(); const phone = w <= 700;
-      const ok = same(r.page, phone ? [16, 16, 32, 16] : [24, 32, 48, 32]) && r.hdr === (phone ? 16 : 32) && r.h2Left === r.hdr && r.logoLeft === (phone ? 13 : 28) &&
-        r.headToStat === (phone ? 16 : 24) && r.statToGrid === (phone ? 24 : 32) && r.statGap === (phone ? 24 : 32) && r.gridGap === (phone ? 24 : 32) && r.mainGap === (phone ? 24 : 32) &&
-        r.railGap === (phone ? 24 : 32) && r.cardGap === (phone ? 24 : 32) && same(r.cardPad, phone ? [16, 16, 16] : [24, 24, 24]) && r.statPad === 12 &&
+      const ok = same(r.page, phone ? [16, 16, 24, 16] : [16, 24, 32, 24]) && r.hdr === (phone ? 16 : 24) && r.h2Left === r.hdr && r.logoLeft === (phone ? 13 : 20) &&
+        r.headToStat === (phone ? 12 : 16) && r.statToGrid === 16 && r.statGap === 16 && r.gridGap === 16 && r.mainGap === 16 &&
+        r.railGap === 16 && r.cardGap === 16 && same(r.cardPad, [12, 12, 12]) && r.statPad === 12 &&
         r.bodyLh === 24 && r.h2Lh === 28 && r.ledeLh === 20 && r.over <= 0;
-      check(ok, `layout at ${w}px: ${phone ? 'phone gutter 16px, logo hung 3px, 24px between cards and columns, 16px card padding' : 'desktop values still apply above 700px'}, no sideways scroll ` + JSON.stringify(r));
+      check(ok, `layout at ${w}px: ${phone ? 'phone gutter 16px, logo hung 3px, heading block 12px, 16px between cards and columns, 12px card padding' : 'desktop values still apply above 700px'}, no sideways scroll ` + JSON.stringify(r));
+    }
+    // The other tabs keep the same order: 12px inside a card, 16px between cards, the page gutter outside.
+    await page.setViewportSize({ width: 1280, height: 800 }); await page.waitForTimeout(80);
+    await page.evaluate(() => document.getElementById('btnSettings').click()); await page.waitForTimeout(180);
+    for (const w of [1280, 375]) {
+      await page.setViewportSize({ width: w, height: 800 }); await page.waitForTimeout(120);
+      const g = await page.evaluate(() => {
+        const cs = (el, prop) => getComputedStyle(el)[prop], px = v => Math.round(parseFloat(v)), R = el => el.getBoundingClientRect();
+        const pg = document.getElementById('pageSettings'), grid = pg.querySelector('.settings-grid');
+        const cards = [...grid.querySelectorAll(':scope > .set-card')].filter(c => R(c).width > 100 && R(c).height > 20);
+        const rects = cards.map(R), gaps = [];
+        rects.forEach((r, i) => { const prev = rects.slice(0, i), sameRow = prev.filter(p => Math.abs(p.top - r.top) < 5), above = prev.filter(p => p.top < r.top - 5);
+          if (sameRow.length) gaps.push(['x', Math.round(r.left - sameRow[sameRow.length - 1].right)]);
+          else if (above.length) gaps.push(['y', Math.round(r.top - Math.max(...above.map(p => p.bottom)))]); });
+        return { active: pg.classList.contains('active'), gridX: px(cs(grid, 'columnGap')), gridY: px(cs(grid, 'rowGap')), gaps, n: cards.length,
+          pad: ['Top', 'Left'].map(k => px(cs(cards[0], 'padding' + k))), gutter: px(cs(pg, 'paddingLeft')), over: document.documentElement.scrollWidth - window.innerWidth };
+      });
+      const between = g.gaps.map(x => x[1]);
+      check(g.active && g.gridX === 16 && g.gridY === 16 && between.length >= 2 && between.every(v => v === 16) && g.pad[0] === 12 && g.pad[1] === 12 &&
+        g.gutter === (w <= 700 ? 16 : 24) && g.pad[0] < 16 && g.over <= 0,
+        `layout at ${w}px: Settings cards sit 16px apart with 12px padding inside them, so the order stays 12 inside, 16 between, ${w <= 700 ? 16 : 24}px to the page edge ` + JSON.stringify(g));
     }
     await c.close(); }
 

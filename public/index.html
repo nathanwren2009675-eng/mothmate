@@ -65,7 +65,7 @@ table td, .stat-value, .counts strong, #setCount { font-variant-numeric: tabular
 .top-header {
   background: var(--header-bg);
   color: var(--on-primary);
-  padding: var(--space-3) var(--space-6) 0;
+  padding: var(--space-3) var(--space-5) 0;
 }
 .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
 /* A disc fills only 79% of its square, so its emblem's ink sits inside the box edge the heading below
@@ -101,8 +101,8 @@ nav button.active { color: var(--on-primary); border-bottom-color: var(--on-prim
 .header-menu button { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--green-dark); text-align: left; font: inherit; cursor: pointer; }
 .header-menu button:hover, .header-menu button:focus-visible { background: var(--green-wash); }
 .header-menu hr { margin: 8px 0; border: 0; border-top: 1px solid var(--green-pale); }
-.page { display: none; padding: var(--space-5) var(--space-6) var(--space-7); max-width: 1600px; width: 100%; margin-inline: auto; }
-.page-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-3) var(--space-5); align-items: end; padding-bottom: var(--space-4); margin-bottom: var(--space-5); border-bottom: 1px solid var(--green-line); }
+.page { display: none; padding: var(--space-4) var(--space-5) var(--space-6); max-width: 1600px; width: 100%; margin-inline: auto; }
+.page-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-3) var(--space-5); align-items: end; padding-bottom: var(--space-4); margin-bottom: var(--space-4); border-bottom: 1px solid var(--green-line); }
 .page-head h2 { margin: 0; line-height: 28px; }
 .page-help > summary { cursor: pointer; color: var(--green-mid); font-size: 14px; font-weight: 600; margin-top: var(--space-1); }
 .page-help[open] > summary { margin-bottom: var(--space-1); }
@@ -457,10 +457,10 @@ html[data-theme="dark"] .row-history:hover { background: var(--dark-bg-2); }
 @media (max-width: 700px) {
   .stat-row { grid-template-columns: repeat(2, 1fr); }
   .dash-grid { grid-template-columns: 1fr; }
-  .page { padding: var(--space-4) var(--space-4) var(--space-6); }
+  .page { padding: var(--space-4) var(--space-4) var(--space-5); }
   .top-header { padding: var(--space-3) var(--space-4) 0; }
   .logo { margin-left: -3px; }
-  .page-head { margin-bottom: var(--space-4); }
+  .page-head { margin-bottom: var(--space-3); }
   .field, .span-1, .span-2, .span-3, .span-4 { grid-column: span 6; }
   .bulk-edit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .counts { flex-wrap: wrap; gap: 6px 14px; }
@@ -590,9 +590,9 @@ body.signing-out #loadScreen { display: flex; }
   --sheet: rgba(255,255,255,0.78);
   --sheet-line: rgba(112,212,160,0.55);
 }
-.dash-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); gap: var(--space-6); margin-top: var(--space-6); align-items: start; }
-.dash-main { display: flex; flex-direction: column; gap: var(--space-6); min-width: 0; }
-.dash-rail { display: flex; flex-direction: column; gap: var(--space-6); min-width: 0; }
+.dash-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); gap: var(--space-4); margin-top: var(--space-4); align-items: start; }
+.dash-main { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.dash-rail { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .dash-grid .dash-card + .dash-card { margin-top: 0; }
 @media (max-width: 900px) { .dash-grid { grid-template-columns: minmax(0, 1fr); } }
 #dashSite { max-width: 150px; }
@@ -646,16 +646,16 @@ dialog[open], .modal-card { transform-origin: center; animation: dialog-in .16s 
 .sg-common { color: var(--green-mid); }
 .sg-code { color: var(--green-soft); font-size: 12px; margin-left: auto; }
 .grid-msg { min-height: 0; }
-.stat-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-6); }
+.stat-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); }
 .stat-item:nth-child(4) { border-top-color: var(--lime); }
 .dash-card, .set-card {
   background: var(--sheet);
   border: 1px solid var(--sheet-line);
   border-radius: var(--radius-card);
-  padding: var(--space-5);
+  padding: var(--space-3);
   min-width: 0;
 }
-.dash-card + .dash-card { margin-top: var(--space-6); }
+.dash-card + .dash-card { margin-top: var(--space-4); }
 .dash-card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 10px; }
 .dash-card h3 { font-size: 15px; color: var(--green-dark); font-weight: 600; }
 .month-chart { display: flex; align-items: flex-end; gap: 8px; height: 190px; padding-top: 6px; }
@@ -681,7 +681,7 @@ dialog[open], .modal-card { transform-origin: center; animation: dialog-in .16s 
 .dash-empty { color: var(--green-soft); font-size: 13.5px; padding: 10px 0; }
 .add-layout { display: grid; grid-template-columns: minmax(0, 980px) minmax(270px, 360px); gap: 16px; align-items: start; }
 .add-main { min-width: 0; }
-.links-card { margin-top: var(--space-3); background: var(--sheet); border: 1px solid var(--sheet-line); border-radius: var(--radius-card); padding: var(--space-4); position: sticky; top: 10px; }
+.links-card { margin-top: var(--space-4); background: var(--sheet); border: 1px solid var(--sheet-line); border-radius: var(--radius-card); padding: var(--space-3); position: sticky; top: 10px; }
 .links-card h3 { font-size: 15px; color: var(--green-dark); font-weight: 600; }
 .links-sp { font-size: 13px; color: var(--green-mid); margin: 2px 0 8px; }
 .links-sp i { color: var(--green-soft); }
@@ -694,15 +694,15 @@ dialog[open], .modal-card { transform-origin: center; animation: dialog-in .16s 
 @media (max-width: 1350px) { .add-layout { grid-template-columns: minmax(0, 1fr); } .links-card { position: static; } }
 /* phones: repeated here because the desktop dashboard rules come later in the file and would otherwise win */
 @media (max-width: 700px) {
-  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-5); }
-  .dash-grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-5); margin-top: var(--space-5); }
-  .dash-main, .dash-rail { gap: var(--space-5); }
-  .dash-card, .set-card { padding: var(--space-4); }
-  .dash-card + .dash-card { margin-top: var(--space-5); }
+  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
+  .dash-grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); margin-top: var(--space-4); }
+  .dash-main, .dash-rail { gap: var(--space-4); }
+  .dash-card, .set-card { padding: var(--space-3); }
+  .dash-card + .dash-card { margin-top: var(--space-4); }
 }
 
 /* ===== Settings page, group switch, display options ===== */
-.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); align-items: start; }
+.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); align-items: start; }
 /* Settings is a list of sections, not a pile of boxes. A divider does the separating, so
    the eye reads headings and labels instead of counting rectangles. The delete card keeps a
    box because it is the one action that should stand apart. */
@@ -829,7 +829,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 .backup-list li { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; border-bottom: 1px solid var(--green-line); padding-bottom: 6px; }
 
 /* ===== Sites page ===== */
-.site-editor { margin: 0 0 var(--space-3); padding: var(--space-4); border: 1px solid var(--sheet-line); border-radius: var(--radius-card); background: var(--sheet); }
+.site-editor { margin: 0 0 var(--space-3); padding: var(--space-3); border: 1px solid var(--sheet-line); border-radius: var(--radius-card); background: var(--sheet); }
 .site-editor h3 { margin: 0 0 4px; }
 .site-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; margin: 14px 0 8px; }
 .site-tools .field { min-width: 240px; max-width: 380px; flex: 1 1 240px; }
@@ -854,7 +854,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 }
 
 /* ===== Dashboard: species list and site ranking ===== */
-.dash-pair { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: var(--space-6); margin-top: var(--space-6); align-items: start; }
+.dash-pair { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: var(--space-4); margin-top: var(--space-4); align-items: start; }
 .species-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 16px; }
 .species-tools .field { flex: 1 1 180px; min-width: 160px; max-width: 300px; }
 #pageSpecies .field input { height: 38px; }
@@ -871,7 +871,7 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 .species-list .sp-empty { padding: 10px 4px; color: var(--green-soft); }
 #speciesMore { margin-top: 8px; }
 @media (max-width: 900px) { .dash-pair { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 700px) { .dash-pair { gap: var(--space-5); margin-top: var(--space-5); } }
+@media (max-width: 700px) { .dash-pair { gap: var(--space-4); margin-top: var(--space-4); } }
 .top-list button.top-site { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; width: 100%; padding: 0; border: 0; background: none; font: inherit; color: var(--green-dark); text-align: left; cursor: pointer; }
 .top-list button.top-site:hover .nm, .top-list button.top-site:focus-visible .nm { text-decoration: underline; }
 .top-list button.top-site .n { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1952,6 +1952,6 @@ select:focus, .field select:focus, .record-filter-grid select:focus, .sort-bar s
 </footer>
 
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
-<script src="/app.js?v=86"></script>
+<script src="/app.js?v=87"></script>
 </body>
 </html>
