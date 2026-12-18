@@ -548,6 +548,40 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
     }
     await c.close(); }
 
+  // ---------- layout: one gutter, room between cards, lines on a 4px rhythm ----------
+  { const c = await browser.newContext({ viewport: { width: 1280, height: 900 } }); const page = await c.newPage();
+    await page.addInitScript(userAuth => localStorage.setItem('mothmate.auth', JSON.stringify(userAuth)), mockAuth);
+    await page.goto(base + '/'); await page.waitForSelector('#btnMenuToggle');
+    await page.waitForFunction(() => document.body.classList.contains('records-ready'), null, { timeout: 8000 }).catch(() => {});
+    const layout = async () => page.evaluate(() => {
+      const q = s => document.querySelector(s), cs = (el, prop) => getComputedStyle(el)[prop], R = el => el.getBoundingClientRect(), px = v => Math.round(parseFloat(v));
+      const pg = q('#pageDashboard'), hdr = q('.top-header'), logo = q('.logo'), h2 = pg.querySelector('h2'), head = pg.querySelector('.page-head'), row = q('#statRow'), grid = pg.querySelector('.dash-grid');
+      const main = grid.querySelector('.dash-main'), rail = grid.querySelector('.dash-rail'), cards = main.querySelectorAll('.dash-card'), stat = row.querySelector('.stat-item'), lede = pg.querySelector('.page-lede');
+      return { page: ['Top', 'Right', 'Bottom', 'Left'].map(k => px(cs(pg, 'padding' + k))), hdr: px(cs(hdr, 'paddingLeft')), h2Left: +R(h2).left.toFixed(1), logoLeft: +R(logo).left.toFixed(1),
+        headToStat: Math.round(R(row).top - R(head).bottom), statToGrid: Math.round(R(grid).top - R(row).bottom), statGap: px(cs(row, 'columnGap')), gridGap: px(cs(grid, 'columnGap')),
+        mainGap: px(cs(main, 'rowGap')), railGap: px(cs(rail, 'rowGap')), cardGap: Math.round(R(cards[1]).top - R(cards[0]).bottom),
+        cardPad: ['Top', 'Left', 'Bottom'].map(k => px(cs(cards[0], 'padding' + k))), statPad: px(cs(stat, 'paddingTop')),
+        bodyLh: parseFloat(cs(document.body, 'lineHeight')), bodyFs: parseFloat(cs(document.body, 'fontSize')), ledeLh: parseFloat(cs(lede, 'lineHeight')), h2Lh: parseFloat(cs(h2, 'lineHeight')),
+        over: document.documentElement.scrollWidth - window.innerWidth };
+    });
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const wide = await layout();
+    check(same(wide.page, [24, 32, 48, 32]) && wide.hdr === 32 && wide.h2Left === 32 && wide.logoLeft === 28 && wide.headToStat === 24 && wide.statToGrid === 32 &&
+      wide.statGap === 32 && wide.gridGap === 32 && wide.mainGap === 32 && wide.railGap === 32 && wide.cardGap === 32 && same(wide.cardPad, [24, 24, 24]) && wide.statPad === 12 &&
+      wide.bodyLh === 24 && wide.h2Lh === 28 && wide.ledeLh === 20 && wide.over <= 0,
+      'layout at 1280px: 32px gutter shared by header and page, logo hung 4px so its ink lines up with the heading, 32px between stat cards, columns and cards, 24px padding inside a card, ' +
+      'stat row to cards 32px, heading 28px and body 24px line heights ' + JSON.stringify(wide));
+    for (const w of [701, 700, 540, 375, 320]) {
+      await page.setViewportSize({ width: w, height: 800 }); await page.waitForTimeout(80);
+      const r = await layout(); const phone = w <= 700;
+      const ok = same(r.page, phone ? [16, 16, 32, 16] : [24, 32, 48, 32]) && r.hdr === (phone ? 16 : 32) && r.h2Left === r.hdr && r.logoLeft === (phone ? 13 : 28) &&
+        r.headToStat === (phone ? 16 : 24) && r.statToGrid === (phone ? 24 : 32) && r.statGap === (phone ? 24 : 32) && r.gridGap === (phone ? 24 : 32) && r.mainGap === (phone ? 24 : 32) &&
+        r.railGap === (phone ? 24 : 32) && r.cardGap === (phone ? 24 : 32) && same(r.cardPad, phone ? [16, 16, 16] : [24, 24, 24]) && r.statPad === 12 &&
+        r.bodyLh === 24 && r.h2Lh === 28 && r.ledeLh === 20 && r.over <= 0;
+      check(ok, `layout at ${w}px: ${phone ? 'phone gutter 16px, logo hung 3px, 24px between cards and columns, 16px card padding' : 'desktop values still apply above 700px'}, no sideways scroll ` + JSON.stringify(r));
+    }
+    await c.close(); }
+
   // ---------- admin authenticator (TOTP) enrolment ----------
   { const adminCtx = await browser.newContext(); const adminPage = await adminCtx.newPage();
     await adminPage.goto(base + '/');
@@ -762,10 +796,11 @@ let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m
         const tools = page.querySelector('.page-tools');
         const box = page.getBoundingClientRect();
         return { pageId, head: head && head.getBoundingClientRect().left, panel: panel && panel.getBoundingClientRect().left,
-          toolsRight: tools && tools.getBoundingClientRect().right, pageRight: box.right, pageLeft: box.left };
+          toolsRight: tools && tools.getBoundingClientRect().right, pageRight: box.right, pageLeft: box.left,
+          gutter: parseFloat(getComputedStyle(page).paddingRight) };
       });
       if (r.head !== null && r.panel !== null && Math.abs(r.head - r.panel) > 1) drift.push(`${r.pageId} left ${r.head} vs ${r.panel}`);
-      if (r.toolsRight !== null && Math.abs(r.toolsRight - (r.pageRight - 24)) > 1) drift.push(`${r.pageId} right ${r.toolsRight}`);
+      if (r.toolsRight !== null && Math.abs(r.toolsRight - (r.pageRight - r.gutter)) > 1) drift.push(`${r.pageId} right ${r.toolsRight} vs ${r.pageRight - r.gutter}`);
     }
     check(drift.length === 0, 'layout: page titles, panels and header controls share their edges ' + JSON.stringify(drift)); }
 
