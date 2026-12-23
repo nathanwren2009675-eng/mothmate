@@ -29,6 +29,6 @@
   },
   "devDependencies": {
     "pg": "^8.23.1",
-    "playwright": "^1.65.2"
+    "playwright": "^1.66.1"
   }
 }
